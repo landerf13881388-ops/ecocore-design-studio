@@ -12,6 +12,7 @@ import {
   broadcastAvailableUpdate,
   checkForAppUpdate,
   downloadAndInstallUpdate,
+  formatReleaseDate,
   getLastAvailableUpdate,
   openExternalUpdateUrl,
   readCurrentAppVersion,
@@ -19,6 +20,7 @@ import {
   type AvailableAppUpdate,
 } from '../shell/app-updater';
 import { formatInvokeError, isTauriRuntime } from '../shell/native-project-file';
+import { ReleaseNotesView } from './ReleaseNotesView';
 import {
   APP_THEMES,
   applyAppTheme,
@@ -784,6 +786,12 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                           <span className="about-updates-ver-pill">
                             v{updateState.update.version}
                           </span>
+                          {(() => {
+                            const date = formatReleaseDate(updateState.update.publishedAt);
+                            return date !== null ? (
+                              <span className="about-updates-date">{date}</span>
+                            ) : null;
+                          })()}
                         </span>
                         <div className="about-updates-actions">
                           <button
@@ -805,6 +813,9 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                           </button>
                         </div>
                       </div>
+                      {updateState.update.releaseNotes !== null ? (
+                        <ReleaseNotesView notes={updateState.update.releaseNotes} />
+                      ) : null}
                     </div>
                   ) : null}
 

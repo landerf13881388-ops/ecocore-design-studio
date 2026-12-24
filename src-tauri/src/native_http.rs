@@ -378,6 +378,63 @@ fn sanitize_installer_file_name(raw: &str) -> Result<String, String> {
   Ok(trimmed.to_owned())
 }
 
+const UPDATE_TEMP_PREFIX: &str = "ecocore-update-";
+const STALE_UPDATE_MIN_AGE_SECS: u64 = 60 * 60;
+
+fn is_stale_update_file_name(name: &str) -> bool {
+  if !name.starts_with(UPDATE_TEMP_PREFIX) {
+    return false;
+  }
+  let lower = name.to_ascii_lowercase();
+  lower.ends_with(".exe") || lower.ends_with(".exe.part")
+}
+
+fn cleanup_stale_update_files(temp_dir: &std::path::Path, min_age: Duration) -> u32 {
+  let Ok(entries) = std::fs::read_dir(temp_dir) else {
+    return 0;
+  };
+  let now = std::time::SystemTime::now();
+  let mut removed: u32 = 0;
+
+  for entry in entries.flatten() {
+    let name_os = entry.file_name();
+    let Some(name) = name_os.to_str() else {
+      continue;
+    };
+    if !is_stale_update_file_name(name) {
+      continue;
+    }
+    let Ok(meta) = entry.metadata() else {
+      continue;
+    };
+    if !meta.is_file() {
+      continue;
+    }
+    let is_old = meta
+      .modified()
+      .ok()
+      .and_then(|modified| now.duration_since(modified).ok())
+      .is_some_and(|age| age >= min_age);
+    if !is_old {
+      continue;
+    }
+    // Locked or currently running installers simply return Err and are skipped.
+    if std::fs::remove_file(entry.path()).is_ok() {
+      removed = removed.saturating_add(1);
+    }
+  }
+  removed
+}
+
+/// Removes stale EcoCore installer downloads left in the OS temp directory.
+#[tauri::command]
+pub fn native_cleanup_update_temp() -> u32 {
+  cleanup_stale_update_files(
+    &std::env::temp_dir(),
+    Duration::from_secs(STALE_UPDATE_MIN_AGE_SECS),
+  )
+}
+
 /// Downloads a Windows NSIS installer from GitHub Releases into the OS temp
 /// directory (streaming progress over a Tauri channel) and launches it.
 #[tauri::command]
@@ -423,6 +480,7 @@ pub async fn native_download_and_launch_installer(
   });
 
   let temp_dir = std::env::temp_dir();
+  let _ = cleanup_stale_update_files(&temp_dir, Duration::from_secs(STALE_UPDATE_MIN_AGE_SECS));
   let unique_suffix = format!(
     "{}-{}",
     std::process::id(),
@@ -567,5 +625,14 @@ mod tests {
     );
     assert!(sanitize_installer_file_name("setup.zip").is_err());
     assert!(sanitize_installer_file_name("").is_err());
+  }
+
+  #[test]
+  fn stale_cleanup_matches_only_ecocore_update_files() {
+    assert!(is_stale_update_file_name("ecocore-update-123-EcoCore_0.2.0_x64-setup.exe"));
+    assert!(is_stale_update_file_name("ecocore-update-123-setup.exe.part"));
+    assert!(!is_stale_update_file_name("other-app-setup.exe"));
+    assert!(!is_stale_update_file_name("ecocore-update-notes.txt"));
+    assert!(!is_stale_update_file_name("ecocore-project.studio"));
   }
 }

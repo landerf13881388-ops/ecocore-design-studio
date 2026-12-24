@@ -9,7 +9,13 @@ export interface AvailableAppUpdate {
   readonly installerUrl: string;
   readonly installerFileName: string;
   readonly publishedAt: string | null;
+  readonly releaseNotes: string | null;
 }
+
+export type ReleaseNotesBlock =
+  | { readonly kind: 'heading'; readonly text: string }
+  | { readonly kind: 'list'; readonly items: readonly string[] }
+  | { readonly kind: 'paragraph'; readonly text: string };
 
 export type UpdateDownloadEvent =
   | { readonly kind: 'progress'; readonly downloaded: number; readonly total: number | null }
@@ -26,6 +32,7 @@ interface GitHubReleaseEntry {
   readonly prerelease?: unknown;
   readonly html_url?: unknown;
   readonly published_at?: unknown;
+  readonly body?: unknown;
   readonly assets?: unknown;
 }
 
@@ -110,6 +117,66 @@ function pickWindowsInstallerAsset(
   return { url: top.url, fileName: top.fileName };
 }
 
+const MAX_RELEASE_NOTES_CHARS = 4_000;
+
+export function normalizeReleaseNotes(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (normalized.length === 0) return null;
+  if (normalized.length <= MAX_RELEASE_NOTES_CHARS) return normalized;
+  return `${normalized.slice(0, MAX_RELEASE_NOTES_CHARS - 1).trimEnd()}…`;
+}
+
+export function parseReleaseNotesBlocks(notes: string): readonly ReleaseNotesBlock[] {
+  const blocks: ReleaseNotesBlock[] = [];
+  const lines = notes.replace(/\r\n?/g, '\n').split('\n');
+  let listItems: string[] = [];
+
+  const flushList = () => {
+    if (listItems.length > 0) {
+      blocks.push({ kind: 'list', items: listItems });
+      listItems = [];
+    }
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line.length === 0) {
+      flushList();
+      continue;
+    }
+    const headingMatch = /^#{1,4}\s+(.+)$/.exec(line);
+    if (headingMatch?.[1]) {
+      flushList();
+      blocks.push({ kind: 'heading', text: headingMatch[1].trim() });
+      continue;
+    }
+    const bulletMatch = /^[-*•]\s+(.+)$/.exec(line);
+    if (bulletMatch?.[1]) {
+      listItems.push(bulletMatch[1].trim());
+      continue;
+    }
+    flushList();
+    blocks.push({ kind: 'paragraph', text: line });
+  }
+  flushList();
+  return blocks;
+}
+
+export function formatReleaseDate(iso: string | null): string | null {
+  if (iso === null || iso.trim().length === 0) return null;
+  const timestamp = Date.parse(iso);
+  if (!Number.isFinite(timestamp)) return null;
+  return new Date(timestamp).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
 /**
  * Picks the highest newer non-draft GitHub release (including prereleases so
  * beta updates surface automatically) that ships a Windows `.exe` installer.
@@ -147,6 +214,7 @@ export function selectAvailableUpdate(
         installerUrl: asset.url,
         installerFileName: asset.fileName,
         publishedAt: typeof entry.published_at === 'string' ? entry.published_at : null,
+        releaseNotes: normalizeReleaseNotes(entry.body),
       };
     }
   }
@@ -246,4 +314,13 @@ export async function openExternalUpdateUrl(url: string): Promise<void> {
     return;
   }
   window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+export async function cleanupStaleUpdateFiles(): Promise<number> {
+  if (!isTauriRuntime()) return 0;
+  try {
+    return await invoke<number>('native_cleanup_update_temp');
+  } catch {
+    return 0;
+  }
 }

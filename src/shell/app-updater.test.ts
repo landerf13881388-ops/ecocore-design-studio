@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_UPDATE_REPOSITORY,
   compareVersions,
+  normalizeReleaseNotes,
+  parseReleaseNotesBlocks,
   readCurrentAppVersion,
   readUpdateRepository,
   selectAvailableUpdate,
@@ -96,5 +98,32 @@ describe('app-updater', () => {
     expect(readUpdateRepository()).toBe(DEFAULT_UPDATE_REPOSITORY);
     expect(readCurrentAppVersion().startsWith('v')).toBe(false);
     expect(readCurrentAppVersion().length).toBeGreaterThan(0);
+  });
+
+  it('extracts and parses GitHub release notes safely into blocks', () => {
+    const releases = [
+      {
+        tag_name: 'v0.2.0',
+        draft: false,
+        html_url: 'https://github.com/acme/studio/releases/tag/v0.2.0',
+        body: '## Highlights\r\n\r\n- Faster image rendering\r\n- Fixed Present close dialog\r\n\r\nInstall to upgrade.',
+        assets: [
+          {
+            name: 'EcoCore_0.2.0_x64-setup.exe',
+            browser_download_url: 'https://github.com/acme/studio/releases/download/v0.2.0/EcoCore_0.2.0_x64-setup.exe',
+          },
+        ],
+      },
+    ];
+    const found = selectAvailableUpdate(releases, '0.1.0');
+    expect(found?.releaseNotes).toContain('## Highlights');
+    expect(normalizeReleaseNotes('   \r\n  ')).toBeNull();
+
+    const blocks = parseReleaseNotesBlocks(found?.releaseNotes ?? '');
+    expect(blocks).toEqual([
+      { kind: 'heading', text: 'Highlights' },
+      { kind: 'list', items: ['Faster image rendering', 'Fixed Present close dialog'] },
+      { kind: 'paragraph', text: 'Install to upgrade.' },
+    ]);
   });
 });
