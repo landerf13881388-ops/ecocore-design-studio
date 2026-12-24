@@ -186,6 +186,7 @@ import { resolveExportRegion } from '../engine/export/bounds';
 import { renderExportToCanvas } from '../engine/export/raster';
 import { LayersPanel } from './LayersPanel';
 import { AssetsPanel } from './AssetsPanel';
+import { InsertPanel } from './InsertPanel';
 import type { InsertPresetId } from './insert-presets';
 import { computeNextArtboardPosition, type FramePreset } from './frame-presets';
 import { TopBar } from './TopBar';
@@ -3036,7 +3037,7 @@ export function EditorShell({
    * v47: left-panel tab. A bulk import auto-switches to 'assets' so the user
    * immediately sees where their files went; Layers is the everyday default.
    */
-  const [leftTab, setLeftTab] = useState<'layers' | 'assets'>('layers');
+  const [leftTab, setLeftTab] = useState<'layers' | 'assets' | 'insert'>('layers');
   const openAssetsTab = useCallback(() => setLeftTab('assets'), []);
   const notify = useCallback((message: string, tone: NoticeTone = 'info') => {
     setNotice({ message, tone });
@@ -3181,6 +3182,37 @@ export function EditorShell({
       notify(`${spec.name} added as an Auto Layout frame.`, 'success');
     },
     [notify, store],
+  );
+  const handleInsertPresetClick = useCallback(
+    (preset: InsertPresetId): void => {
+      if (selection.length === 1) {
+        const selected = store.getNode(selection[0]!);
+        if (selected?.type === 'frame') {
+          const matrix = worldMatrix(store.nodes, selected.id);
+          const center = applyToPoint(matrix, {
+            x: selected.size.width / 2,
+            y: selected.size.height / 2,
+          });
+          const insertIndex = isAutoLayoutFrame(selected) ? selected.children.length : undefined;
+          handleInsertPreset(preset, center, insertIndex, selected.id);
+          return;
+        }
+      }
+      const primaryBoardId = artboards[0];
+      const primaryBoard = primaryBoardId !== undefined ? store.getNode(primaryBoardId) : undefined;
+      if (primaryBoard !== undefined) {
+        const matrix = worldMatrix(store.nodes, primaryBoard.id);
+        const center = applyToPoint(matrix, {
+          x: primaryBoard.size.width / 2,
+          y: primaryBoard.size.height / 2,
+        });
+        handleInsertPreset(preset, center);
+        return;
+      }
+      const zoom = Math.max(camera.zoom, 0.05);
+      handleInsertPreset(preset, { x: camera.x + 480 / zoom, y: camera.y + 320 / zoom });
+    },
+    [artboards, camera.x, camera.y, camera.zoom, handleInsertPreset, selection, store],
   );
   /**
    * v65.0 Figma-parity preset artboard creation: spawns a clean white artboard
@@ -6310,6 +6342,15 @@ export function EditorShell({
                 </button>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={leftTab === 'insert'}
+                  className={`panel-tab${leftTab === 'insert' ? ' is-active' : ''}`}
+                  onClick={() => setLeftTab('insert')}
+                >
+                  Insert
+                </button>
+                <button
+                  type="button"
                   className="em-panel-collapse-btn"
                   data-testid="design-left-collapse-btn"
                   aria-label="Collapse Layers sidebar"
@@ -6329,8 +6370,10 @@ export function EditorShell({
                   onContextCommand={handleContextCommand}
                   onDuplicateRow={duplicateNodeInPlace}
                 />
-              ) : (
+              ) : leftTab === 'assets' ? (
                 <AssetsPanel store={store} onPlace={handlePlaceAssets} />
+              ) : (
+                <InsertPanel onInsert={handleInsertPresetClick} />
               )}
             </>
           )}

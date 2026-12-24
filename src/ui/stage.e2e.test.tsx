@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDemoStore } from '../app/demo';
 import {
   IDENTITY,
@@ -185,6 +185,9 @@ function rectStub(this: Element): DOMRect {
   } as unknown as DOMRect;
 }
 
+let originalCreateObjectUrl: typeof URL.createObjectURL;
+let originalRevokeObjectUrl: typeof URL.revokeObjectURL;
+
 beforeAll(() => {
   class ResizeObserverStub {
     observe(): void {}
@@ -198,6 +201,33 @@ beforeAll(() => {
   proto['releasePointerCapture'] = () => {};
   proto['hasPointerCapture'] = () => false;
   HTMLCanvasElement.prototype.getContext = (() => recorder) as never;
+  // Vitest 5 + jsdom 31 throws when Node's URL.createObjectURL reads a jsdom Blob.
+  originalCreateObjectUrl = URL.createObjectURL;
+  originalRevokeObjectUrl = URL.revokeObjectURL;
+  let objectUrlSeq = 0;
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    writable: true,
+    value: () => `blob:test-stage-${(objectUrlSeq += 1)}`,
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    writable: true,
+    value: () => {},
+  });
+});
+
+afterAll(() => {
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    writable: true,
+    value: originalCreateObjectUrl,
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    writable: true,
+    value: originalRevokeObjectUrl,
+  });
 });
 
 beforeEach(async () => {

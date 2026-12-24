@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDemoStore } from '../app/demo';
 import {
   fitToRect,
@@ -100,6 +100,9 @@ function imageNodes(): { id: string; x: number; y: number }[] {
     .map((node) => ({ id: node.id, x: node.position.x, y: node.position.y }));
 }
 
+let originalCreateObjectUrl: typeof URL.createObjectURL;
+let originalRevokeObjectUrl: typeof URL.revokeObjectURL;
+
 beforeAll(() => {
   class ResizeObserverStub {
     observe(): void {}
@@ -115,6 +118,33 @@ beforeAll(() => {
   HTMLCanvasElement.prototype.getContext = () => null;
   (globalThis as unknown as { FileReader: unknown }).FileReader = ReaderStub;
   (globalThis as unknown as { Image: unknown }).Image = ImageStub;
+  // Vitest 5 + jsdom 31 throws when Node's URL.createObjectURL reads a jsdom Blob.
+  originalCreateObjectUrl = URL.createObjectURL;
+  originalRevokeObjectUrl = URL.revokeObjectURL;
+  let objectUrlSeq = 0;
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    writable: true,
+    value: () => `blob:test-asset-${(objectUrlSeq += 1)}`,
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    writable: true,
+    value: () => {},
+  });
+});
+
+afterAll(() => {
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    writable: true,
+    value: originalCreateObjectUrl,
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    writable: true,
+    value: originalRevokeObjectUrl,
+  });
 });
 
 beforeEach(async () => {
