@@ -68,6 +68,7 @@ jobs:
           releaseDraft: true
           prerelease: true
           includeUpdaterJson: true
+          tauriScript: npx tauri
           args: --bundles nsis
 
       - name: Build unsigned Windows NSIS beta installer
@@ -82,6 +83,7 @@ jobs:
           releaseDraft: true
           prerelease: true
           includeUpdaterJson: false
+          tauriScript: npx tauri
           args: --bundles nsis
 
       - name: Upload installer artifact
