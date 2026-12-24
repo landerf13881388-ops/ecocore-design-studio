@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <title>Studio — Vector &amp; Auto Layout Design Tool</title>
+    <meta name="description" content="Professional vector graphics and UI design studio with Figma-grade Auto Layout and Elementor-style container presets." />
+    <meta property="og:title" content="Studio — Vector &amp; Auto Layout Design Tool" />
+    <meta property="og:description" content="Professional vector graphics and UI design studio with Figma-grade Auto Layout and Elementor-style container presets." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      (function () {
+        try {
+          var allowed = ['dark-bw', 'dark-neutral', 'dark-soft', 'light'];
+          var stored = window.localStorage.getItem('ecocore.app-theme');
+          var theme = allowed.indexOf(stored) !== -1 ? stored : 'dark-bw';
+          document.documentElement.setAttribute('data-theme', theme);
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

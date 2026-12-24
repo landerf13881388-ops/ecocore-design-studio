@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+server.js
+coverage/
+src-tauri/target/
+src-tauri/gen/
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+*.local
+*.key
+
+# Archives & temporary artifacts
+_download/
+public/*.zip
+.playwright-cli/
+.aistudio/
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

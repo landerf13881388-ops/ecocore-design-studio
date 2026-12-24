@@ -1,0 +1,6 @@
+{
+  "name": "Studio — Vector & Auto Layout Design Tool",
+  "description": "Professional vector graphics and UI design studio with Figma-grade Auto Layout and Elementor-style container presets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
