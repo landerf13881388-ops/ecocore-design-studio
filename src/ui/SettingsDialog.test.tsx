@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SettingsDialog } from './SettingsDialog';
+import { readCurrentAppVersion } from '../shell/app-updater';
 import {
   clearAllEcoBotApiKeys,
   clearEcoBotConfigCacheForTests,
@@ -353,14 +354,15 @@ describe('SettingsDialog', () => {
   });
 
   it('shows product identity in the About section and the nav footer', async () => {
+    const expectedVersion = `Version ${readCurrentAppVersion()}`;
     const { container, root } = mount();
-    expect(container.textContent).toContain('Version 0.1.0');
+    expect(container.textContent).toContain(expectedVersion);
 
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="settings-tab-about"]')?.click();
     });
     expect(container.textContent).toContain('EcoCore Design Studio');
-    expect(container.textContent).toContain('Version 0.1.0');
+    expect(container.textContent).toContain(expectedVersion);
 
     unmount(root, container);
   });
