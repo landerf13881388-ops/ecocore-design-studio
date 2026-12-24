@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -66,9 +67,19 @@ pub struct NativeFileState {
   next_token: AtomicU64,
   streams: Mutex<HashMap<String, StreamedWriteSession>>,
   next_stream_token: AtomicU64,
+  launch_project: Mutex<Option<PathBuf>>,
 }
 
 impl NativeFileState {
+  /// Captures a `.studio` or `.json` file path passed on the process command
+  /// line (for example, when Windows Explorer double-clicks a `.studio` file).
+  pub fn seed_launch_project_from_args(&self) {
+    if let Some(path) = find_launch_project_in_args(std::env::args_os()) {
+      if let Ok(mut slot) = self.launch_project.lock() {
+        *slot = Some(path);
+      }
+    }
+  }
   fn register_path(&self, path: PathBuf) -> Result<NativeProjectFileRef, String> {
     let file_name = path
       .file_name()
@@ -253,6 +264,57 @@ fn decode_framed_payload<'a, T: serde::de::DeserializeOwned>(
   Ok((meta, &bytes[payload_start..]))
 }
 
+fn is_supported_launch_extension(path: &Path) -> bool {
+  path
+    .extension()
+    .and_then(|ext| ext.to_str())
+    .is_some_and(|ext| ext.eq_ignore_ascii_case("studio") || ext.eq_ignore_ascii_case("json"))
+}
+
+fn find_launch_project_in_args<I, S>(args: I) -> Option<PathBuf>
+where
+  I: IntoIterator<Item = S>,
+  S: AsRef<OsStr>,
+{
+  for raw in args.into_iter().skip(1) {
+    let os = raw.as_ref();
+    if os.is_empty() {
+      continue;
+    }
+    if os
+      .to_str()
+      .is_some_and(|s| s.starts_with('-'))
+    {
+      continue;
+    }
+    let path = PathBuf::from(os);
+    if is_supported_launch_extension(&path) && path.is_file() {
+      return Some(normalized_recent_path(&path));
+    }
+  }
+  None
+}
+
+/// Returns and consumes a project file passed on the command line (e.g. from
+/// double-clicking a `.studio` file in Windows Explorer). Consuming once keeps
+/// reloads or returning to the Start Center from re-opening the file.
+#[tauri::command]
+pub fn native_take_launch_project(
+  state: State<'_, NativeFileState>,
+) -> Result<Option<NativeProjectFileRef>, String> {
+  let path = state
+    .launch_project
+    .lock()
+    .map_err(|_| "Native project file state is poisoned".to_owned())?
+    .take();
+  let Some(path) = path else {
+    return Ok(None);
+  };
+  ensure_existing_target(&path).map_err(|error| io_message("open project", &path, error))?;
+  let file = state.register_path(path)?;
+  Ok(Some(file))
+}
+
 #[tauri::command]
 pub fn native_open_project(
   state: State<'_, NativeFileState>,
@@ -423,38 +485,42 @@ pub fn native_begin_save_as(
  * a fresh Save As target, `existing` refuses to resurrect a deleted file.
  */
 #[tauri::command]
-pub fn native_write_project(
+pub async fn native_write_project(
   request: Request<'_>,
   state: State<'_, NativeFileState>,
 ) -> Result<NativeSavedProjectResult, String> {
-  let raw = raw_bytes(&request)?;
-  let (meta, bytes): (WriteProjectMeta, &[u8]) = decode_framed_payload(raw.as_ref())?;
-  let token = meta.token;
-  let trace_id = meta.trace_id;
-  let mode = meta.write_mode.as_str();
-
-  let path = state.resolve_token(&token)?;
-  let write_started = Instant::now();
-  let write_result = match mode {
-    "create" => atomic_write(&path, bytes),
-    "existing" => atomic_write_existing(&path, bytes),
-    other => Err(io::Error::new(
-      io::ErrorKind::InvalidInput,
-      format!("unsupported native project write mode: {other}"),
-    )),
+  let (token, trace_id, mode, bytes) = {
+    let raw = raw_bytes(&request)?;
+    let (meta, bytes_slice): (WriteProjectMeta, &[u8]) = decode_framed_payload(raw.as_ref())?;
+    (meta.token, meta.trace_id, meta.write_mode, bytes_slice.to_vec())
   };
-  let native_write_ms = write_started.elapsed().as_secs_f64() * 1000.0;
-  if let Some(trace_id) = trace_id.as_deref() {
-    eprintln!(
-      "[Studio][SaveTrace] id={trace_id} stage=native-write duration_ms={native_write_ms:.2}"
-    );
-  }
-  write_result.map_err(|error| io_message("save project", &path, error))?;
-  Ok(saved_project_result(
-    &path,
-    token,
-    trace_id.map(|_| native_write_ms),
-  ))
+  let path = state.resolve_token(&token)?;
+
+  tauri::async_runtime::spawn_blocking(move || -> Result<NativeSavedProjectResult, String> {
+    let write_started = Instant::now();
+    let write_result = match mode.as_str() {
+      "create" => atomic_write(&path, &bytes),
+      "existing" => atomic_write_existing(&path, &bytes),
+      other => Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("unsupported native project write mode: {other}"),
+      )),
+    };
+    let native_write_ms = write_started.elapsed().as_secs_f64() * 1000.0;
+    if let Some(trace_id) = trace_id.as_deref() {
+      eprintln!(
+        "[Studio][SaveTrace] id={trace_id} stage=native-write duration_ms={native_write_ms:.2}"
+      );
+    }
+    write_result.map_err(|error| io_message("save project", &path, error))?;
+    Ok(saved_project_result(
+      &path,
+      token,
+      trace_id.map(|_| native_write_ms),
+    ))
+  })
+  .await
+  .map_err(|error| format!("save project task failed: {error}"))?
 }
 
 #[cfg(windows)]
@@ -567,33 +633,42 @@ fn saved_project_result(path: &Path, token: String, native_write_ms: Option<f64>
  * surfaces as an error so the caller rewrites in full.
  */
 #[tauri::command]
-pub fn native_write_project_tail(
+pub async fn native_write_project_tail(
   request: Request<'_>,
   state: State<'_, NativeFileState>,
 ) -> Result<NativeSavedProjectResult, String> {
-  let raw = raw_bytes(&request)?;
-  let (meta, tail): (WriteProjectTailMeta, &[u8]) = decode_framed_payload(raw.as_ref())?;
-  let token = meta.token;
-  let trace_id = meta.trace_id;
-  let start_position = meta.start_position;
-  let final_size = meta.final_size;
-  let expected_source_size = meta.expected_source_size;
-
+  let (token, trace_id, start_position, final_size, expected_source_size, tail) = {
+    let raw = raw_bytes(&request)?;
+    let (meta, tail_slice): (WriteProjectTailMeta, &[u8]) = decode_framed_payload(raw.as_ref())?;
+    (
+      meta.token,
+      meta.trace_id,
+      meta.start_position,
+      meta.final_size,
+      meta.expected_source_size,
+      tail_slice.to_vec(),
+    )
+  };
   let path = state.resolve_token(&token)?;
-  let write_started = Instant::now();
-  let write_result = tail_write(&path, start_position, final_size, expected_source_size, tail);
-  let native_write_ms = write_started.elapsed().as_secs_f64() * 1000.0;
-  if let Some(trace_id) = trace_id.as_deref() {
-    eprintln!(
-      "[Studio][SaveTrace] id={trace_id} stage=native-tail-write duration_ms={native_write_ms:.2}"
-    );
-  }
-  write_result.map_err(|error| io_message("update project", &path, error))?;
-  Ok(saved_project_result(
-    &path,
-    token,
-    trace_id.map(|_| native_write_ms),
-  ))
+
+  tauri::async_runtime::spawn_blocking(move || -> Result<NativeSavedProjectResult, String> {
+    let write_started = Instant::now();
+    let write_result = tail_write(&path, start_position, final_size, expected_source_size, &tail);
+    let native_write_ms = write_started.elapsed().as_secs_f64() * 1000.0;
+    if let Some(trace_id) = trace_id.as_deref() {
+      eprintln!(
+        "[Studio][SaveTrace] id={trace_id} stage=native-tail-write duration_ms={native_write_ms:.2}"
+      );
+    }
+    write_result.map_err(|error| io_message("update project", &path, error))?;
+    Ok(saved_project_result(
+      &path,
+      token,
+      trace_id.map(|_| native_write_ms),
+    ))
+  })
+  .await
+  .map_err(|error| format!("update project task failed: {error}"))?
 }
 
 #[cfg(not(windows))]
@@ -671,37 +746,44 @@ pub fn native_begin_streamed_write(
  * can never write a corrupt container.
  */
 #[tauri::command]
-pub fn native_write_streamed_chunk(
+pub async fn native_write_streamed_chunk(
+  app: AppHandle,
   request: Request<'_>,
-  state: State<'_, NativeFileState>,
 ) -> Result<(), String> {
-  let raw = raw_bytes(&request)?;
-  let (meta, bytes): (WriteStreamedChunkMeta, &[u8]) = decode_framed_payload(raw.as_ref())?;
-  let session_id = meta.session_id;
+  let (session_id, bytes) = {
+    let raw = raw_bytes(&request)?;
+    let (meta, slice): (WriteStreamedChunkMeta, &[u8]) = decode_framed_payload(raw.as_ref())?;
+    (meta.session_id, slice.to_vec())
+  };
 
-  let mut streams = state
-    .streams
-    .lock()
-    .map_err(|_| "Native project file state is poisoned".to_owned())?;
-  let session = streams
-    .get_mut(&session_id)
-    .ok_or_else(|| format!("Unknown native streamed write session: {session_id}"))?;
-  let next_written = session
-    .written
-    .checked_add(bytes.len() as u64)
-    .ok_or_else(|| "native streamed write byte counter overflowed".to_owned())?;
-  if next_written > session.final_size {
-    return Err(format!(
-      "native streamed write exceeded its declared size: attempted {} of {} bytes",
-      next_written, session.final_size
-    ));
-  }
-  session
-    .file
-    .write_all(bytes)
-    .map_err(|error| io_message("write streamed project chunk", &session.temp_path, error))?;
-  session.written = next_written;
-  Ok(())
+  tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    let state = app.state::<NativeFileState>();
+    let mut streams = state
+      .streams
+      .lock()
+      .map_err(|_| "Native project file state is poisoned".to_owned())?;
+    let session = streams
+      .get_mut(&session_id)
+      .ok_or_else(|| format!("Unknown native streamed write session: {session_id}"))?;
+    let next_written = session
+      .written
+      .checked_add(bytes.len() as u64)
+      .ok_or_else(|| "native streamed write byte counter overflowed".to_owned())?;
+    if next_written > session.final_size {
+      return Err(format!(
+        "native streamed write exceeded its declared size: attempted {} of {} bytes",
+        next_written, session.final_size
+      ));
+    }
+    session
+      .file
+      .write_all(&bytes)
+      .map_err(|error| io_message("write streamed project chunk", &session.temp_path, error))?;
+    session.written = next_written;
+    Ok(())
+  })
+  .await
+  .map_err(|error| format!("write streamed chunk task failed: {error}"))?
 }
 
 /**
@@ -709,79 +791,84 @@ pub fn native_write_streamed_chunk(
  * temp sibling, and atomically replaces the target, exactly like the
  * single-shot `atomic_write`/`atomic_write_existing` contract.
  *
- * The state lock is released before the flush: `FlushFileBuffers` on a
- * multi-hundred-MB temp file legitimately takes seconds, and holding the
- * shared state across it would stall every other native file command.
+ * Runs the flush and atomic replace inside `spawn_blocking` (with the state
+ * lock already released) so `FlushFileBuffers` never stalls the WebView2 UI
+ * thread or other native file commands.
  */
 #[tauri::command]
-pub fn native_commit_streamed_write(
+pub async fn native_commit_streamed_write(
   state: State<'_, NativeFileState>,
   session_id: String,
   final_size: u64,
 ) -> Result<NativeSavedProjectResult, String> {
   let commit_final_size = final_size;
 
-  let mut streams = state
-    .streams
-    .lock()
-    .map_err(|_| "Native project file state is poisoned".to_owned())?;
-  let session = streams
-    .remove(&session_id)
-    .ok_or_else(|| format!("Unknown native streamed write session: {session_id}"))?;
-  drop(streams);
+  let session = {
+    let mut streams = state
+      .streams
+      .lock()
+      .map_err(|_| "Native project file state is poisoned".to_owned())?;
+    streams
+      .remove(&session_id)
+      .ok_or_else(|| format!("Unknown native streamed write session: {session_id}"))?
+  };
 
-  let StreamedWriteSession {
-    file_token,
-    target,
-    temp_path,
-    file,
-    mode,
-    final_size: declared_size,
-    written,
-    trace_id,
-    started,
-  } = session;
+  tauri::async_runtime::spawn_blocking(move || -> Result<NativeSavedProjectResult, String> {
+    let StreamedWriteSession {
+      file_token,
+      target,
+      temp_path,
+      file,
+      mode,
+      final_size: declared_size,
+      written,
+      trace_id,
+      started,
+    } = session;
 
-  if commit_final_size != declared_size || written != declared_size {
-    // Close the handle first: Windows refuses to remove a file that is
-    // still open, even on the error path.
+    if commit_final_size != declared_size || written != declared_size {
+      // Close the handle first: Windows refuses to remove a file that is
+      // still open, even on the error path.
+      drop(file);
+      let _ = fs::remove_file(&temp_path);
+      return Err(format!(
+        "native streamed write finished at {written} bytes but declared {declared_size}"
+      ));
+    }
+    let flush_result = flush_file(&file);
     drop(file);
-    let _ = fs::remove_file(&temp_path);
-    return Err(format!(
-      "native streamed write finished at {written} bytes but declared {declared_size}"
-    ));
-  }
-  let flush_result = flush_file(&file);
-  drop(file);
-  if let Err(error) = flush_result {
-    let _ = fs::remove_file(&temp_path);
-    return Err(io_message("flush streamed project", &temp_path, error));
-  }
-  if mode == "existing" {
-    // Same never-resurrect-a-deleted-file guard as `atomic_write_existing`,
-    // checked immediately before replacement so a mid-save deletion surfaces
-    // as an error instead of silently recreating the file.
-    if let Err(error) = ensure_existing_target(&target) {
+    if let Err(error) = flush_result {
+      let _ = fs::remove_file(&temp_path);
+      return Err(io_message("flush streamed project", &temp_path, error));
+    }
+    if mode == "existing" {
+      // Same never-resurrect-a-deleted-file guard as `atomic_write_existing`,
+      // checked immediately before replacement so a mid-save deletion surfaces
+      // as an error instead of silently recreating the file.
+      if let Err(error) = ensure_existing_target(&target) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(io_message("save project", &target, error));
+      }
+    }
+    if let Err(error) = replace_path(&temp_path, &target) {
       let _ = fs::remove_file(&temp_path);
       return Err(io_message("save project", &target, error));
     }
-  }
-  if let Err(error) = replace_path(&temp_path, &target) {
-    let _ = fs::remove_file(&temp_path);
-    return Err(io_message("save project", &target, error));
-  }
 
-  let native_write_ms = started.elapsed().as_secs_f64() * 1000.0;
-  if let Some(trace_id) = trace_id.as_deref() {
-    eprintln!(
-      "[Studio][SaveTrace] id={trace_id} stage=native-streamed-write duration_ms={native_write_ms:.2} bytes={written}"
-    );
-  }
-  Ok(saved_project_result(
-    &target,
-    file_token,
-    trace_id.map(|_| native_write_ms),
-  ))
+    let native_write_ms = started.elapsed().as_secs_f64() * 1000.0;
+    if let Some(trace_id) = trace_id.as_deref() {
+      eprintln!(
+        "[Studio][SaveTrace] id={trace_id} stage=native-streamed-write duration_ms={native_write_ms:.2} bytes={written}"
+      );
+    }
+    Ok(saved_project_result(
+      &target,
+      file_token,
+      trace_id.map(|_| native_write_ms),
+    ))
+  })
+  .await
+  .map_err(|error| format!("commit streamed write task failed: {error}"))?
 }
 
 /**
@@ -1764,11 +1851,15 @@ fn autosave_clear_at(meta_path: &Path) -> Result<(), String> {
 /// The app data directory (and therefore the autosave parent) is created by
 /// `recent_app_dir`, so the atomic write always has a parent to write into.
 #[tauri::command]
-pub fn autosave_write_payload(app: AppHandle, request: Request<'_>) -> Result<(), String> {
-  let bytes = raw_bytes(&request)?;
+pub async fn autosave_write_payload(app: AppHandle, request: Request<'_>) -> Result<(), String> {
+  let bytes = raw_bytes(&request)?.into_owned();
   let (payload_path, _) = autosave_paths(&app)?;
-  atomic_write(&payload_path, bytes.as_ref())
-    .map_err(|error| io_message("write autosave payload", &payload_path, error))
+  tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    atomic_write(&payload_path, &bytes)
+      .map_err(|error| io_message("write autosave payload", &payload_path, error))
+  })
+  .await
+  .map_err(|error| format!("write autosave payload task failed: {error}"))?
 }
 
 /**
@@ -1780,18 +1871,33 @@ pub fn autosave_write_payload(app: AppHandle, request: Request<'_>) -> Result<()
  * foreign payload can never be silently extended.
  */
 #[tauri::command]
-pub fn autosave_write_payload_tail(app: AppHandle, request: Request<'_>) -> Result<(), String> {
-  let raw = raw_bytes(&request)?;
-  let (meta, tail): (AutosaveTailMeta, &[u8]) = decode_framed_payload(raw.as_ref())?;
+pub async fn autosave_write_payload_tail(
+  app: AppHandle,
+  request: Request<'_>,
+) -> Result<(), String> {
+  let (start_position, final_size, expected_source_size, tail) = {
+    let raw = raw_bytes(&request)?;
+    let (meta, tail_slice): (AutosaveTailMeta, &[u8]) = decode_framed_payload(raw.as_ref())?;
+    (
+      meta.start_position,
+      meta.final_size,
+      meta.expected_source_size,
+      tail_slice.to_vec(),
+    )
+  };
   let (payload_path, _) = autosave_paths(&app)?;
-  tail_write(
-    &payload_path,
-    meta.start_position,
-    meta.final_size,
-    meta.expected_source_size,
-    tail,
-  )
+  tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    tail_write(
+      &payload_path,
+      start_position,
+      final_size,
+      expected_source_size,
+      &tail,
+    )
     .map_err(|error| io_message("write autosave payload", &payload_path, error))
+  })
+  .await
+  .map_err(|error| format!("write autosave payload tail task failed: {error}"))?
 }
 
 /**
@@ -1802,15 +1908,19 @@ pub fn autosave_write_payload_tail(app: AppHandle, request: Request<'_>) -> Resu
  * project's on-disk layout instead of building a full container in JS.
  */
 #[tauri::command]
-pub fn autosave_seed_from_project(
+pub async fn autosave_seed_from_project(
   app: AppHandle,
   state: State<'_, NativeFileState>,
   file: NativeProjectFileRef,
 ) -> Result<(), String> {
   let project_path = state.resolve(&file)?;
   let (payload_path, _) = autosave_paths(&app)?;
-  seed_payload_from(&project_path, &payload_path)
-    .map_err(|error| io_message("seed autosave payload", &payload_path, error))
+  tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    seed_payload_from(&project_path, &payload_path)
+      .map_err(|error| io_message("seed autosave payload", &payload_path, error))
+  })
+  .await
+  .map_err(|error| format!("seed autosave payload task failed: {error}"))?
 }
 
 /** Copies `source` over `payload_path` through a flushed temp + replace. */
@@ -1839,13 +1949,17 @@ fn seed_payload_from(source: &Path, payload_path: &Path) -> io::Result<()> {
 /// Commits the snapshot: metadata is written only after its payload landed,
 /// so its existence is the launcher's signal that recovery is possible.
 #[tauri::command]
-pub fn autosave_write_meta(app: AppHandle, meta: AutosaveMeta) -> Result<(), String> {
+pub async fn autosave_write_meta(app: AppHandle, meta: AutosaveMeta) -> Result<(), String> {
   validate_autosave_meta(&meta)?;
   let meta_bytes = serde_json::to_vec_pretty(&meta)
     .map_err(|error| format!("Could not encode autosave metadata: {error}"))?;
   let (_, meta_path) = autosave_paths(&app)?;
-  atomic_write(&meta_path, &meta_bytes)
-    .map_err(|error| io_message("write autosave metadata", &meta_path, error))
+  tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    atomic_write(&meta_path, &meta_bytes)
+      .map_err(|error| io_message("write autosave metadata", &meta_path, error))
+  })
+  .await
+  .map_err(|error| format!("write autosave metadata task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -1906,6 +2020,33 @@ mod tests {
     assert_eq!(single_line("a\nb\rc"), "a b c");
     assert_eq!(single_line("plain"), "plain");
     assert_eq!(single_line(""), "");
+  }
+
+  #[test]
+  fn find_launch_project_picks_first_existing_studio_or_json_arg() {
+    let dir = TestDirectory::new();
+    let project = dir.target();
+    let notes = dir.path.join("notes.txt");
+    let missing = dir.path.join("missing.studio");
+    fs::write(&project, b"studio").expect("write launch project");
+    fs::write(&notes, b"txt").expect("write notes");
+
+    let args = vec![
+      OsStr::new("ecocore-design-studio.exe").to_os_string(),
+      OsStr::new("--flag").to_os_string(),
+      notes.as_os_str().to_os_string(),
+      missing.as_os_str().to_os_string(),
+      project.as_os_str().to_os_string(),
+    ];
+    let found = find_launch_project_in_args(args).expect("should find launch project");
+    assert_eq!(recent_path_key(&found), recent_path_key(&project));
+
+    let none_args = vec![
+      OsStr::new("ecocore-design-studio.exe").to_os_string(),
+      OsStr::new("--flag").to_os_string(),
+      notes.as_os_str().to_os_string(),
+    ];
+    assert!(find_launch_project_in_args(none_args).is_none());
   }
 
   #[test]

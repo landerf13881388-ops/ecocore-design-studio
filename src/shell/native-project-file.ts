@@ -43,6 +43,8 @@ export interface NativeRecentProject {
 }
 
 export interface NativeProjectFileBridge {
+  /** Consumes a `.studio`/`.json` project file passed via OS launch arguments. */
+  takeLaunchProject(): Promise<NativeProjectFileRef | null>;
   /**
    * v51: the Open dialog + path registration only — no bytes read. Split
    * from `openProject` so the shell can hold the loading overlay across the
@@ -320,6 +322,11 @@ function toSavedProjectResult(result: NativeInvokeSavedProjectResult): NativeSav
 }
 
 export const nativeProjectFileBridge: NativeProjectFileBridge = {
+  async takeLaunchProject(): Promise<NativeProjectFileRef | null> {
+    const file = await invoke<NativeInvokeFileRef | null>('native_take_launch_project');
+    return file === null || file === undefined ? null : toFileRef(file);
+  },
+
   async beginOpenProject(): Promise<NativeProjectFileRef | null> {
     const file = await invoke<NativeInvokeFileRef | null>('native_open_project');
     return file === null ? null : toFileRef(file);

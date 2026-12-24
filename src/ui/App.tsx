@@ -151,6 +151,7 @@ export function App() {
   const [opening, setOpening] = useState<string | null>(null);
   const openingStartedAtRef = useRef(0);
   const openInputRef = useRef<HTMLInputElement | null>(null);
+  const launchProjectCheckedRef = useRef(false);
 
   const notify = useCallback((message: string, tone: NoticeTone = 'info') => {
     setNotice({ message, tone });
@@ -386,6 +387,29 @@ export function App() {
     },
     [notify, openSessionWithLoader, refreshRecentProjects],
   );
+
+  // Opens a `.studio` / `.json` file passed through OS launch arguments
+  // (e.g. double-clicking a project in Windows Explorer).
+  useEffect(() => {
+    if (!isTauriRuntime() || launchProjectCheckedRef.current) return;
+    launchProjectCheckedRef.current = true;
+    void (async () => {
+      try {
+        const launchFile = await nativeProjectFileBridge.takeLaunchProject();
+        if (launchFile === null) return;
+        await openSessionWithLoader(
+          launchFile.fileName,
+          { mode: 'native', file: launchFile },
+          async (traceId) => {
+            const pair = await createRangedReaderPair(nativeProjectFileBridge, launchFile, traceId);
+            return createRangedNativeInput(pair.open, pair.hydration);
+          },
+        );
+      } catch (error) {
+        notify(`Cannot open project: ${formatInvokeError(error)}`, 'error');
+      }
+    })();
+  }, [notify, openSessionWithLoader]);
 
   const handleMissingRecent = useCallback(
     (project: NativeRecentProject): void => {

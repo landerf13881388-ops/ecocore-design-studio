@@ -1623,6 +1623,19 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
     key: string;
     orderUnsafe: boolean;
   } | null>(null);
+  /**
+   * Static scene backing cache for idle/overlay-only repaints (selection clicks,
+   * hover highlights, marquee boxes, smart guides, path handle selection).
+   * Invalidates immediately on any node, variable, asset, camera, editingId,
+   * background, DPR, or canvas-size change.
+   */
+  const staticSceneCacheRef = useRef<{
+    canvas: HTMLCanvasElement;
+    key: string;
+    nodes: NodeMap;
+    variables: unknown;
+  } | null>(null);
+  const sceneDocVersionRef = useRef(0);
   /** v68.1: latest imperative 60Hz playback frame evaluated outside React state. */
   const livePlaybackFrameRef = useRef<{
     readonly nodes: NodeMap;
@@ -1955,6 +1968,16 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
       }
       playbackBackdropRef.current = null;
     }
+    const currentScene = staticSceneCacheRef.current;
+    if (currentScene !== null) {
+      try {
+        currentScene.canvas.width = 0;
+        currentScene.canvas.height = 0;
+      } catch {
+        /* ignore stub canvas */
+      }
+      staticSceneCacheRef.current = null;
+    }
   }, [fitToken]);
 
   useEffect(() => {
@@ -1978,6 +2001,16 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
           /* ignore stub canvas */
         }
         playbackBackdropRef.current = null;
+      }
+      const currentScene = staticSceneCacheRef.current;
+      if (currentScene !== null) {
+        try {
+          currentScene.canvas.width = 0;
+          currentScene.canvas.height = 0;
+        } catch {
+          /* ignore stub canvas */
+        }
+        staticSceneCacheRef.current = null;
       }
     };
   }, []);
@@ -2339,9 +2372,12 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
       if (change.label === 'Load document') {
         artboardEpochsRef.current.clear();
         contentEpochRef.current += 1;
+        sceneDocVersionRef.current += 1;
+        staticSceneCacheRef.current = null;
         return;
       }
       if (change.affected.length === 0) return;
+      sceneDocVersionRef.current += 1;
       const latestNodes = change.document.nodes;
       const rootId = change.document.rootId;
       const bumped = new Set<NodeId>();
@@ -2568,6 +2604,65 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
             skipArtboardOutlines: true,
           });
           backdropApplied = true;
+        }
+      }
+      if (
+        !backdropApplied &&
+        gesture === null &&
+        effectiveRenderOverride === undefined &&
+        livePlayback === null &&
+        canvas.width > 0 &&
+        canvas.height > 0 &&
+        typeof ctx.drawImage === 'function'
+      ) {
+        const sceneKey = `${canvas.width}x${canvas.height}|${paintOptions.pixelRatio}|${workspaceBackgroundSpec.color}|${workspaceBackgroundSpec.artboardOutline}|${camera.x}|${camera.y}|${camera.zoom}|${assetVersion}|${contentEpochRef.current}|${sceneDocVersionRef.current}|${store.rootId}|${editingId ?? ''}`;
+        let cached = staticSceneCacheRef.current;
+        if (
+          cached !== null &&
+          cached.key === sceneKey &&
+          cached.nodes === paintNodes &&
+          cached.variables === doc.variables &&
+          cached.canvas.width === canvas.width &&
+          cached.canvas.height === canvas.height
+        ) {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(cached.canvas, 0, 0);
+          backdropApplied = true;
+        } else {
+          const scratch = cached?.canvas ?? document.createElement('canvas');
+          if (scratch.width !== canvas.width || scratch.height !== canvas.height) {
+            scratch.width = canvas.width;
+            scratch.height = canvas.height;
+          }
+          const scratchCtx = scratch.getContext('2d');
+          if (scratchCtx !== null) {
+            renderDocument(scratchCtx, paintNodes, store.rootId, {
+              ...paintOptions,
+              exclude: editingId === null ? undefined : [editingId],
+            });
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(scratch, 0, 0);
+            backdropApplied = true;
+            // Never freeze a frame with unloaded or still-refining image surfaces.
+            const imgStats = readImageSurfaceStats();
+            if (
+              imgStats.lastPassImagePlaceholders === 0 &&
+              imgStats.lastPassStaleServed === 0 &&
+              imgStats.lastPassDeferred === 0 &&
+              imgStats.lastPassColdStanddowns === 0
+            ) {
+              staticSceneCacheRef.current = {
+                canvas: scratch,
+                key: sceneKey,
+                nodes: paintNodes,
+                variables: doc.variables,
+              };
+            } else {
+              staticSceneCacheRef.current = null;
+            }
+          }
         }
       }
       if (!backdropApplied) {

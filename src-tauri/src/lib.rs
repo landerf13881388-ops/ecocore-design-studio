@@ -4,10 +4,14 @@ mod native_http;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+  let native_file_state = native_file::NativeFileState::default();
+  native_file_state.seed_launch_project_from_args();
+
   tauri::Builder::default()
-    .manage(native_file::NativeFileState::default())
+    .manage(native_file_state)
     .manage(native_http::NativeHttpState::default())
     .invoke_handler(tauri::generate_handler![
+      native_file::native_take_launch_project,
       native_file::native_open_project,
       native_file::native_read_project,
       native_file::native_project_file_size,

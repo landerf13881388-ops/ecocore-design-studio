@@ -43,11 +43,21 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "fileAssociations": [
+      {
+        "ext": ["studio"],
+        "name": "EcoCore Design Studio Project",
+        "description": "EcoCore Design Studio Project",
+        "role": "Editor",
+        "mimeType": "application/x-ecocore-studio"
+      }
+    ],
     "windows": {
       "nsis": {
         "installMode": "currentUser",
         "compression": "lzma",
-        "displayLanguageSelector": false
+        "displayLanguageSelector": false,
+        "installerHooks": "installer-hooks.nsh"
       },
       "webviewInstallMode": {
         "type": "downloadBootstrapper",
