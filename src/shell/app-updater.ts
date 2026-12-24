@@ -12,6 +12,14 @@ export interface AvailableAppUpdate {
   readonly releaseNotes: string | null;
 }
 
+export interface ReleaseSummary {
+  readonly version: string;
+  readonly tagName: string;
+  readonly releaseUrl: string;
+  readonly publishedAt: string | null;
+  readonly releaseNotes: string | null;
+}
+
 export type ReleaseNotesBlock =
   | { readonly kind: 'heading'; readonly text: string }
   | { readonly kind: 'list'; readonly items: readonly string[] }
@@ -221,13 +229,63 @@ export function selectAvailableUpdate(
   return best;
 }
 
+/**
+ * Finds the release matching `currentVersion` (or the latest non-draft release
+ * if none matches exactly) so Settings -> About can display What's new even
+ * when the app is already up to date.
+ */
+export function selectCurrentReleaseSummary(
+  payload: unknown,
+  currentVersion: string,
+): ReleaseSummary | null {
+  const entries: readonly GitHubReleaseEntry[] = Array.isArray(payload)
+    ? payload
+    : payload !== null && typeof payload === 'object'
+      ? [payload as GitHubReleaseEntry]
+      : [];
+
+  let exactMatch: ReleaseSummary | null = null;
+  let newest: ReleaseSummary | null = null;
+
+  for (const entry of entries) {
+    if (entry === null || typeof entry !== 'object') continue;
+    if (entry.draft === true) continue;
+    if (typeof entry.tag_name !== 'string') continue;
+    const tag = entry.tag_name.trim();
+    if (parseVersion(tag) === null) continue;
+    const summary: ReleaseSummary = {
+      version: tag.replace(/^v/i, ''),
+      tagName: tag,
+      releaseUrl:
+        typeof entry.html_url === 'string' && entry.html_url.startsWith('https://')
+          ? entry.html_url
+          : `https://github.com/${DEFAULT_UPDATE_REPOSITORY}/releases`,
+      publishedAt: typeof entry.published_at === 'string' ? entry.published_at : null,
+      releaseNotes: normalizeReleaseNotes(entry.body),
+    };
+    if (compareVersions(tag, currentVersion) === 0) {
+      exactMatch = summary;
+      break;
+    }
+    if (newest === null || compareVersions(tag, newest.tagName) > 0) {
+      newest = summary;
+    }
+  }
+  return exactMatch ?? newest;
+}
+
 export const DEFAULT_UPDATE_REPOSITORY = 'landerf13881388-ops/ecocore-design-studio';
 export const UPDATE_AVAILABLE_EVENT = 'ecocore:update-available';
 
 let lastAvailableUpdate: AvailableAppUpdate | null = null;
+let lastReleaseSummary: ReleaseSummary | null = null;
 
 export function getLastAvailableUpdate(): AvailableAppUpdate | null {
   return lastAvailableUpdate;
+}
+
+export function getLastReleaseSummary(): ReleaseSummary | null {
+  return lastReleaseSummary;
 }
 
 export function broadcastAvailableUpdate(update: AvailableAppUpdate | null): void {
@@ -292,6 +350,7 @@ export async function checkForAppUpdate(options?: {
   }
   const found = selectAvailableUpdate(data, currentVersion);
   lastAvailableUpdate = found;
+  lastReleaseSummary = selectCurrentReleaseSummary(data, currentVersion);
   return found;
 }
 

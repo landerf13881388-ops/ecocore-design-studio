@@ -136,10 +136,11 @@ export function UpdateBadge() {
                   className="update-badge-notes-toggle"
                   title={notesExpanded ? 'Hide release notes' : 'What’s new'}
                 >
+                  <span>Changes</span>
                   {notesExpanded ? (
-                    <ChevronDown size={13} aria-hidden="true" />
+                    <ChevronDown size={12} aria-hidden="true" />
                   ) : (
-                    <ChevronUp size={13} aria-hidden="true" />
+                    <ChevronUp size={12} aria-hidden="true" />
                   )}
                 </button>
               ) : null}

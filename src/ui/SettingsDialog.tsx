@@ -14,10 +14,12 @@ import {
   downloadAndInstallUpdate,
   formatReleaseDate,
   getLastAvailableUpdate,
+  getLastReleaseSummary,
   openExternalUpdateUrl,
   readCurrentAppVersion,
   readUpdateRepository,
   type AvailableAppUpdate,
+  type ReleaseSummary,
 } from '../shell/app-updater';
 import { formatInvokeError, isTauriRuntime } from '../shell/native-project-file';
 import { ReleaseNotesView } from './ReleaseNotesView';
@@ -155,6 +157,9 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
   const [prefs, updatePrefs] = useStudioPreferences();
   const [shortcutFilter, setShortcutFilter] = useState('');
   const [updateState, setUpdateState] = useState<AboutUpdateState>({ kind: 'idle' });
+  const [currentRelease, setCurrentRelease] = useState<ReleaseSummary | null>(() =>
+    getLastReleaseSummary(),
+  );
 
   const wasOpenRef = useRef(false);
   const onCloseRef = useRef(onClose);
@@ -171,6 +176,7 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
         repository: updateRepository,
         currentVersion: appVersion,
       });
+      setCurrentRelease(getLastReleaseSummary());
       if (found === null) {
         broadcastAvailableUpdate(null);
         setUpdateState({ kind: 'up-to-date' });
@@ -212,6 +218,7 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
       setWorkspaceBg(loadWorkspaceBackground());
       setShortcutFilter('');
       const cached = getLastAvailableUpdate();
+      setCurrentRelease(getLastReleaseSummary());
       setUpdateState((prev) => {
         if (prev.kind === 'downloading' || prev.kind === 'launching') return prev;
         return cached !== null ? { kind: 'available', update: cached } : { kind: 'idle' };
@@ -758,10 +765,25 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                       className="about-updates-banner is-ok"
                       data-testid="settings-update-status"
                     >
-                      <span className="about-updates-inline">
-                        <CheckCircle2 size={15} aria-hidden="true" />
-                        <span>You&apos;re up to date (v{appVersion}).</span>
-                      </span>
+                      <div className="about-updates-row">
+                        <span className="about-updates-inline">
+                          <CheckCircle2 size={15} aria-hidden="true" />
+                          <span>You&apos;re up to date (v{appVersion}).</span>
+                        </span>
+                        {currentRelease !== null ? (
+                          <button
+                            type="button"
+                            onClick={() => void openExternalUpdateUrl(currentRelease.releaseUrl)}
+                            className="about-updates-link"
+                          >
+                            <ExternalLink size={12} aria-hidden="true" />
+                            <span>Release notes</span>
+                          </button>
+                        ) : null}
+                      </div>
+                      {currentRelease?.releaseNotes ? (
+                        <ReleaseNotesView notes={currentRelease.releaseNotes} />
+                      ) : null}
                     </div>
                   ) : null}
 

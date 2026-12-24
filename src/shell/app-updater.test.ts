@@ -7,6 +7,7 @@ import {
   readCurrentAppVersion,
   readUpdateRepository,
   selectAvailableUpdate,
+  selectCurrentReleaseSummary,
 } from './app-updater';
 
 describe('app-updater', () => {
@@ -125,5 +126,9 @@ describe('app-updater', () => {
       { kind: 'list', items: ['Faster image rendering', 'Fixed Present close dialog'] },
       { kind: 'paragraph', text: 'Install to upgrade.' },
     ]);
+
+    const currentSummary = selectCurrentReleaseSummary(releases, '0.2.0');
+    expect(currentSummary?.tagName).toBe('v0.2.0');
+    expect(currentSummary?.releaseNotes).toContain('Faster image rendering');
   });
 });

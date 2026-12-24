@@ -27,6 +27,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -96,6 +98,28 @@ jobs:
           HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: echo "has_key=${HAS_KEY}" >> "$GITHUB_OUTPUT"
 
+      - name: Generate release notes
+        id: relnotes
+        shell: bash
+        run: |
+          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)
+          if [ -n "$PREV_TAG" ]; then
+            COMMITS=$(git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:"- %s" -n 20)
+          else
+            COMMITS=$(git log --no-merges --pretty=format:"- %s" -n 10)
+          fi
+          {
+            echo "body<<EOF"
+            echo "## What's New"
+            echo ""
+            if [ -n "$COMMITS" ]; then
+              echo "$COMMITS"
+            else
+              echo "- Stability improvements and bug fixes."
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build signed Windows NSIS installer and updater manifest
         if: steps.signcheck.outputs.has_key == 'true'
         uses: tauri-apps/tauri-action@v0
@@ -106,7 +130,7 @@ jobs:
         with:
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
           releaseName: 'EcoCore Design Studio v__VERSION__'
-          releaseBody: 'Windows Beta installer for EcoCore Design Studio. Double-click the NSIS .exe setup file to install for the current user.'
+          releaseBody: ${{ steps.relnotes.outputs.body }}
           releaseDraft: true
           prerelease: true
           includeUpdaterJson: true
@@ -121,7 +145,7 @@ jobs:
         with:
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
           releaseName: 'EcoCore Design Studio v__VERSION__'
-          releaseBody: 'Windows Beta installer for EcoCore Design Studio. Double-click the NSIS .exe setup file to install for the current user.'
+          releaseBody: ${{ steps.relnotes.outputs.body }}
           releaseDraft: true
           prerelease: true
           includeUpdaterJson: false
