@@ -205,6 +205,7 @@ import {
 } from './project-file';
 import { planIncrementalContainerWrite } from '../engine';
 import {
+  formatInvokeError,
   isTauriRuntime,
   nativeProjectFileBridge,
   type NativeProjectFileRef,
@@ -4104,9 +4105,7 @@ export function EditorShell({
         }
       } catch (error) {
         notify(
-          error instanceof Error
-            ? `Project opened, but Recent could not be updated: ${error.message}`
-            : 'Project opened, but Recent could not be updated',
+          `Project opened, but Recent could not be updated: ${formatInvokeError(error)}`,
           'warning',
         );
       }
@@ -4158,7 +4157,7 @@ export function EditorShell({
       } else if (error instanceof DocumentFormatError) {
         notify(`Cannot open project: ${error.message}`, 'error');
       } else {
-        notify(error instanceof Error ? `Cannot open project: ${error.message}` : 'Cannot open project', 'error');
+        notify(`Cannot open project: ${formatInvokeError(error)}`, 'error');
       }
       return false;
     },
@@ -4381,7 +4380,7 @@ export function EditorShell({
       ) {
         return;
       }
-      notify(error instanceof Error ? `Cannot open project: ${error.message}` : 'Cannot open project', 'error');
+      notify(`Cannot open project: ${formatInvokeError(error)}`, 'error');
     }
   }, [loadProjectBlob, mountRangedProject, notify, openWithOverlay]);
 
@@ -4475,7 +4474,7 @@ export function EditorShell({
       ) {
         return false;
       }
-      notify(error instanceof Error ? `Save failed: ${error.message}` : 'Save failed', 'error');
+      notify(`Save failed: ${formatInvokeError(error)}`, 'error');
       return false;
     } finally {
       trace.finish();
@@ -4528,7 +4527,7 @@ export function EditorShell({
       ) {
         return false;
       }
-      notify(error instanceof Error ? `Save failed: ${error.message}` : 'Save failed', 'error');
+      notify(`Save failed: ${formatInvokeError(error)}`, 'error');
       return false;
     }
   }, [finishPendingInteraction, notify, projectFileName, store, updateNativeRecent]);
@@ -4630,7 +4629,7 @@ export function EditorShell({
         ) {
           return false;
         }
-        notify(error instanceof Error ? `Save failed: ${error.message}` : 'Save failed', 'error');
+        notify(`Save failed: ${formatInvokeError(error)}`, 'error');
         return false;
       } finally {
         trace.finish();
@@ -4682,7 +4681,7 @@ export function EditorShell({
       ) {
         return false;
       }
-      notify(error instanceof Error ? `Save failed: ${error.message}` : 'Save failed', 'error');
+      notify(`Save failed: ${formatInvokeError(error)}`, 'error');
       return false;
     } finally {
       trace.finish();

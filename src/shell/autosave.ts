@@ -1,5 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
-import { isTauriRuntime, type NativeProjectFileRef } from './native-project-file';
+import {
+  encodeFramedPayload,
+  isTauriRuntime,
+  type NativeProjectFileRef,
+} from './native-project-file';
 
 /**
  * Crash-recovery autosave bridge.
@@ -190,16 +194,12 @@ export const autosaveBridge: AutosaveBridge = {
     if (!isTauriRuntime()) {
       throw new Error('Incremental tail autosave is only supported in the native runtime');
     }
-    const headers: Record<string, string> = {
-      'x-studio-start-position': String(tail.startPosition),
-      'x-studio-final-size': String(tail.finalSize),
-      'x-studio-expected-source-size': String(tail.expectedSourceSize),
+    const meta = {
+      startPosition: tail.startPosition,
+      finalSize: tail.finalSize,
+      expectedSourceSize: tail.expectedSourceSize,
     };
-    const payload =
-      bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
-        ? bytes
-        : bytes.slice();
-    await invoke('autosave_write_payload_tail', payload, { headers });
+    await invoke('autosave_write_payload_tail', encodeFramedPayload(meta, bytes));
   },
 
   async writeMeta(meta: AutosaveMeta): Promise<void> {

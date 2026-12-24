@@ -137,19 +137,69 @@ fn raw_bytes<'r, 'a>(request: &'r Request<'a>) -> Result<&'r [u8], String> {
   }
 }
 
-fn header_value<'a>(request: &'a Request<'_>, name: &'a str) -> Result<&'a str, String> {
-  request
-    .headers()
-    .get(name)
-    .and_then(|value| value.to_str().ok())
-    .ok_or_else(|| format!("Missing or invalid `{name}` request header"))
+const MAX_FRAMED_META_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WriteProjectMeta {
+  token: String,
+  write_mode: String,
+  trace_id: Option<String>,
 }
 
-/** Parses an unsigned integer tail-write header (offsets and sizes). */
-fn header_u64(request: &Request<'_>, name: &str) -> Result<u64, String> {
-  header_value(request, name)?
-    .parse::<u64>()
-    .map_err(|error| format!("Invalid `{name}` request header: {error}"))
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WriteProjectTailMeta {
+  token: String,
+  start_position: u64,
+  final_size: u64,
+  expected_source_size: u64,
+  trace_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WriteStreamedChunkMeta {
+  session_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AutosaveTailMeta {
+  start_position: u64,
+  final_size: u64,
+  expected_source_size: u64,
+}
+
+/**
+ * Decodes a self-contained binary IPC frame: `[u32_le meta_len][json_utf8][payload]`.
+ * Keeps metadata and raw payload together inside the invoke body so no custom
+ * `x-studio-*` HTTP headers ever need to cross WebView2's IPC origin boundary.
+ */
+fn decode_framed_payload<'a, T: serde::de::DeserializeOwned>(
+  bytes: &'a [u8],
+) -> Result<(T, &'a [u8]), String> {
+  if bytes.len() < 4 {
+    return Err("Malformed framed IPC payload: missing metadata length prefix".to_owned());
+  }
+  let meta_len = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+  if meta_len > MAX_FRAMED_META_BYTES {
+    return Err(format!(
+      "Malformed framed IPC payload: metadata length {meta_len} exceeds limit"
+    ));
+  }
+  let payload_start = 4usize
+    .checked_add(meta_len)
+    .ok_or_else(|| "Malformed framed IPC payload: metadata length overflow".to_owned())?;
+  if bytes.len() < payload_start {
+    return Err(format!(
+      "Malformed framed IPC payload: expected {payload_start} header bytes, got {}",
+      bytes.len()
+    ));
+  }
+  let meta: T = serde_json::from_slice(&bytes[4..payload_start])
+    .map_err(|error| format!("Malformed framed IPC metadata: {error}"))?;
+  Ok((meta, &bytes[payload_start..]))
 }
 
 #[tauri::command]
@@ -317,20 +367,19 @@ pub fn native_begin_save_as(
 /**
  * Atomically writes raw project bytes for a registered file reference.
  *
- * The payload arrives as the raw invoke body; the file token, write mode,
- * and optional trace id travel in request headers because a raw body carries
- * no named arguments. `create` writes a fresh Save As target, `existing`
- * refuses to resurrect a deleted file.
+ * The payload arrives as a framed raw invoke body containing JSON metadata
+ * followed by the raw project bytes (no custom IPC headers). `create` writes
+ * a fresh Save As target, `existing` refuses to resurrect a deleted file.
  */
 #[tauri::command]
 pub fn native_write_project(
   request: Request<'_>,
   state: State<'_, NativeFileState>,
 ) -> Result<NativeSavedProjectResult, String> {
-  let token = header_value(&request, "x-studio-file-token")?.to_owned();
-  let trace_id = header_value(&request, "x-studio-trace-id").ok().map(str::to_owned);
-  let mode = header_value(&request, "x-studio-write-mode")?;
-  let bytes = raw_bytes(&request)?;
+  let (meta, bytes): (WriteProjectMeta, &[u8]) = decode_framed_payload(raw_bytes(&request)?)?;
+  let token = meta.token;
+  let trace_id = meta.trace_id;
+  let mode = meta.write_mode.as_str();
 
   let path = state.resolve_token(&token)?;
   let write_started = Instant::now();
@@ -460,22 +509,22 @@ fn saved_project_result(path: &Path, token: String, native_write_ms: Option<f64>
 }
 
 /**
- * Atomic tail-only update of a registered project file. The raw IPC body is
- * the contiguous tail run; offsets and sizes travel in headers because a raw
- * body carries no named arguments. A failed guard (file missing, size
- * mismatch, bad plan) surfaces as an error so the caller rewrites in full.
+ * Atomic tail-only update of a registered project file. The framed raw IPC
+ * body carries the metadata prefix followed by the contiguous tail run (no
+ * custom IPC headers). A failed guard (file missing, size mismatch, bad plan)
+ * surfaces as an error so the caller rewrites in full.
  */
 #[tauri::command]
 pub fn native_write_project_tail(
   request: Request<'_>,
   state: State<'_, NativeFileState>,
 ) -> Result<NativeSavedProjectResult, String> {
-  let token = header_value(&request, "x-studio-file-token")?.to_owned();
-  let trace_id = header_value(&request, "x-studio-trace-id").ok().map(str::to_owned);
-  let start_position = header_u64(&request, "x-studio-start-position")?;
-  let final_size = header_u64(&request, "x-studio-final-size")?;
-  let expected_source_size = header_u64(&request, "x-studio-expected-source-size")?;
-  let tail = raw_bytes(&request)?;
+  let (meta, tail): (WriteProjectTailMeta, &[u8]) = decode_framed_payload(raw_bytes(&request)?)?;
+  let token = meta.token;
+  let trace_id = meta.trace_id;
+  let start_position = meta.start_position;
+  let final_size = meta.final_size;
+  let expected_source_size = meta.expected_source_size;
 
   let path = state.resolve_token(&token)?;
   let write_started = Instant::now();
@@ -563,17 +612,18 @@ pub fn native_begin_streamed_write(
 
 /**
  * v52.18: appends one bounded chunk to a streamed write session's temp file.
- * The chunk is the raw invoke body; the session id rides in a header. A chunk
- * that pushes the stream past its declared final size rejects the invoke so a
- * bookkeeping bug on the JS side can never write a corrupt container.
+ * The framed raw invoke body carries `{ sessionId }` followed by the chunk
+ * bytes (no custom IPC headers). A chunk that pushes the stream past its
+ * declared final size rejects the invoke so a bookkeeping bug on the JS side
+ * can never write a corrupt container.
  */
 #[tauri::command]
 pub fn native_write_streamed_chunk(
   request: Request<'_>,
   state: State<'_, NativeFileState>,
 ) -> Result<(), String> {
-  let session_id = header_value(&request, "x-studio-session-id")?.to_owned();
-  let bytes = raw_bytes(&request)?;
+  let (meta, bytes): (WriteStreamedChunkMeta, &[u8]) = decode_framed_payload(raw_bytes(&request)?)?;
+  let session_id = meta.session_id;
 
   let mut streams = state
     .streams
@@ -915,18 +965,28 @@ fn replace_path(temp: &Path, target: &Path) -> io::Result<()> {
     .encode_wide()
     .chain(std::iter::once(0))
     .collect();
-  let result = unsafe {
-    MoveFileExW(
-      source.as_ptr(),
-      destination.as_ptr(),
-      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-    )
-  };
-  if result == 0 {
-    Err(io::Error::last_os_error())
-  } else {
-    Ok(())
+  // OneDrive/Dropbox/Windows Defender can briefly hold a handle right after
+  // FlushFileBuffers + close; retry transient sharing/lock/access errors.
+  const MAX_ATTEMPTS: u32 = 5;
+  for attempt in 0..MAX_ATTEMPTS {
+    let result = unsafe {
+      MoveFileExW(
+        source.as_ptr(),
+        destination.as_ptr(),
+        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+      )
+    };
+    if result != 0 {
+      return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    let transient = matches!(error.raw_os_error(), Some(5 | 32 | 33));
+    if !transient || attempt + 1 == MAX_ATTEMPTS {
+      return Err(error);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(25 * u64::from(attempt + 1)));
   }
+  unreachable!()
 }
 
 #[cfg(not(windows))]
@@ -1667,12 +1727,15 @@ pub fn autosave_write_payload(app: AppHandle, request: Request<'_>) -> Result<()
  */
 #[tauri::command]
 pub fn autosave_write_payload_tail(app: AppHandle, request: Request<'_>) -> Result<(), String> {
-  let tail = raw_bytes(&request)?;
-  let start_position = header_u64(&request, "x-studio-start-position")?;
-  let final_size = header_u64(&request, "x-studio-final-size")?;
-  let expected_source_size = header_u64(&request, "x-studio-expected-source-size")?;
+  let (meta, tail): (AutosaveTailMeta, &[u8]) = decode_framed_payload(raw_bytes(&request)?)?;
   let (payload_path, _) = autosave_paths(&app)?;
-  tail_write(&payload_path, start_position, final_size, expected_source_size, tail)
+  tail_write(
+    &payload_path,
+    meta.start_position,
+    meta.final_size,
+    meta.expected_source_size,
+    tail,
+  )
     .map_err(|error| io_message("write autosave payload", &payload_path, error))
 }
 
@@ -1788,6 +1851,27 @@ mod tests {
     assert_eq!(single_line("a\nb\rc"), "a b c");
     assert_eq!(single_line("plain"), "plain");
     assert_eq!(single_line(""), "");
+  }
+
+  #[test]
+  fn decode_framed_payload_reads_metadata_and_raw_bytes() {
+    let meta = br#"{"sessionId":"stream-7"}"#;
+    let payload = [1u8, 2, 3, 4];
+    let mut frame = Vec::with_capacity(4 + meta.len() + payload.len());
+    frame.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+    frame.extend_from_slice(meta);
+    frame.extend_from_slice(&payload);
+
+    let (decoded, rest): (WriteStreamedChunkMeta, &[u8]) =
+      decode_framed_payload(&frame).expect("decode valid frame");
+    assert_eq!(decoded.session_id, "stream-7");
+    assert_eq!(rest, &payload);
+
+    assert!(decode_framed_payload::<WriteStreamedChunkMeta>(&[1, 2]).is_err());
+    let mut truncated = Vec::new();
+    truncated.extend_from_slice(&10u32.to_le_bytes());
+    truncated.extend_from_slice(b"{}");
+    assert!(decode_framed_payload::<WriteStreamedChunkMeta>(&truncated).is_err());
   }
 
   #[test]

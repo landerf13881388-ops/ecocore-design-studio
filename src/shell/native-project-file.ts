@@ -188,27 +188,40 @@ interface TauriRuntimeGlobals {
   };
 }
 
-/**
- * Header names for the raw binary IPC commands. Project payloads travel as the
- * raw invoke body (never a JSON number array); all metadata rides in headers.
- */
-const HEADER_FILE_TOKEN = 'x-studio-file-token' as const;
-const HEADER_WRITE_MODE = 'x-studio-write-mode' as const;
-const HEADER_TRACE_ID = 'x-studio-trace-id' as const;
-/** v52.18: the streamed write session header names. */
-const HEADER_SESSION_ID = 'x-studio-session-id' as const;
-const HEADER_START_POSITION = 'x-studio-start-position' as const;
-const HEADER_FINAL_SIZE = 'x-studio-final-size' as const;
-const HEADER_EXPECTED_SOURCE_SIZE = 'x-studio-expected-source-size' as const;
-
 const WRITE_MODE_CREATE = 'create' as const;
 const WRITE_MODE_EXISTING = 'existing' as const;
 
-/** Ensures raw binary IPC payloads always start at byteOffset 0 with exact length. */
-function toStandaloneBytes(bytes: Uint8Array): Uint8Array {
-  return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
-    ? bytes
-    : bytes.slice();
+const FRAME_TEXT_ENCODER = new TextEncoder();
+
+/**
+ * Packs JSON metadata and raw bytes into a single standalone binary IPC body:
+ * `[u32_le metaLen][utf8 JSON meta][raw payload bytes]`.
+ *
+ * Avoids all custom `x-studio-*` HTTP headers on Windows WebView2's IPC origin
+ * boundary (`http://tauri.localhost` -> `http://ipc.localhost`).
+ */
+export function encodeFramedPayload(meta: Readonly<Record<string, unknown>>, bytes: Uint8Array): Uint8Array {
+  const metaBytes = FRAME_TEXT_ENCODER.encode(JSON.stringify(meta));
+  const frame = new Uint8Array(4 + metaBytes.byteLength + bytes.byteLength);
+  new DataView(frame.buffer).setUint32(0, metaBytes.byteLength, true);
+  frame.set(metaBytes, 4);
+  frame.set(bytes, 4 + metaBytes.byteLength);
+  return frame;
+}
+
+/** Extracts a readable message from Error instances and Tauri Rust string rejections. */
+export function formatInvokeError(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message.trim().length > 0 ? error.message : error.name;
+  }
+  if (typeof error === 'string') {
+    return error.trim().length > 0 ? error : 'Unknown error';
+  }
+  return String(error);
+}
+
+function wrapNativeStageError(stage: string, error: unknown): Error {
+  return new Error(`[${stage}] ${formatInvokeError(error)}`);
 }
 
 /** Capability check only; importing this module does not select a native path. */
@@ -273,8 +286,7 @@ async function readProjectRangeBytes(
 }
 
 /**
- * Writes raw project bytes through the binary IPC body. Metadata travels in
- * headers because a raw invoke body carries no named arguments.
+ * Writes raw project bytes through a framed binary IPC body (no custom headers).
  */
 async function writeProjectBytes(
   file: NativeInvokeFileRef,
@@ -282,37 +294,20 @@ async function writeProjectBytes(
   writeMode: typeof WRITE_MODE_CREATE | typeof WRITE_MODE_EXISTING,
   traceId?: string,
 ): Promise<NativeSavedProjectResult> {
-  const headers: Record<string, string> = {
-    [HEADER_FILE_TOKEN]: file.token,
-    [HEADER_WRITE_MODE]: writeMode,
+  const meta: Record<string, unknown> = {
+    token: file.token,
+    writeMode,
   };
-  if (traceId !== undefined) headers[HEADER_TRACE_ID] = traceId;
-  const result = await invoke<NativeInvokeSavedProjectResult>(
-    'native_write_project',
-    toStandaloneBytes(bytes),
-    { headers },
-  );
-  return {
-    file: toFileRef(result.file),
-    fileName: result.fileName,
-    ...(result.nativeWriteMs === undefined ? {} : { nativeWriteMs: result.nativeWriteMs }),
-  };
-}
-
-/** v51: plain-object header plumbing shared by the tail-write commands. */
-function tailWriteHeaders(
-  extra: Readonly<Record<string, string>>,
-  tail: NativeTailWritePlan,
-  traceId?: string,
-): Record<string, string> {
-  const headers: Record<string, string> = {
-    ...extra,
-    [HEADER_START_POSITION]: String(tail.startPosition),
-    [HEADER_FINAL_SIZE]: String(tail.finalSize),
-    [HEADER_EXPECTED_SOURCE_SIZE]: String(tail.expectedSourceSize),
-  };
-  if (traceId !== undefined) headers[HEADER_TRACE_ID] = traceId;
-  return headers;
+  if (traceId !== undefined) meta.traceId = traceId;
+  try {
+    const result = await invoke<NativeInvokeSavedProjectResult>(
+      'native_write_project',
+      encodeFramedPayload(meta, bytes),
+    );
+    return toSavedProjectResult(result);
+  } catch (error) {
+    throw wrapNativeStageError('write-project', error);
+  }
 }
 
 /** v52.18: converts one native save result off the wire shape. */
@@ -373,21 +368,35 @@ export const nativeProjectFileBridge: NativeProjectFileBridge = {
       finalSize: plan.finalSize,
     };
     if (plan.traceId !== undefined) args.traceId = plan.traceId;
-    const result = await invoke<NativeInvokeStreamedBegin>('native_begin_streamed_write', args);
-    return result.sessionId;
+    try {
+      const result = await invoke<NativeInvokeStreamedBegin>('native_begin_streamed_write', args);
+      return result.sessionId;
+    } catch (error) {
+      throw wrapNativeStageError('stream-begin', error);
+    }
   },
 
   async writeStreamedChunk(sessionId: string, bytes: Uint8Array): Promise<void> {
-    const headers: Record<string, string> = { [HEADER_SESSION_ID]: sessionId };
-    await invoke<unknown>('native_write_streamed_chunk', toStandaloneBytes(bytes), { headers });
+    try {
+      await invoke<unknown>(
+        'native_write_streamed_chunk',
+        encodeFramedPayload({ sessionId }, bytes),
+      );
+    } catch (error) {
+      throw wrapNativeStageError('stream-chunk', error);
+    }
   },
 
   async commitStreamedWrite(sessionId: string, finalSize: number): Promise<NativeSavedProjectResult> {
-    const result = await invoke<NativeInvokeSavedProjectResult>('native_commit_streamed_write', {
-      sessionId,
-      finalSize,
-    });
-    return toSavedProjectResult(result);
+    try {
+      const result = await invoke<NativeInvokeSavedProjectResult>('native_commit_streamed_write', {
+        sessionId,
+        finalSize,
+      });
+      return toSavedProjectResult(result);
+    } catch (error) {
+      throw wrapNativeStageError('stream-commit', error);
+    }
   },
 
   async abortStreamedWrite(sessionId: string): Promise<void> {
@@ -399,9 +408,14 @@ export const nativeProjectFileBridge: NativeProjectFileBridge = {
     write: StudioContainerWrite,
     options: NativeStreamedSaveOptions = {},
   ): Promise<NativeSavedProjectResult | null> {
-    const picked = await invoke<NativeInvokeFileRef | null>('native_begin_save_as', {
-      suggestedName,
-    });
+    let picked: NativeInvokeFileRef | null;
+    try {
+      picked = await invoke<NativeInvokeFileRef | null>('native_begin_save_as', {
+        suggestedName,
+      });
+    } catch (error) {
+      throw wrapNativeStageError('save-as-dialog', error);
+    }
     if (picked === null) return null;
     const file = toFileRef(picked);
     const { traceId, onProgress } = options;
@@ -432,9 +446,14 @@ export const nativeProjectFileBridge: NativeProjectFileBridge = {
     bytes: Uint8Array,
     traceId?: string,
   ): Promise<NativeSavedProjectResult | null> {
-    const picked = await invoke<NativeInvokeFileRef | null>('native_begin_save_as', {
-      suggestedName,
-    });
+    let picked: NativeInvokeFileRef | null;
+    try {
+      picked = await invoke<NativeInvokeFileRef | null>('native_begin_save_as', {
+        suggestedName,
+      });
+    } catch (error) {
+      throw wrapNativeStageError('save-as-dialog', error);
+    }
     if (picked === null) return null;
     return writeProjectBytes(picked, bytes, WRITE_MODE_CREATE, traceId);
   },
@@ -453,17 +472,22 @@ export const nativeProjectFileBridge: NativeProjectFileBridge = {
     bytes: Uint8Array,
     traceId?: string,
   ): Promise<NativeSavedProjectResult> {
-    const headers = tailWriteHeaders({ [HEADER_FILE_TOKEN]: file.token }, tail, traceId);
-    const result = await invoke<NativeInvokeSavedProjectResult>(
-      'native_write_project_tail',
-      toStandaloneBytes(bytes),
-      { headers },
-    );
-    return {
-      file: toFileRef(result.file),
-      fileName: result.fileName,
-      ...(result.nativeWriteMs === undefined ? {} : { nativeWriteMs: result.nativeWriteMs }),
+    const meta: Record<string, unknown> = {
+      token: file.token,
+      startPosition: tail.startPosition,
+      finalSize: tail.finalSize,
+      expectedSourceSize: tail.expectedSourceSize,
     };
+    if (traceId !== undefined) meta.traceId = traceId;
+    try {
+      const result = await invoke<NativeInvokeSavedProjectResult>(
+        'native_write_project_tail',
+        encodeFramedPayload(meta, bytes),
+      );
+      return toSavedProjectResult(result);
+    } catch (error) {
+      throw wrapNativeStageError('tail-write', error);
+    }
   },
 
   async listRecentProjects(): Promise<NativeRecentProject[]> {
@@ -554,11 +578,15 @@ export const nativeExportBridge = {
   },
 
   async writeTarget(target: NativeExportTarget, bytes: Uint8Array): Promise<void> {
-    const headers: Record<string, string> = {
-      [HEADER_FILE_TOKEN]: target.token,
-      [HEADER_WRITE_MODE]: WRITE_MODE_CREATE,
+    const meta = {
+      token: target.token,
+      writeMode: WRITE_MODE_CREATE,
     };
-    await invoke<unknown>('native_write_project', toStandaloneBytes(bytes), { headers });
+    try {
+      await invoke<unknown>('native_write_project', encodeFramedPayload(meta, bytes));
+    } catch (error) {
+      throw wrapNativeStageError('export-write', error);
+    }
   },
 
   /** Opens the folder picker for a multi-file batch. `null` = cancelled. */

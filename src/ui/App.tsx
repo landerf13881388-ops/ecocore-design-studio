@@ -4,6 +4,7 @@ import {
   UnsupportedDocumentVersionError,
 } from '../engine';
 import {
+  formatInvokeError,
   isTauriRuntime,
   nativeProjectFileBridge,
   type NativeRecentProject,
@@ -263,9 +264,7 @@ export function App() {
               setRecentProjectsError(null);
             } catch (error) {
               notify(
-                error instanceof Error
-                  ? `Project opened, but Recent could not be updated: ${error.message}`
-                  : 'Project opened, but Recent could not be updated',
+                `Project opened, but Recent could not be updated: ${formatInvokeError(error)}`,
                 'warning',
               );
             }
@@ -281,7 +280,7 @@ export function App() {
           } else if (error instanceof DocumentFormatError) {
             notify(`Cannot open project: ${error.message}`, 'error');
           } else {
-            notify(error instanceof Error ? `Cannot open project: ${error.message}` : 'Cannot open project', 'error');
+            notify(`Cannot open project: ${formatInvokeError(error)}`, 'error');
           }
           return false;
         }
@@ -313,7 +312,7 @@ export function App() {
           handle,
         });
       } catch (error) {
-        notify(error instanceof Error ? `Cannot open project: ${error.message}` : 'Cannot open project', 'error');
+        notify(`Cannot open project: ${formatInvokeError(error)}`, 'error');
         return false;
       }
     },
