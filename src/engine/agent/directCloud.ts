@@ -10,7 +10,7 @@ import {
   type RawRemoteModelMetadata,
 } from './modelFilter';
 import {
-  tauriDirectHttpTransport,
+  getRegisteredDirectHttpTransport,
   type DirectHttpTransport,
 } from './nativeHttp';
 import type {
@@ -766,7 +766,6 @@ export async function* runDirectCloudEcoBotTurn(params: {
   const { request } = params;
   const provider = request.provider ?? 'gemini';
   const apiKey = (params.apiKey ?? '').trim();
-  const transport = params.transport ?? tauriDirectHttpTransport;
 
   if (request.signal.aborted) return;
 
@@ -780,6 +779,7 @@ export async function* runDirectCloudEcoBotTurn(params: {
   }
 
   try {
+    const transport = params.transport ?? getRegisteredDirectHttpTransport();
     if (provider === 'gemini') {
       yield* runGeminiDirectTurn(request, apiKey, transport);
       return;
@@ -819,7 +819,6 @@ export async function fetchDirectCloudModels(params: {
   readonly error?: string;
 }> {
   const apiKey = (params.apiKey ?? '').trim();
-  const transport = params.transport ?? tauriDirectHttpTransport;
 
   if (params.provider !== 'custom' && apiKey.length === 0) {
     return {
@@ -830,6 +829,7 @@ export async function fetchDirectCloudModels(params: {
   }
 
   try {
+    const transport = params.transport ?? getRegisteredDirectHttpTransport();
     if (params.provider === 'gemini') {
       const resp = await transport.request({
         url: `${GEMINI_API_BASE}/models?pageSize=200`,

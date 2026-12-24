@@ -183,6 +183,7 @@ import {
 } from '../engine/agent';
 import { isDirectLocalProvider } from '../engine/agent/localLlm';
 import { shouldUseDirectDesktopEcoBot } from '../engine/agent/nativeHttp';
+import '../shell/native-http';
 import { resolveExportRegion } from '../engine/export/bounds';
 import { renderExportToCanvas } from '../engine/export/raster';
 import { LayersPanel } from './LayersPanel';

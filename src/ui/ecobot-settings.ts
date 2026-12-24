@@ -19,6 +19,7 @@ import {
   testDirectCloudConnection,
 } from '../engine/agent/directCloud';
 import { shouldUseDirectDesktopEcoBot } from '../engine/agent/nativeHttp';
+import '../shell/native-http';
 
 const STORAGE_KEY = 'studio.ecobot.config.v1';
 const CONNECTIONS_STORAGE_KEY = 'studio.ecobot.connections.v1';
