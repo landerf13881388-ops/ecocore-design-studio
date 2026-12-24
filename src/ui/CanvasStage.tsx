@@ -2628,6 +2628,8 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
           ctx.setTransform(1, 0, 0, 1, 0, 0);
           ctx.clearRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(cached.canvas, 0, 0);
+          // Match renderDocument's post-pass transform so overlays paint at CSS pixels.
+          ctx.setTransform(paintOptions.pixelRatio, 0, 0, paintOptions.pixelRatio, 0, 0);
           backdropApplied = true;
         } else {
           const scratch = cached?.canvas ?? document.createElement('canvas');
@@ -2647,6 +2649,8 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             ctx.clearRect(0, 0, canvas.width, canvas.height);
             ctx.drawImage(scratch, 0, 0);
+            // Match renderDocument's post-pass transform so overlays paint at CSS pixels.
+            ctx.setTransform(paintOptions.pixelRatio, 0, 0, paintOptions.pixelRatio, 0, 0);
             backdropApplied = true;
             // Never freeze a frame with unloaded or still-refining image surfaces.
             const imgStats = readImageSurfaceStats();
