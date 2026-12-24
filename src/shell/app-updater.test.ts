@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { compareVersions, selectAvailableUpdate } from './app-updater';
+import {
+  DEFAULT_UPDATE_REPOSITORY,
+  compareVersions,
+  readCurrentAppVersion,
+  readUpdateRepository,
+  selectAvailableUpdate,
+} from './app-updater';
 
 describe('app-updater', () => {
   it('compares stable and prerelease semver tags accurately', () => {
@@ -84,5 +90,11 @@ describe('app-updater', () => {
       },
     ];
     expect(selectAvailableUpdate(releases, '0.1.0')).toBeNull();
+  });
+
+  it('falls back to the real public GitHub repo and strips leading v from version', () => {
+    expect(readUpdateRepository()).toBe(DEFAULT_UPDATE_REPOSITORY);
+    expect(readCurrentAppVersion().startsWith('v')).toBe(false);
+    expect(readCurrentAppVersion().length).toBeGreaterThan(0);
   });
 });

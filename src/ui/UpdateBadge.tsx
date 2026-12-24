@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowDownCircle, ExternalLink, Loader2, RefreshCw, X } from 'lucide-react';
 import {
+  UPDATE_AVAILABLE_EVENT,
   checkForAppUpdate,
   downloadAndInstallUpdate,
   type AvailableAppUpdate,
@@ -35,10 +36,21 @@ export function UpdateBadge() {
       }
     };
 
+    const onManualUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<AvailableAppUpdate | null>).detail;
+      if (detail !== null && detail !== undefined) {
+        setUpdate(detail);
+        setDismissedTag(null);
+        setPhase((prev) => (prev === 'downloading' || prev === 'launching' ? prev : 'available'));
+      }
+    };
+
+    window.addEventListener(UPDATE_AVAILABLE_EVENT, onManualUpdate);
     const initialTimer = window.setTimeout(() => void runCheck(), 4_000);
     const interval = window.setInterval(() => void runCheck(), CHECK_INTERVAL_MS);
     return () => {
       cancelled = true;
+      window.removeEventListener(UPDATE_AVAILABLE_EVENT, onManualUpdate);
       window.clearTimeout(initialTimer);
       window.clearInterval(interval);
     };

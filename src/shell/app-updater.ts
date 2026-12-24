@@ -153,22 +153,36 @@ export function selectAvailableUpdate(
   return best;
 }
 
+export const DEFAULT_UPDATE_REPOSITORY = 'landerf13881388-ops/ecocore-design-studio';
+export const UPDATE_AVAILABLE_EVENT = 'ecocore:update-available';
+
+export function broadcastAvailableUpdate(update: AvailableAppUpdate | null): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent<AvailableAppUpdate | null>(UPDATE_AVAILABLE_EVENT, { detail: update }),
+  );
+}
+
 export function readCurrentAppVersion(): string {
   const envVersion = import.meta.env?.VITE_APP_VERSION;
   if (typeof envVersion === 'string' && envVersion.trim().length > 0) {
-    return envVersion.trim();
+    return envVersion.trim().replace(/^v/i, '');
   }
   if (typeof __ECOCORE_APP_VERSION__ === 'string' && __ECOCORE_APP_VERSION__.trim().length > 0) {
-    return __ECOCORE_APP_VERSION__.trim();
+    return __ECOCORE_APP_VERSION__.trim().replace(/^v/i, '');
   }
   return '0.1.0';
 }
 
-export function readUpdateRepository(): string | null {
+export function readUpdateRepository(): string {
   const repo = import.meta.env?.VITE_GITHUB_REPO;
-  if (typeof repo !== 'string') return null;
-  const trimmed = repo.trim();
-  return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmed) ? trimmed : null;
+  if (typeof repo === 'string') {
+    const trimmed = repo.trim();
+    if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return DEFAULT_UPDATE_REPOSITORY;
 }
 
 export async function checkForAppUpdate(options?: {
@@ -177,7 +191,9 @@ export async function checkForAppUpdate(options?: {
 }): Promise<AvailableAppUpdate | null> {
   if (!isTauriRuntime()) return null;
   const repository = options?.repository ?? readUpdateRepository();
-  if (repository === null) return null;
+  if (repository === null || repository.trim().length === 0) {
+    throw new Error('Update repository is not configured.');
+  }
   const currentVersion = options?.currentVersion ?? readCurrentAppVersion();
   const url = `https://api.github.com/repos/${repository}/releases?per_page=8`;
 
@@ -190,8 +206,15 @@ export async function checkForAppUpdate(options?: {
     },
     timeoutMs: 15_000,
   });
-  if (!response.ok) return null;
-  const data: unknown = JSON.parse(response.body);
+  if (!response.ok) {
+    throw new Error(`GitHub API returned HTTP ${response.status} for ${repository}`);
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(response.body);
+  } catch {
+    throw new Error('GitHub returned an invalid releases response.');
+  }
   return selectAvailableUpdate(data, currentVersion);
 }
 
