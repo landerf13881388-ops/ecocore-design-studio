@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -128,11 +129,61 @@ impl NativeFileState {
  * transport measured ~42s of bridge overhead for a ~77MB payload on Windows,
  * so the raw body is mandatory here by design.
  */
-fn raw_bytes<'r, 'a>(request: &'r Request<'a>) -> Result<&'r [u8], String> {
+fn raw_bytes<'r, 'a>(request: &'r Request<'a>) -> Result<Cow<'r, [u8]>, String> {
   match request.body() {
-    InvokeBody::Raw(bytes) => Ok(bytes),
-    InvokeBody::Json(_) => {
-      Err("Studio native project commands require a raw byte payload".to_owned())
+    InvokeBody::Raw(bytes) => Ok(Cow::Borrowed(bytes.as_slice())),
+    InvokeBody::Json(value) => decode_json_bytes(value).map(Cow::Owned),
+  }
+}
+
+/**
+ * Fallback decoder for when WebView2 drops from the `http://ipc.localhost`
+ * binary fetch path to JSON `postMessage` (`[u8, ...]` or `{"0": u8, ...}`).
+ */
+fn decode_json_bytes(value: &serde_json::Value) -> Result<Vec<u8>, String> {
+  match value {
+    serde_json::Value::Array(items) => {
+      let mut out = Vec::with_capacity(items.len());
+      for item in items {
+        let byte = item
+          .as_u64()
+          .and_then(|n| u8::try_from(n).ok())
+          .ok_or_else(|| {
+            "Studio native project command received a non-byte value in JSON array".to_owned()
+          })?;
+        out.push(byte);
+      }
+      Ok(out)
+    }
+    serde_json::Value::Object(map) => {
+      let mut out = Vec::with_capacity(map.len());
+      for index in 0..map.len() {
+        let key = index.to_string();
+        let byte = map
+          .get(&key)
+          .and_then(|v| v.as_u64())
+          .and_then(|n| u8::try_from(n).ok())
+          .ok_or_else(|| {
+            format!(
+              "Studio native project commands require a raw byte payload (got JSON object with {} keys)",
+              map.len()
+            )
+          })?;
+        out.push(byte);
+      }
+      Ok(out)
+    }
+    other => {
+      let kind = match other {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => unreachable!(),
+      };
+      Err(format!(
+        "Studio native project commands require a raw byte payload (got JSON {kind})"
+      ))
     }
   }
 }
@@ -376,7 +427,8 @@ pub fn native_write_project(
   request: Request<'_>,
   state: State<'_, NativeFileState>,
 ) -> Result<NativeSavedProjectResult, String> {
-  let (meta, bytes): (WriteProjectMeta, &[u8]) = decode_framed_payload(raw_bytes(&request)?)?;
+  let raw = raw_bytes(&request)?;
+  let (meta, bytes): (WriteProjectMeta, &[u8]) = decode_framed_payload(raw.as_ref())?;
   let token = meta.token;
   let trace_id = meta.trace_id;
   let mode = meta.write_mode.as_str();
@@ -519,7 +571,8 @@ pub fn native_write_project_tail(
   request: Request<'_>,
   state: State<'_, NativeFileState>,
 ) -> Result<NativeSavedProjectResult, String> {
-  let (meta, tail): (WriteProjectTailMeta, &[u8]) = decode_framed_payload(raw_bytes(&request)?)?;
+  let raw = raw_bytes(&request)?;
+  let (meta, tail): (WriteProjectTailMeta, &[u8]) = decode_framed_payload(raw.as_ref())?;
   let token = meta.token;
   let trace_id = meta.trace_id;
   let start_position = meta.start_position;
@@ -622,7 +675,8 @@ pub fn native_write_streamed_chunk(
   request: Request<'_>,
   state: State<'_, NativeFileState>,
 ) -> Result<(), String> {
-  let (meta, bytes): (WriteStreamedChunkMeta, &[u8]) = decode_framed_payload(raw_bytes(&request)?)?;
+  let raw = raw_bytes(&request)?;
+  let (meta, bytes): (WriteStreamedChunkMeta, &[u8]) = decode_framed_payload(raw.as_ref())?;
   let session_id = meta.session_id;
 
   let mut streams = state
@@ -1713,7 +1767,7 @@ fn autosave_clear_at(meta_path: &Path) -> Result<(), String> {
 pub fn autosave_write_payload(app: AppHandle, request: Request<'_>) -> Result<(), String> {
   let bytes = raw_bytes(&request)?;
   let (payload_path, _) = autosave_paths(&app)?;
-  atomic_write(&payload_path, bytes)
+  atomic_write(&payload_path, bytes.as_ref())
     .map_err(|error| io_message("write autosave payload", &payload_path, error))
 }
 
@@ -1727,7 +1781,8 @@ pub fn autosave_write_payload(app: AppHandle, request: Request<'_>) -> Result<()
  */
 #[tauri::command]
 pub fn autosave_write_payload_tail(app: AppHandle, request: Request<'_>) -> Result<(), String> {
-  let (meta, tail): (AutosaveTailMeta, &[u8]) = decode_framed_payload(raw_bytes(&request)?)?;
+  let raw = raw_bytes(&request)?;
+  let (meta, tail): (AutosaveTailMeta, &[u8]) = decode_framed_payload(raw.as_ref())?;
   let (payload_path, _) = autosave_paths(&app)?;
   tail_write(
     &payload_path,
@@ -1872,6 +1927,19 @@ mod tests {
     truncated.extend_from_slice(&10u32.to_le_bytes());
     truncated.extend_from_slice(b"{}");
     assert!(decode_framed_payload::<WriteStreamedChunkMeta>(&truncated).is_err());
+  }
+
+  #[test]
+  fn decode_json_bytes_handles_arrays_and_uint8array_objects() {
+    let arr = serde_json::json!([10, 20, 255]);
+    assert_eq!(decode_json_bytes(&arr).expect("decode array"), vec![10, 20, 255]);
+
+    let obj = serde_json::json!({ "0": 1, "1": 2, "2": 3 });
+    assert_eq!(decode_json_bytes(&obj).expect("decode object"), vec![1, 2, 3]);
+
+    assert!(decode_json_bytes(&serde_json::json!({ "sessionId": "x" })).is_err());
+    assert!(decode_json_bytes(&serde_json::json!([256])).is_err());
+    assert!(decode_json_bytes(&serde_json::json!("bad")).is_err());
   }
 
   #[test]
