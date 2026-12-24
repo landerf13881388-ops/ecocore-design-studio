@@ -19,6 +19,8 @@ jobs:
     runs-on: windows-latest
     env:
       VITE_ECOBOT_API_BASE: ${{ inputs.ecobot_api_base || vars.VITE_ECOBOT_API_BASE || '' }}
+      VITE_GITHUB_REPO: ${{ github.repository }}
+      VITE_APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

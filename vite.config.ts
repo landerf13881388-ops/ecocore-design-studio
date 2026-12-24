@@ -1,11 +1,19 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+
+const pkgJson = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')) as {
+  version?: string;
+};
 
 export default defineConfig(() => {
   return {
     plugins: [react(), tailwindcss()],
+    define: {
+      __ECOCORE_APP_VERSION__: JSON.stringify(pkgJson.version ?? '0.1.0'),
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

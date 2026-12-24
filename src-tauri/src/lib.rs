@@ -44,6 +44,7 @@ pub fn run() {
       native_http::native_http_request,
       native_http::native_http_stream_start,
       native_http::native_http_stream_abort,
+      native_http::native_download_and_launch_installer,
     ])
     .run(tauri::generate_context!())
     .expect("error while building tauri application");

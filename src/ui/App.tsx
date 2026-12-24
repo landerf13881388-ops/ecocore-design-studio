@@ -36,6 +36,7 @@ import { setTraceEcho } from '../engine/document/trace-echo';
 import { applyAppTheme, loadAppTheme } from './app-theme';
 import { applyStudioPreferencesToRoot, readStudioPreferences } from './studio-preferences';
 import { deleteThumbnail } from './thumbnail-store';
+import { UpdateBadge } from './UpdateBadge';
 
 // v51.5: one terminal echo sink for the whole app, installed at module scope
 // (before any trace can finish). In the Tauri runtime every SaveTrace and
@@ -546,11 +547,14 @@ export function App() {
   if (view === 'editor') {
     if (editorSession === null) return null;
     return (
-      <EditorShell
-        session={editorSession}
-        initialNotice={notice}
-        onCloseProject={returnToLauncher}
-      />
+      <>
+        <EditorShell
+          session={editorSession}
+          initialNotice={notice}
+          onCloseProject={returnToLauncher}
+        />
+        <UpdateBadge />
+      </>
     );
   }
 
@@ -595,6 +599,7 @@ export function App() {
         onSave={noSave}
       />
       <LauncherNotice notice={notice} onDismiss={() => setNotice(null)} />
+      <UpdateBadge />
     </>
   );
 }

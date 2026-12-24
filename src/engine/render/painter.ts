@@ -329,6 +329,15 @@ function decodeThumb(cached: CachedImage): void {
     thumbDecodeInFlight -= 1;
     pendingThumbCount = Math.max(0, pendingThumbCount - 1);
     cached.thumbState = 'failed';
+    // Repaint only when a cold low-zoom entry needs to fall back to
+    // demandFullRes (outside live gestures so the gesture queue stays parked).
+    if (
+      cached.status === 'cold' &&
+      imageCache.get(cached.src) === cached &&
+      !imageResampleGestureActive()
+    ) {
+      for (const listener of cached.listeners) listener();
+    }
     pumpThumbDecodeQueue();
   };
   // v52.17: a ready element hands its own bitmap to the resample (zero
@@ -3070,8 +3079,9 @@ export function paintDrawList(
               passThumbServed += 1;
             } else {
               // Would the 256px thumb cover this destination once decoded?
-              // (Small sources never get a thumb — they demand directly.)
-              const thumbable = naturalWidth > IMAGE_THUMB_MAX_EDGE * 2;
+              // (Small sources and failed thumbs never wait for a thumb — they demand directly.)
+              const thumbable =
+                naturalWidth > IMAGE_THUMB_MAX_EDGE * 2 && entry?.thumbState !== 'failed';
               const eventualThumbHeight = Math.round(
                 (IMAGE_THUMB_MAX_EDGE * naturalHeight) / Math.max(1, naturalWidth),
               );

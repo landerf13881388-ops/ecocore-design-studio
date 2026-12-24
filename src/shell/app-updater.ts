@@ -1,0 +1,208 @@
+import { Channel, invoke } from '@tauri-apps/api/core';
+import { nativeHttpRequest } from './native-http';
+import { isTauriRuntime } from './native-project-file';
+
+export interface AvailableAppUpdate {
+  readonly version: string;
+  readonly tagName: string;
+  readonly releaseUrl: string;
+  readonly installerUrl: string;
+  readonly installerFileName: string;
+  readonly publishedAt: string | null;
+}
+
+export type UpdateDownloadEvent =
+  | { readonly kind: 'progress'; readonly downloaded: number; readonly total: number | null }
+  | { readonly kind: 'launching' };
+
+interface GitHubReleaseAsset {
+  readonly name?: unknown;
+  readonly browser_download_url?: unknown;
+}
+
+interface GitHubReleaseEntry {
+  readonly tag_name?: unknown;
+  readonly draft?: unknown;
+  readonly prerelease?: unknown;
+  readonly html_url?: unknown;
+  readonly published_at?: unknown;
+  readonly assets?: unknown;
+}
+
+interface ParsedVersion {
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+  readonly pre: readonly string[];
+}
+
+function parseVersion(raw: string): ParsedVersion | null {
+  const cleaned = raw.trim().replace(/^v/i, '');
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(cleaned);
+  if (match === null) return null;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (!Number.isFinite(major) || !Number.isFinite(minor) || !Number.isFinite(patch)) {
+    return null;
+  }
+  const pre = match[4] ? match[4].split('.').filter((part) => part.length > 0) : [];
+  return { major, minor, patch, pre };
+}
+
+/**
+ * Compares two semver-like version tags (`v0.2.0`, `0.1.0-beta.2`, etc.).
+ * Returns >0 when `a` is newer than `b`, <0 when older, 0 when equal.
+ */
+export function compareVersions(a: string, b: string): number {
+  const left = parseVersion(a);
+  const right = parseVersion(b);
+  if (left === null || right === null) return 0;
+
+  if (left.major !== right.major) return left.major - right.major;
+  if (left.minor !== right.minor) return left.minor - right.minor;
+  if (left.patch !== right.patch) return left.patch - right.patch;
+
+  if (left.pre.length === 0 && right.pre.length === 0) return 0;
+  if (left.pre.length === 0) return 1;
+  if (right.pre.length === 0) return -1;
+
+  const count = Math.max(left.pre.length, right.pre.length);
+  for (let i = 0; i < count; i += 1) {
+    const l = left.pre[i];
+    const r = right.pre[i];
+    if (l === undefined) return -1;
+    if (r === undefined) return 1;
+    const lNum = /^\d+$/.test(l);
+    const rNum = /^\d+$/.test(r);
+    if (lNum && rNum) {
+      const diff = Number(l) - Number(r);
+      if (diff !== 0) return diff;
+    } else if (lNum !== rNum) {
+      return lNum ? -1 : 1;
+    } else {
+      const cmp = l.localeCompare(r);
+      if (cmp !== 0) return cmp;
+    }
+  }
+  return 0;
+}
+
+function pickWindowsInstallerAsset(
+  assets: unknown,
+): { readonly url: string; readonly fileName: string } | null {
+  if (!Array.isArray(assets)) return null;
+  const candidates: Array<{ url: string; fileName: string; score: number }> = [];
+  for (const item of assets as readonly GitHubReleaseAsset[]) {
+    if (typeof item?.name !== 'string' || typeof item?.browser_download_url !== 'string') continue;
+    const lowerName = item.name.toLowerCase();
+    if (!lowerName.endsWith('.exe')) continue;
+    if (!item.browser_download_url.startsWith('https://')) continue;
+    let score = 1;
+    if (lowerName.includes('setup') || lowerName.includes('nsis')) score += 2;
+    if (lowerName.includes('x64')) score += 1;
+    candidates.push({ url: item.browser_download_url, fileName: item.name, score });
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.score - a.score);
+  const top = candidates[0];
+  if (top === undefined) return null;
+  return { url: top.url, fileName: top.fileName };
+}
+
+/**
+ * Picks the highest newer non-draft GitHub release (including prereleases so
+ * beta updates surface automatically) that ships a Windows `.exe` installer.
+ */
+export function selectAvailableUpdate(
+  payload: unknown,
+  currentVersion: string,
+): AvailableAppUpdate | null {
+  const entries: readonly GitHubReleaseEntry[] = Array.isArray(payload)
+    ? payload
+    : payload !== null && typeof payload === 'object'
+      ? [payload as GitHubReleaseEntry]
+      : [];
+
+  let best: AvailableAppUpdate | null = null;
+  for (const entry of entries) {
+    if (entry === null || typeof entry !== 'object') continue;
+    if (entry.draft === true) continue;
+    if (typeof entry.tag_name !== 'string') continue;
+    const tag = entry.tag_name.trim();
+    if (parseVersion(tag) === null) continue;
+    if (compareVersions(tag, currentVersion) <= 0) continue;
+    const asset = pickWindowsInstallerAsset(entry.assets);
+    if (asset === null) continue;
+    const releaseUrl =
+      typeof entry.html_url === 'string' && entry.html_url.startsWith('https://')
+        ? entry.html_url
+        : asset.url;
+    const normalizedVersion = tag.replace(/^v/i, '');
+    if (best === null || compareVersions(tag, best.tagName) > 0) {
+      best = {
+        version: normalizedVersion,
+        tagName: tag,
+        releaseUrl,
+        installerUrl: asset.url,
+        installerFileName: asset.fileName,
+        publishedAt: typeof entry.published_at === 'string' ? entry.published_at : null,
+      };
+    }
+  }
+  return best;
+}
+
+export function readCurrentAppVersion(): string {
+  const envVersion = import.meta.env?.VITE_APP_VERSION;
+  if (typeof envVersion === 'string' && envVersion.trim().length > 0) {
+    return envVersion.trim();
+  }
+  if (typeof __ECOCORE_APP_VERSION__ === 'string' && __ECOCORE_APP_VERSION__.trim().length > 0) {
+    return __ECOCORE_APP_VERSION__.trim();
+  }
+  return '0.1.0';
+}
+
+export function readUpdateRepository(): string | null {
+  const repo = import.meta.env?.VITE_GITHUB_REPO;
+  if (typeof repo !== 'string') return null;
+  const trimmed = repo.trim();
+  return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmed) ? trimmed : null;
+}
+
+export async function checkForAppUpdate(options?: {
+  readonly repository?: string | null;
+  readonly currentVersion?: string;
+}): Promise<AvailableAppUpdate | null> {
+  if (!isTauriRuntime()) return null;
+  const repository = options?.repository ?? readUpdateRepository();
+  if (repository === null) return null;
+  const currentVersion = options?.currentVersion ?? readCurrentAppVersion();
+  const url = `https://api.github.com/repos/${repository}/releases?per_page=8`;
+
+  const response = await nativeHttpRequest({
+    url,
+    method: 'GET',
+    headers: {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'EcoCore-Design-Studio',
+    },
+    timeoutMs: 15_000,
+  });
+  if (!response.ok) return null;
+  const data: unknown = JSON.parse(response.body);
+  return selectAvailableUpdate(data, currentVersion);
+}
+
+export async function downloadAndInstallUpdate(
+  update: AvailableAppUpdate,
+  onEvent: (event: UpdateDownloadEvent) => void,
+): Promise<void> {
+  const channel = new Channel<UpdateDownloadEvent>(onEvent);
+  await invoke('native_download_and_launch_installer', {
+    url: update.installerUrl,
+    fileName: update.installerFileName,
+    onEvent: channel,
+  });
+}

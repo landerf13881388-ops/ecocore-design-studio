@@ -332,3 +332,196 @@ pub fn native_http_stream_abort(
   }
   Ok(())
 }
+
+const MAX_UPDATE_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
+const PROGRESS_EMIT_INTERVAL_BYTES: u64 = 256 * 1024;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum NativeUpdateDownloadEvent {
+  Progress {
+    downloaded: u64,
+    total: Option<u64>,
+  },
+  Launching,
+}
+
+fn is_allowed_update_url(url: &Url) -> bool {
+  if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+    return false;
+  }
+  let Some(host) = url.host_str() else {
+    return false;
+  };
+  let lower = host.trim_end_matches('.').to_ascii_lowercase();
+  lower == "github.com"
+    || lower == "api.github.com"
+    || lower.ends_with(".githubusercontent.com")
+}
+
+fn sanitize_installer_file_name(raw: &str) -> Result<String, String> {
+  let segment = raw.trim().rsplit(['/', '\\']).next().unwrap_or("").trim();
+  let cleaned: String = segment
+    .chars()
+    .map(|ch| {
+      if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.' || ch == ' ' {
+        ch
+      } else {
+        '_'
+      }
+    })
+    .collect();
+  let trimmed = cleaned.trim().trim_start_matches('.');
+  if trimmed.is_empty() || trimmed.len() > 140 || !trimmed.to_ascii_lowercase().ends_with(".exe") {
+    return Err("Update installer file name must be a valid .exe name".to_owned());
+  }
+  Ok(trimmed.to_owned())
+}
+
+/// Downloads a Windows NSIS installer from GitHub Releases into the OS temp
+/// directory (streaming progress over a Tauri channel) and launches it.
+#[tauri::command]
+pub async fn native_download_and_launch_installer(
+  state: State<'_, NativeHttpState>,
+  url: String,
+  file_name: String,
+  on_event: Channel<NativeUpdateDownloadEvent>,
+) -> Result<(), String> {
+  let parsed = Url::parse(url.trim()).map_err(|error| format!("Invalid update URL: {error}"))?;
+  if !is_allowed_update_url(&parsed) {
+    return Err("Updates may only be downloaded over HTTPS from GitHub Releases.".to_owned());
+  }
+  let safe_name = sanitize_installer_file_name(&file_name)?;
+  let client = state.get_client()?;
+
+  let response = client
+    .get(parsed)
+    .header(reqwest::header::USER_AGENT, "EcoCore-Design-Studio")
+    .send()
+    .await
+    .map_err(|error| format!("Failed to download update: {error}"))?;
+
+  if !response.status().is_success() {
+    return Err(format!(
+      "Update download failed with HTTP {}",
+      response.status().as_u16()
+    ));
+  }
+
+  let total = response.content_length();
+  if let Some(len) = total {
+    if len == 0 || len > MAX_UPDATE_INSTALLER_BYTES {
+      return Err("Update installer size is outside allowed bounds.".to_owned());
+    }
+  }
+
+  let temp_dir = std::env::temp_dir();
+  let final_path = temp_dir.join(format!("ecocore-update-{safe_name}"));
+  let part_path = temp_dir.join(format!("ecocore-update-{safe_name}.part"));
+
+  let mut file = std::fs::File::create(&part_path)
+    .map_err(|error| format!("Could not create temp update file: {error}"))?;
+
+  let mut stream = response.bytes_stream();
+  let mut downloaded: u64 = 0;
+  let mut last_emitted: u64 = 0;
+
+  while let Some(item) = stream.next().await {
+    let chunk = match item {
+      Ok(bytes) => bytes,
+      Err(error) => {
+        drop(file);
+        let _ = std::fs::remove_file(&part_path);
+        return Err(format!("Update download interrupted: {error}"));
+      }
+    };
+    downloaded = downloaded.saturating_add(chunk.len() as u64);
+    if downloaded > MAX_UPDATE_INSTALLER_BYTES {
+      drop(file);
+      let _ = std::fs::remove_file(&part_path);
+      return Err("Update installer exceeded maximum allowed size.".to_owned());
+    }
+    if let Err(error) = std::io::Write::write_all(&mut file, &chunk) {
+      drop(file);
+      let _ = std::fs::remove_file(&part_path);
+      return Err(format!("Could not write update file: {error}"));
+    }
+    if downloaded.saturating_sub(last_emitted) >= PROGRESS_EMIT_INTERVAL_BYTES
+      || total.is_some_and(|expected| downloaded >= expected)
+    {
+      last_emitted = downloaded;
+      let _ = on_event.send(NativeUpdateDownloadEvent::Progress { downloaded, total });
+    }
+  }
+
+  if downloaded == 0 {
+    drop(file);
+    let _ = std::fs::remove_file(&part_path);
+    return Err("Downloaded update installer was empty.".to_owned());
+  }
+
+  let flush_result = std::io::Write::flush(&mut file);
+  drop(file);
+  if let Err(error) = flush_result {
+    let _ = std::fs::remove_file(&part_path);
+    return Err(format!("Could not flush update file: {error}"));
+  }
+
+  if final_path.exists() {
+    let _ = std::fs::remove_file(&final_path);
+  }
+  if let Err(error) = std::fs::rename(&part_path, &final_path) {
+    let _ = std::fs::remove_file(&part_path);
+    return Err(format!("Could not finalize update file: {error}"));
+  }
+
+  let _ = on_event.send(NativeUpdateDownloadEvent::Launching);
+
+  #[cfg(windows)]
+  {
+    std::process::Command::new(&final_path)
+      .spawn()
+      .map_err(|error| format!("Could not launch installer: {error}"))?;
+    Ok(())
+  }
+  #[cfg(not(windows))]
+  {
+    let _ = final_path;
+    Err("Automatic installer launch is currently implemented for Windows only.".to_owned())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn update_url_allows_only_github_https() {
+    assert!(is_allowed_update_url(
+      &Url::parse("https://github.com/owner/repo/releases/download/v0.2.0/setup.exe").unwrap()
+    ));
+    assert!(is_allowed_update_url(
+      &Url::parse("https://objects.githubusercontent.com/abc/setup.exe").unwrap()
+    ));
+    assert!(!is_allowed_update_url(
+      &Url::parse("http://github.com/owner/repo/releases/download/v0.2.0/setup.exe").unwrap()
+    ));
+    assert!(!is_allowed_update_url(
+      &Url::parse("https://evil.example/setup.exe").unwrap()
+    ));
+  }
+
+  #[test]
+  fn sanitizer_keeps_only_valid_exe_name() {
+    assert_eq!(
+      sanitize_installer_file_name("EcoCore Design Studio_0.2.0_x64-setup.exe").unwrap(),
+      "EcoCore Design Studio_0.2.0_x64-setup.exe"
+    );
+    assert_eq!(
+      sanitize_installer_file_name("..\\..\\evil\\setup.exe").unwrap(),
+      "setup.exe"
+    );
+    assert!(sanitize_installer_file_name("setup.zip").is_err());
+    assert!(sanitize_installer_file_name("").is_err());
+  }
+}
