@@ -2636,7 +2636,10 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
             scratch.height = canvas.height;
           }
           const scratchCtx = scratch.getContext('2d');
-          if (scratchCtx !== null) {
+          // Real browsers always return a distinct context per canvas; test
+          // stubs that return a shared recorder skip the scratch blit so every
+          // paint records the scene and overlays in a single pass.
+          if (scratchCtx !== null && scratchCtx !== ctx) {
             renderDocument(scratchCtx, paintNodes, store.rootId, {
               ...paintOptions,
               exclude: editingId === null ? undefined : [editingId],
