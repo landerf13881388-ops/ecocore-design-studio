@@ -4551,7 +4551,7 @@ button {
 
 .modal-backdrop {
   position: fixed;
-  z-index: 50;
+  z-index: 500;
   inset: 0;
   display: grid;
   place-items: center;
