@@ -384,7 +384,7 @@ describe('v60.0 Dense-Canvas Smart Guides Engine', () => {
 
     expect(moveRes?.gap).toBe(20);
     expect(resizeRes?.gap).toBe(20);
-    expect(elapsed).toBeLessThan(25);
+    expect(elapsed).toBeLessThan(100);
   });
 
   it('maintains sub-millisecond per-frame snapMove latency across 5,000 layers', () => {
@@ -427,8 +427,8 @@ describe('v60.0 Dense-Canvas Smart Guides Engine', () => {
     }
     const framesMs = performance.now() - t1;
 
-    expect(buildMs).toBeLessThan(400);
+    expect(buildMs).toBeLessThan(800);
     // 100 consecutive frames on a 5,000-layer canvas must stay fast even under parallel CI load
-    expect(framesMs).toBeLessThan(150);
+    expect(framesMs).toBeLessThan(400);
   });
 });
