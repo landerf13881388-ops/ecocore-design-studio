@@ -12,6 +12,8 @@ import {
   broadcastAvailableUpdate,
   checkForAppUpdate,
   downloadAndInstallUpdate,
+  getLastAvailableUpdate,
+  openExternalUpdateUrl,
   readCurrentAppVersion,
   readUpdateRepository,
   type AvailableAppUpdate,
@@ -207,6 +209,11 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
       setActiveTheme(loadAppTheme());
       setWorkspaceBg(loadWorkspaceBackground());
       setShortcutFilter('');
+      const cached = getLastAvailableUpdate();
+      setUpdateState((prev) => {
+        if (prev.kind === 'downloading' || prev.kind === 'launching') return prev;
+        return cached !== null ? { kind: 'available', update: cached } : { kind: 'idle' };
+      });
     }
     wasOpenRef.current = open;
   }, [open, initialSection]);
@@ -718,12 +725,12 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                   </div>
                 </div>
 
-                <div className="mt-4 flex flex-col gap-3 rounded-xl border border-white/10 bg-white/[0.03] p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <span className="text-sm font-medium text-zinc-100">Software Updates</span>
-                      <span className="truncate text-xs text-zinc-400">
-                        Source: github.com/{updateRepository}
+                <div className="about-updates-card">
+                  <div className="about-updates-head">
+                    <div className="about-updates-copy">
+                      <span className="about-updates-title">Software Updates</span>
+                      <span className="about-updates-source">
+                        github.com/{updateRepository}
                       </span>
                     </div>
                     <button
@@ -731,12 +738,12 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                       data-testid="settings-check-updates"
                       disabled={updateState.kind === 'checking' || updateState.kind === 'downloading'}
                       onClick={() => void handleCheckForUpdates()}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/15 px-3 py-1.5 text-xs font-medium text-violet-100 transition-colors hover:bg-violet-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                      className="about-updates-btn"
                     >
                       {updateState.kind === 'checking' ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        <Loader2 size={14} className="updater-spin" aria-hidden="true" />
                       ) : (
-                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <RefreshCw size={14} aria-hidden="true" />
                       )}
                       <span>
                         {updateState.kind === 'checking' ? 'Checking…' : 'Check for updates'}
@@ -746,76 +753,81 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
 
                   {updateState.kind === 'up-to-date' ? (
                     <div
-                      className="flex items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200"
+                      className="about-updates-banner is-ok"
                       data-testid="settings-update-status"
                     >
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
-                      <span>You&apos;re up to date (v{appVersion}).</span>
+                      <span className="about-updates-inline">
+                        <CheckCircle2 size={15} aria-hidden="true" />
+                        <span>You&apos;re up to date (v{appVersion}).</span>
+                      </span>
                     </div>
                   ) : null}
 
                   {updateState.kind === 'web-only' ? (
                     <div
-                      className="rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-xs text-zinc-300"
+                      className="about-updates-banner"
                       data-testid="settings-update-status"
                     >
-                      Automatic updates are available in the Windows desktop app.
+                      <span>Automatic updates are available in the Windows desktop app.</span>
                     </div>
                   ) : null}
 
                   {updateState.kind === 'available' ? (
                     <div
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-violet-500/35 bg-violet-500/10 px-3 py-2.5 text-xs text-zinc-100"
+                      className="about-updates-banner is-available"
                       data-testid="settings-update-status"
                     >
-                      <span className="flex items-center gap-2">
-                        <ArrowDownCircle className="h-4 w-4 text-violet-300" aria-hidden="true" />
-                        <span>
-                          Update available:{' '}
-                          <strong className="font-mono text-violet-200">
+                      <div className="about-updates-row">
+                        <span className="about-updates-inline">
+                          <ArrowDownCircle size={16} aria-hidden="true" />
+                          <span>Update available</span>
+                          <span className="about-updates-ver-pill">
                             v{updateState.update.version}
-                          </strong>
+                          </span>
                         </span>
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void handleInstallUpdate(updateState.update)}
-                          className="cursor-pointer rounded-md bg-violet-500 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-violet-400"
-                        >
-                          Download &amp; install
-                        </button>
-                        <a
-                          href={updateState.update.releaseUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-[11px] text-zinc-300 hover:text-white"
-                        >
-                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                          Release
-                        </a>
+                        <div className="about-updates-actions">
+                          <button
+                            type="button"
+                            data-testid="settings-install-update"
+                            onClick={() => void handleInstallUpdate(updateState.update)}
+                            className="about-updates-btn is-primary is-sm"
+                          >
+                            <ArrowDownCircle size={13} aria-hidden="true" />
+                            <span>Download &amp; install</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void openExternalUpdateUrl(updateState.update.releaseUrl)}
+                            className="about-updates-link"
+                          >
+                            <ExternalLink size={13} aria-hidden="true" />
+                            <span>Release</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ) : null}
 
                   {updateState.kind === 'downloading' ? (
                     <div
-                      className="flex flex-col gap-1.5 rounded-lg border border-violet-500/30 bg-violet-500/10 px-3 py-2.5 text-xs text-zinc-100"
+                      className="about-updates-banner is-available"
                       data-testid="settings-update-status"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="flex items-center gap-2">
-                          <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-300" aria-hidden="true" />
+                      <div className="about-updates-row">
+                        <span className="about-updates-inline">
+                          <Loader2 size={14} className="updater-spin" aria-hidden="true" />
                           <span>Downloading v{updateState.update.version}…</span>
                         </span>
                         {updateState.progressPct !== null ? (
-                          <span className="font-mono text-violet-200">{updateState.progressPct}%</span>
+                          <span className="about-updates-ver-pill">
+                            {updateState.progressPct}%
+                          </span>
                         ) : null}
                       </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                      <div className="updater-progress-track">
                         <div
-                          className="h-full rounded-full bg-violet-500 transition-[width] duration-150"
-                          style={{ width: `${updateState.progressPct ?? 35}%` }}
+                          className="updater-progress-fill"
+                          style={{ width: `${Math.max(4, updateState.progressPct ?? 25)}%` }}
                         />
                       </div>
                     </div>
@@ -823,40 +835,46 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
 
                   {updateState.kind === 'launching' ? (
                     <div
-                      className="flex items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200"
+                      className="about-updates-banner is-ok"
                       data-testid="settings-update-status"
                     >
-                      <ArrowDownCircle className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
-                      <span>Installer launched — follow setup to finish updating.</span>
+                      <span className="about-updates-inline">
+                        <CheckCircle2 size={15} aria-hidden="true" />
+                        <span>Installer launched — follow setup to finish updating.</span>
+                      </span>
                     </div>
                   ) : null}
 
                   {updateState.kind === 'error' ? (
                     <div
-                      className="flex flex-col gap-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200"
+                      className="about-updates-banner is-error"
                       data-testid="settings-update-status"
                     >
-                      <span>{updateState.message}</span>
-                      {updateState.update !== null ? (
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => void handleInstallUpdate(updateState.update!)}
-                            className="cursor-pointer rounded-md bg-rose-500/25 px-2.5 py-1 text-[11px] font-medium text-rose-100 hover:bg-rose-500/35"
-                          >
-                            Retry download
-                          </button>
-                          <a
-                            href={updateState.update.releaseUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-[11px] text-rose-100/90 hover:text-white"
-                          >
-                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                            Release page
-                          </a>
-                        </div>
-                      ) : null}
+                      <span className="about-updates-error-text">{updateState.message}</span>
+                      {(() => {
+                        const failedUpdate = updateState.update;
+                        if (failedUpdate === null) return null;
+                        return (
+                          <div className="about-updates-actions">
+                            <button
+                              type="button"
+                              onClick={() => void handleInstallUpdate(failedUpdate)}
+                              className="about-updates-btn is-sm"
+                            >
+                              <RefreshCw size={12} aria-hidden="true" />
+                              <span>Retry download</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void openExternalUpdateUrl(failedUpdate.releaseUrl)}
+                              className="about-updates-link"
+                            >
+                              <ExternalLink size={12} aria-hidden="true" />
+                              <span>Open release page</span>
+                            </button>
+                          </div>
+                        );
+                      })()}
                     </div>
                   ) : null}
                 </div>

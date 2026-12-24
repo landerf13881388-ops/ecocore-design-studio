@@ -15,7 +15,7 @@ const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 60_000;
 const MIN_REQUEST_TIMEOUT_MS: u64 = 1_000;
 const MAX_REQUEST_TIMEOUT_MS: u64 = 180_000;
 const CONNECT_TIMEOUT_SECS: u64 = 30;
-const MAX_REDIRECTS: usize = 5;
+const MAX_REDIRECTS: usize = 10;
 
 #[derive(Default)]
 pub struct NativeHttpState {
@@ -397,6 +397,8 @@ pub async fn native_download_and_launch_installer(
   let response = client
     .get(parsed)
     .header(reqwest::header::USER_AGENT, "EcoCore-Design-Studio")
+    .header(reqwest::header::ACCEPT, "application/octet-stream")
+    .timeout(Duration::from_secs(300))
     .send()
     .await
     .map_err(|error| format!("Failed to download update: {error}"))?;
@@ -415,9 +417,22 @@ pub async fn native_download_and_launch_installer(
     }
   }
 
+  let _ = on_event.send(NativeUpdateDownloadEvent::Progress {
+    downloaded: 0,
+    total,
+  });
+
   let temp_dir = std::env::temp_dir();
-  let final_path = temp_dir.join(format!("ecocore-update-{safe_name}"));
-  let part_path = temp_dir.join(format!("ecocore-update-{safe_name}.part"));
+  let unique_suffix = format!(
+    "{}-{}",
+    std::process::id(),
+    std::time::SystemTime::now()
+      .duration_since(std::time::UNIX_EPOCH)
+      .map(|d| d.as_millis())
+      .unwrap_or(0)
+  );
+  let final_path = temp_dir.join(format!("ecocore-update-{unique_suffix}-{safe_name}"));
+  let part_path = temp_dir.join(format!("ecocore-update-{unique_suffix}-{safe_name}.part"));
 
   let mut file = std::fs::File::create(&part_path)
     .map_err(|error| format!("Could not create temp update file: {error}"))?;
@@ -479,15 +494,44 @@ pub async fn native_download_and_launch_installer(
 
   #[cfg(windows)]
   {
-    std::process::Command::new(&final_path)
-      .spawn()
-      .map_err(|error| format!("Could not launch installer: {error}"))?;
-    Ok(())
+    match std::process::Command::new(&final_path).spawn() {
+      Ok(_) => Ok(()),
+      Err(direct_error) => std::process::Command::new("explorer.exe")
+        .arg(&final_path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|fallback_error| {
+          format!("Could not launch installer: {direct_error} (fallback: {fallback_error})")
+        }),
+    }
   }
   #[cfg(not(windows))]
   {
     let _ = final_path;
     Err("Automatic installer launch is currently implemented for Windows only.".to_owned())
+  }
+}
+
+/// Opens a trusted HTTPS GitHub URL in the user's default browser.
+#[tauri::command]
+pub fn native_open_url(url: String) -> Result<(), String> {
+  let parsed = Url::parse(url.trim()).map_err(|error| format!("Invalid URL: {error}"))?;
+  if !is_allowed_update_url(&parsed) {
+    return Err("Only HTTPS GitHub URLs may be opened directly.".to_owned());
+  }
+  let target = parsed.as_str().to_owned();
+  #[cfg(windows)]
+  {
+    std::process::Command::new("rundll32.exe")
+      .args(["url.dll,FileProtocolHandler", &target])
+      .spawn()
+      .map_err(|error| format!("Could not open browser: {error}"))?;
+    Ok(())
+  }
+  #[cfg(not(windows))]
+  {
+    let _ = target;
+    Err("Opening URLs natively is currently implemented for Windows only.".to_owned())
   }
 }
 

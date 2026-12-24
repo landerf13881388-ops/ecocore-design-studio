@@ -156,7 +156,14 @@ export function selectAvailableUpdate(
 export const DEFAULT_UPDATE_REPOSITORY = 'landerf13881388-ops/ecocore-design-studio';
 export const UPDATE_AVAILABLE_EVENT = 'ecocore:update-available';
 
+let lastAvailableUpdate: AvailableAppUpdate | null = null;
+
+export function getLastAvailableUpdate(): AvailableAppUpdate | null {
+  return lastAvailableUpdate;
+}
+
 export function broadcastAvailableUpdate(update: AvailableAppUpdate | null): void {
+  lastAvailableUpdate = update;
   if (typeof window === 'undefined') return;
   window.dispatchEvent(
     new CustomEvent<AvailableAppUpdate | null>(UPDATE_AVAILABLE_EVENT, { detail: update }),
@@ -215,7 +222,9 @@ export async function checkForAppUpdate(options?: {
   } catch {
     throw new Error('GitHub returned an invalid releases response.');
   }
-  return selectAvailableUpdate(data, currentVersion);
+  const found = selectAvailableUpdate(data, currentVersion);
+  lastAvailableUpdate = found;
+  return found;
 }
 
 export async function downloadAndInstallUpdate(
@@ -228,4 +237,13 @@ export async function downloadAndInstallUpdate(
     fileName: update.installerFileName,
     onEvent: channel,
   });
+}
+
+export async function openExternalUpdateUrl(url: string): Promise<void> {
+  if (!url.startsWith('https://')) return;
+  if (isTauriRuntime()) {
+    await invoke('native_open_url', { url });
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
 }
