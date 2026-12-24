@@ -182,6 +182,7 @@ import {
   type EcoBotWorkspaceBridge,
 } from '../engine/agent';
 import { isDirectLocalProvider } from '../engine/agent/localLlm';
+import { shouldUseDirectDesktopEcoBot } from '../engine/agent/nativeHttp';
 import { resolveExportRegion } from '../engine/export/bounds';
 import { renderExportToCanvas } from '../engine/export/raster';
 import { LayersPanel } from './LayersPanel';
@@ -2682,7 +2683,7 @@ export function EditorShell({
           }
           return null;
         }
-        if (sessionKey.length === 0 && serverConfigured === false) {
+        if (sessionKey.length === 0 && (serverConfigured === false || shouldUseDirectDesktopEcoBot())) {
           return `${preset.label} is not configured yet. Add an API key in EcoBot Settings, or connect a local model (LM Studio / Ollama) with no key required.`;
         }
         return null;
@@ -2691,7 +2692,7 @@ export function EditorShell({
   }
 
   useEffect(() => {
-    if (!ecoBotConfig.enabled) return;
+    if (!ecoBotConfig.enabled || shouldUseDirectDesktopEcoBot()) return;
     let active = true;
     void fetch('/api/ecobot/status')
       .then((res) => (res.ok ? res.json() : null))
@@ -4485,12 +4486,13 @@ export function EditorShell({
       finishPendingInteraction();
       const payload = await store.serializeForSave();
       if (typeof payload !== 'string') throw new Error('legacy Save produced a non-JSON payload');
-      if (isTauriRuntime() && nativeProjectFileRef.current !== null) {
-        const currentFile = nativeProjectFileRef.current;
-        const result = await nativeProjectFileBridge.saveProject(
-          currentFile,
-          new TextEncoder().encode(payload),
-        );
+      if (isTauriRuntime()) {
+        const encoded = new TextEncoder().encode(payload);
+        const result =
+          nativeProjectFileRef.current !== null
+            ? await nativeProjectFileBridge.saveProject(nativeProjectFileRef.current, encoded)
+            : await nativeProjectFileBridge.saveProjectAs(projectFileName, encoded);
+        if (result === null) return false;
         nativeProjectFileRef.current = result.file;
         projectHandleRef.current = null;
         containerLayoutRef.current = null;

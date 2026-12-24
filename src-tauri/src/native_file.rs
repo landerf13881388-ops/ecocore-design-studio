@@ -517,22 +517,21 @@ pub struct NativeStreamedWriteBegin {
  */
 #[tauri::command]
 pub fn native_begin_streamed_write(
-  request: Request<'_>,
   state: State<'_, NativeFileState>,
+  token: String,
+  write_mode: String,
+  final_size: u64,
+  trace_id: Option<String>,
 ) -> Result<NativeStreamedWriteBegin, String> {
-  let token = header_value(&request, "x-studio-file-token")?.to_owned();
-  let mode = header_value(&request, "x-studio-write-mode")?.to_owned();
-  let final_size = header_u64(&request, "x-studio-final-size")?;
-  let trace_id = header_value(&request, "x-studio-trace-id").ok().map(str::to_owned);
-  if mode != "create" && mode != "existing" {
-    return Err(format!("unsupported native streamed write mode: {mode}"));
+  if write_mode != "create" && write_mode != "existing" {
+    return Err(format!("unsupported native streamed write mode: {write_mode}"));
   }
   if final_size == 0 {
     return Err("native streamed write declared an empty payload".to_owned());
   }
 
   let path = state.resolve_token(&token)?;
-  if mode == "existing" {
+  if write_mode == "existing" {
     // Fail BEFORE any bytes ship: a Save into a deleted file must surface
     // immediately, not after a gigabyte of chunks.
     ensure_existing_target(&path).map_err(|error| io_message("save project", &path, error))?;
@@ -548,7 +547,7 @@ pub fn native_begin_streamed_write(
     target: path,
     temp_path,
     file,
-    mode: mode.to_owned(),
+    mode: write_mode,
     final_size,
     written: 0,
     trace_id,
@@ -583,17 +582,21 @@ pub fn native_write_streamed_chunk(
   let session = streams
     .get_mut(&session_id)
     .ok_or_else(|| format!("Unknown native streamed write session: {session_id}"))?;
+  let next_written = session
+    .written
+    .checked_add(bytes.len() as u64)
+    .ok_or_else(|| "native streamed write byte counter overflowed".to_owned())?;
+  if next_written > session.final_size {
+    return Err(format!(
+      "native streamed write exceeded its declared size: attempted {} of {} bytes",
+      next_written, session.final_size
+    ));
+  }
   session
     .file
     .write_all(bytes)
     .map_err(|error| io_message("write streamed project chunk", &session.temp_path, error))?;
-  session.written += bytes.len() as u64;
-  if session.written > session.final_size {
-    return Err(format!(
-      "native streamed write exceeded its declared size: wrote {} of {} bytes",
-      session.written, session.final_size
-    ));
-  }
+  session.written = next_written;
   Ok(())
 }
 
@@ -608,11 +611,11 @@ pub fn native_write_streamed_chunk(
  */
 #[tauri::command]
 pub fn native_commit_streamed_write(
-  request: Request<'_>,
   state: State<'_, NativeFileState>,
+  session_id: String,
+  final_size: u64,
 ) -> Result<NativeSavedProjectResult, String> {
-  let session_id = header_value(&request, "x-studio-session-id")?.to_owned();
-  let commit_final_size = header_u64(&request, "x-studio-final-size")?;
+  let commit_final_size = final_size;
 
   let mut streams = state
     .streams
@@ -685,10 +688,9 @@ pub fn native_commit_streamed_write(
  */
 #[tauri::command]
 pub fn native_abort_streamed_write(
-  request: Request<'_>,
   state: State<'_, NativeFileState>,
+  session_id: String,
 ) -> Result<(), String> {
-  let session_id = header_value(&request, "x-studio-session-id")?.to_owned();
   let session = state
     .streams
     .lock()

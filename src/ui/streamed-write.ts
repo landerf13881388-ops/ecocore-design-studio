@@ -75,7 +75,13 @@ export async function streamWriteSegments<R>(
       // own bytes and the previous segment's buffer is collectable.
       const bytes = segment instanceof Blob ? await blobToBytes(segment) : segment;
       if (bytes.byteLength <= chunkBytes) {
-        if (bytes.byteLength > 0) await bridge.writeChunk(sessionId, bytes);
+        if (bytes.byteLength > 0) {
+          const standalone =
+            bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+              ? bytes
+              : bytes.slice();
+          await bridge.writeChunk(sessionId, standalone);
+        }
       } else {
         for (let offset = 0; offset < bytes.byteLength; offset += chunkBytes) {
           const end = Math.min(offset + chunkBytes, bytes.byteLength);

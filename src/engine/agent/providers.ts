@@ -1,5 +1,7 @@
 import { resolveEcoBotApiUrl } from './apiBase';
+import { runDirectCloudEcoBotTurn } from './directCloud';
 import { isDirectLocalProvider, runDirectLocalOpenAiTurn } from './localLlm';
+import { shouldUseDirectDesktopEcoBot } from './nativeHttp';
 import type {
   EcoBotLanguage,
   EcoBotModelProvider,
@@ -310,6 +312,16 @@ export class HttpProxyEcoBotProvider implements EcoBotModelProvider {
         firstTokenTimeoutMs: Math.max(300_000, this.firstTokenTimeoutMs),
         streamIdleTimeoutMs: Math.max(120_000, this.streamIdleTimeoutMs),
         maxStepDurationMs: Math.max(660_000, this.maxStepDurationMs),
+      });
+      return;
+    }
+
+    // Packaged Tauri desktop builds talk directly to cloud LLM APIs through the
+    // native Rust HTTP bridge — zero proxy server or CORS issues required.
+    if (shouldUseDirectDesktopEcoBot()) {
+      yield* runDirectCloudEcoBotTurn({
+        request,
+        ...(providerKey.length > 0 ? { apiKey: providerKey } : {}),
       });
       return;
     }

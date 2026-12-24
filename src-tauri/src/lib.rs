@@ -1,10 +1,12 @@
 mod crc32;
 mod native_file;
+mod native_http;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
     .manage(native_file::NativeFileState::default())
+    .manage(native_http::NativeHttpState::default())
     .invoke_handler(tauri::generate_handler![
       native_file::native_open_project,
       native_file::native_read_project,
@@ -35,6 +37,9 @@ pub fn run() {
       native_file::autosave_read_meta,
       native_file::autosave_read_payload,
       native_file::autosave_clear,
+      native_http::native_http_request,
+      native_http::native_http_stream_start,
+      native_http::native_http_stream_abort,
     ])
     .run(tauri::generate_context!())
     .expect("error while building tauri application");

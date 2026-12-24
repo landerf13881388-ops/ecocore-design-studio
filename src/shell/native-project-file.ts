@@ -192,15 +192,24 @@ interface TauriRuntimeGlobals {
  * Header names for the raw binary IPC commands. Project payloads travel as the
  * raw invoke body (never a JSON number array); all metadata rides in headers.
  */
-const HEADER_FILE_TOKEN = 'X-Studio-File-Token' as const;
-const HEADER_WRITE_MODE = 'X-Studio-Write-Mode' as const;
-const HEADER_TRACE_ID = 'X-Studio-Trace-Id' as const;
+const HEADER_FILE_TOKEN = 'x-studio-file-token' as const;
+const HEADER_WRITE_MODE = 'x-studio-write-mode' as const;
+const HEADER_TRACE_ID = 'x-studio-trace-id' as const;
 /** v52.18: the streamed write session header names. */
-const HEADER_SESSION_ID = 'X-Studio-Session-Id' as const;
-const HEADER_FINAL_SIZE = 'X-Studio-Final-Size' as const;
+const HEADER_SESSION_ID = 'x-studio-session-id' as const;
+const HEADER_START_POSITION = 'x-studio-start-position' as const;
+const HEADER_FINAL_SIZE = 'x-studio-final-size' as const;
+const HEADER_EXPECTED_SOURCE_SIZE = 'x-studio-expected-source-size' as const;
 
 const WRITE_MODE_CREATE = 'create' as const;
 const WRITE_MODE_EXISTING = 'existing' as const;
+
+/** Ensures raw binary IPC payloads always start at byteOffset 0 with exact length. */
+function toStandaloneBytes(bytes: Uint8Array): Uint8Array {
+  return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? bytes
+    : bytes.slice();
+}
 
 /** Capability check only; importing this module does not select a native path. */
 export function isTauriRuntime(): boolean {
@@ -273,14 +282,16 @@ async function writeProjectBytes(
   writeMode: typeof WRITE_MODE_CREATE | typeof WRITE_MODE_EXISTING,
   traceId?: string,
 ): Promise<NativeSavedProjectResult> {
-  const headers = new Headers({
+  const headers: Record<string, string> = {
     [HEADER_FILE_TOKEN]: file.token,
     [HEADER_WRITE_MODE]: writeMode,
-  });
-  if (traceId !== undefined) headers.set(HEADER_TRACE_ID, traceId);
-  const result = await invoke<NativeInvokeSavedProjectResult>('native_write_project', bytes, {
-    headers,
-  });
+  };
+  if (traceId !== undefined) headers[HEADER_TRACE_ID] = traceId;
+  const result = await invoke<NativeInvokeSavedProjectResult>(
+    'native_write_project',
+    toStandaloneBytes(bytes),
+    { headers },
+  );
   return {
     file: toFileRef(result.file),
     fileName: result.fileName,
@@ -288,19 +299,19 @@ async function writeProjectBytes(
   };
 }
 
-/** v51: header plumbing shared by the two tail-write commands. */
+/** v51: plain-object header plumbing shared by the tail-write commands. */
 function tailWriteHeaders(
   extra: Readonly<Record<string, string>>,
   tail: NativeTailWritePlan,
   traceId?: string,
-): Headers {
-  const headers = new Headers({
+): Record<string, string> {
+  const headers: Record<string, string> = {
     ...extra,
-    'X-Studio-Start-Position': String(tail.startPosition),
-    'X-Studio-Final-Size': String(tail.finalSize),
-    'X-Studio-Expected-Source-Size': String(tail.expectedSourceSize),
-  });
-  if (traceId !== undefined) headers.set(HEADER_TRACE_ID, traceId);
+    [HEADER_START_POSITION]: String(tail.startPosition),
+    [HEADER_FINAL_SIZE]: String(tail.finalSize),
+    [HEADER_EXPECTED_SOURCE_SIZE]: String(tail.expectedSourceSize),
+  };
+  if (traceId !== undefined) headers[HEADER_TRACE_ID] = traceId;
   return headers;
 }
 
@@ -356,39 +367,31 @@ export const nativeProjectFileBridge: NativeProjectFileBridge = {
     file: NativeProjectFileRef,
     plan: { writeMode: 'create' | 'existing'; finalSize: number; traceId?: string | undefined },
   ): Promise<string> {
-    const headers = new Headers({
-      [HEADER_FILE_TOKEN]: file.token,
-      [HEADER_WRITE_MODE]: plan.writeMode,
-      [HEADER_FINAL_SIZE]: String(plan.finalSize),
-    });
-    if (plan.traceId !== undefined) headers.set(HEADER_TRACE_ID, plan.traceId);
-    const result = await invoke<NativeInvokeStreamedBegin>('native_begin_streamed_write', {}, {
-      headers,
-    });
+    const args: Record<string, unknown> = {
+      token: file.token,
+      writeMode: plan.writeMode,
+      finalSize: plan.finalSize,
+    };
+    if (plan.traceId !== undefined) args.traceId = plan.traceId;
+    const result = await invoke<NativeInvokeStreamedBegin>('native_begin_streamed_write', args);
     return result.sessionId;
   },
 
   async writeStreamedChunk(sessionId: string, bytes: Uint8Array): Promise<void> {
-    const headers = new Headers({ [HEADER_SESSION_ID]: sessionId });
-    await invoke<unknown>('native_write_streamed_chunk', bytes, { headers });
+    const headers: Record<string, string> = { [HEADER_SESSION_ID]: sessionId };
+    await invoke<unknown>('native_write_streamed_chunk', toStandaloneBytes(bytes), { headers });
   },
 
   async commitStreamedWrite(sessionId: string, finalSize: number): Promise<NativeSavedProjectResult> {
-    const headers = new Headers({
-      [HEADER_SESSION_ID]: sessionId,
-      [HEADER_FINAL_SIZE]: String(finalSize),
+    const result = await invoke<NativeInvokeSavedProjectResult>('native_commit_streamed_write', {
+      sessionId,
+      finalSize,
     });
-    const result = await invoke<NativeInvokeSavedProjectResult>(
-      'native_commit_streamed_write',
-      {},
-      { headers },
-    );
     return toSavedProjectResult(result);
   },
 
   async abortStreamedWrite(sessionId: string): Promise<void> {
-    const headers = new Headers({ [HEADER_SESSION_ID]: sessionId });
-    await invoke<unknown>('native_abort_streamed_write', {}, { headers });
+    await invoke<unknown>('native_abort_streamed_write', { sessionId });
   },
 
   async saveProjectAsStreamed(
@@ -453,7 +456,7 @@ export const nativeProjectFileBridge: NativeProjectFileBridge = {
     const headers = tailWriteHeaders({ [HEADER_FILE_TOKEN]: file.token }, tail, traceId);
     const result = await invoke<NativeInvokeSavedProjectResult>(
       'native_write_project_tail',
-      bytes,
+      toStandaloneBytes(bytes),
       { headers },
     );
     return {
@@ -551,11 +554,11 @@ export const nativeExportBridge = {
   },
 
   async writeTarget(target: NativeExportTarget, bytes: Uint8Array): Promise<void> {
-    const headers = new Headers({
+    const headers: Record<string, string> = {
       [HEADER_FILE_TOKEN]: target.token,
       [HEADER_WRITE_MODE]: WRITE_MODE_CREATE,
-    });
-    await invoke<unknown>('native_write_project', bytes, { headers });
+    };
+    await invoke<unknown>('native_write_project', toStandaloneBytes(bytes), { headers });
   },
 
   /** Opens the folder picker for a multi-file batch. `null` = cancelled. */

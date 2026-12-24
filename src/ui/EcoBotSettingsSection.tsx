@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import { testDirectCloudConnection } from '../engine/agent/directCloud';
 import {
   isDirectLocalProvider,
   testLocalLlmConnection,
 } from '../engine/agent/localLlm';
+import { shouldUseDirectDesktopEcoBot } from '../engine/agent/nativeHttp';
 import type { EcoBotAutonomyMode, EcoBotProviderId } from '../engine/agent/types';
 import {
   addEcoBotConnection,
@@ -280,6 +282,18 @@ export function EcoBotSettingsSection() {
         return;
       }
       try {
+        if (shouldUseDirectDesktopEcoBot()) {
+          const directRes = await testDirectCloudConnection({
+            provider: newProvider,
+            model: effectiveModel,
+            apiKey: newApiKey.trim(),
+            ...(newProvider === 'custom' && newBaseUrl.trim().length > 0
+              ? { customBaseUrl: newBaseUrl.trim() }
+              : {}),
+          });
+          setTestResult(directRes);
+          return;
+        }
         const res = await fetch('/api/ecobot/test', {
           method: 'POST',
           headers: {

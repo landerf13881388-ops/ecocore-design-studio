@@ -190,12 +190,16 @@ export const autosaveBridge: AutosaveBridge = {
     if (!isTauriRuntime()) {
       throw new Error('Incremental tail autosave is only supported in the native runtime');
     }
-    const headers = new Headers({
-      'X-Studio-Start-Position': String(tail.startPosition),
-      'X-Studio-Final-Size': String(tail.finalSize),
-      'X-Studio-Expected-Source-Size': String(tail.expectedSourceSize),
-    });
-    await invoke('autosave_write_payload_tail', bytes, { headers });
+    const headers: Record<string, string> = {
+      'x-studio-start-position': String(tail.startPosition),
+      'x-studio-final-size': String(tail.finalSize),
+      'x-studio-expected-source-size': String(tail.expectedSourceSize),
+    };
+    const payload =
+      bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? bytes
+        : bytes.slice();
+    await invoke('autosave_write_payload_tail', payload, { headers });
   },
 
   async writeMeta(meta: AutosaveMeta): Promise<void> {

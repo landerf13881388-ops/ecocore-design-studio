@@ -14,6 +14,11 @@ import {
   testLocalLlmConnection,
 } from '../engine/agent/localLlm';
 import { resolveEcoBotApiUrl } from '../engine/agent/apiBase';
+import {
+  fetchDirectCloudModels,
+  testDirectCloudConnection,
+} from '../engine/agent/directCloud';
+import { shouldUseDirectDesktopEcoBot } from '../engine/agent/nativeHttp';
 
 const STORAGE_KEY = 'studio.ecobot.config.v1';
 const CONNECTIONS_STORAGE_KEY = 'studio.ecobot.connections.v1';
@@ -913,6 +918,22 @@ export async function fetchEcoBotProviderModelsDirect(params: {
       return result;
     }
 
+    if (shouldUseDirectDesktopEcoBot()) {
+      const directRes = await fetchDirectCloudModels({
+        provider: params.provider,
+        apiKey: trimmedKey,
+        ...(baseUrl.length > 0 ? { customBaseUrl: baseUrl } : {}),
+      });
+      const result: EcoBotFetchedModelsResult = {
+        ok: directRes.ok,
+        models: directRes.models,
+        fetchedAt: Date.now(),
+        ...(directRes.error !== undefined ? { error: directRes.error } : {}),
+      };
+      if (result.ok) modelCache.set(directCacheKey, result);
+      return result;
+    }
+
     const response = await fetch(resolveEcoBotApiUrl('/api/ecobot/models'), {
       method: 'POST',
       headers: {
@@ -986,6 +1007,12 @@ export async function fetchEcoBotConnectionModels(
 export async function checkEcoBotServerHealth(
   signal?: AbortSignal,
 ): Promise<EcoBotServerHealth> {
+  if (shouldUseDirectDesktopEcoBot()) {
+    return {
+      ok: true,
+      configured: true,
+    };
+  }
   try {
     const response = await fetch(resolveEcoBotApiUrl('/api/ecobot/health'), {
       method: 'GET',
@@ -1039,6 +1066,15 @@ export async function testEcoBotConnection(
         apiKey,
       );
       return { ok: localTest.ok, message: localTest.message };
+    }
+
+    if (shouldUseDirectDesktopEcoBot()) {
+      return await testDirectCloudConnection({
+        provider: config.provider,
+        model: config.model,
+        apiKey,
+        ...(config.customBaseUrl ? { customBaseUrl: config.customBaseUrl } : {}),
+      });
     }
 
     const response = await fetch(resolveEcoBotApiUrl('/api/ecobot/test'), {
