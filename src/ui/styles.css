@@ -8043,6 +8043,181 @@ button {
   font-size: 0.94em;
 }
 
+.about-updates-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.updater-notes.is-dialog {
+  max-height: none;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+  gap: 9px;
+}
+
+.updater-notes.is-dialog .updater-notes-heading {
+  font-size: 13px;
+  margin-top: 4px;
+}
+
+.updater-notes.is-dialog .updater-notes-list {
+  gap: 5px;
+}
+
+.whats-new-dialog {
+  width: min(560px, 100%);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.whats-new-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 20px 22px 16px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(180deg, var(--brand-soft) 0%, transparent 100%);
+}
+
+.whats-new-head-main {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-width: 0;
+}
+
+.whats-new-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  background: var(--brand-grad);
+  color: #ffffff;
+  box-shadow: 0 8px 20px var(--brand-glow);
+}
+
+.whats-new-head-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.whats-new-eyebrow {
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.whats-new-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.whats-new-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.whats-new-close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--text-3);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.whats-new-close:hover {
+  background: var(--tint-soft);
+  color: var(--text);
+}
+
+.whats-new-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 22px;
+  max-height: min(440px, calc(100vh - 240px));
+  overflow-y: auto;
+}
+
+.whats-new-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+.whats-new-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.whats-new-empty-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 650;
+}
+
+.whats-new-empty-copy {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.whats-new-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 22px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  flex-wrap: wrap;
+}
+
+.whats-new-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 
 /* ── v52.4: Performance benchmark panel + HUD ───────────────────────────
    A floating diagnostic panel (not a modal — the user must SEE the stress
@@ -22522,6 +22697,124 @@ button.ef-preview-source-tag:hover {
 [data-theme='light'] .ecobot-live-count {
   background: rgba(15, 23, 42, 0.07);
   color: #475569;
+}
+
+/* Collapsible Thinking / Show thinking block (reasoning models) */
+.ecobot-thinking-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.ecobot-thinking-toggle {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 5px 10px 5px 9px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--tint-weak);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.3;
+  cursor: pointer;
+  overflow: hidden;
+  isolation: isolate;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.ecobot-thinking-toggle:hover {
+  border-color: var(--control-line-hover);
+  background: var(--tint-soft);
+  color: var(--text);
+}
+
+.ecobot-thinking-block.is-active .ecobot-thinking-toggle {
+  border-color: rgba(167, 139, 250, 0.34);
+  background: rgba(20, 18, 34, 0.65);
+  color: var(--text);
+}
+
+.ecobot-thinking-block.is-active .ecobot-thinking-toggle::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  left: -120%;
+  width: 240%;
+  z-index: -1;
+  background: linear-gradient(
+    112deg,
+    rgba(124, 58, 237, 0.05) 0%,
+    rgba(139, 92, 246, 0.22) 32%,
+    rgba(56, 189, 248, 0.16) 54%,
+    rgba(124, 58, 237, 0.05) 100%
+  );
+  will-change: transform;
+  animation: ecobot-status-wave 2.6s linear infinite;
+}
+
+[data-theme='light'] .ecobot-thinking-block.is-active .ecobot-thinking-toggle {
+  background: rgba(248, 250, 252, 0.92);
+  border-color: rgba(109, 40, 217, 0.28);
+  color: #1e293b;
+}
+
+.ecobot-thinking-left,
+.ecobot-thinking-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ecobot-thinking-spark {
+  flex: 0 0 auto;
+  color: var(--accent-text);
+}
+
+.ecobot-thinking-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ecobot-thinking-block.is-active .ecobot-thinking-label {
+  animation: ecobot-status-breathe 2.1s ease-in-out infinite;
+}
+
+.ecobot-thinking-action {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.ecobot-thinking-toggle:hover .ecobot-thinking-action {
+  color: var(--accent-text);
+}
+
+.ecobot-thinking-body {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  border-left: 2.5px solid var(--brand);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 @keyframes ecobot-status-wave {

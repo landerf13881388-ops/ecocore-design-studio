@@ -2,11 +2,10 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowDownCircle,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   ExternalLink,
   Loader2,
   RefreshCw,
+  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -14,13 +13,12 @@ import {
   checkForAppUpdate,
   cleanupStaleUpdateFiles,
   downloadAndInstallUpdate,
-  formatReleaseDate,
   getLastAvailableUpdate,
   openExternalUpdateUrl,
   type AvailableAppUpdate,
 } from '../shell/app-updater';
 import { formatInvokeError, isTauriRuntime } from '../shell/native-project-file';
-import { ReleaseNotesView } from './ReleaseNotesView';
+import { openWhatsNewDialog } from './WhatsNewDialog';
 
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
@@ -32,7 +30,6 @@ export function UpdateBadge() {
   const [progressPct, setProgressPct] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [dismissedTag, setDismissedTag] = useState<string | null>(null);
-  const [notesExpanded, setNotesExpanded] = useState(false);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -55,7 +52,6 @@ export function UpdateBadge() {
       const detail = (event as CustomEvent<AvailableAppUpdate | null>).detail;
       if (detail === null || detail === undefined) {
         setUpdate(null);
-        setNotesExpanded(false);
         return;
       }
       setUpdate(detail);
@@ -81,7 +77,6 @@ export function UpdateBadge() {
     setPhase('downloading');
     setProgressPct(0);
     setErrorMsg(null);
-    setNotesExpanded(false);
     try {
       await downloadAndInstallUpdate(update, (event) => {
         if (event.kind === 'progress') {
@@ -104,87 +99,54 @@ export function UpdateBadge() {
 
   if (update === null || dismissedTag === update.tagName) return null;
 
-  const hasNotes = update.releaseNotes !== null && update.releaseNotes.length > 0;
-  const releaseDate = formatReleaseDate(update.publishedAt);
-
   return (
     <div
-      className={`update-badge${notesExpanded && phase === 'available' ? ' is-expanded' : ''}`}
+      className="update-badge"
       role="status"
       aria-live="polite"
       data-testid="app-update-badge"
     >
       {phase === 'available' && (
-        <>
-          <div className="update-badge-row">
+        <div className="update-badge-row">
+          <button
+            type="button"
+            onClick={() => void startInstall()}
+            className="update-badge-trigger"
+          >
+            <ArrowDownCircle size={15} className="update-badge-icon" aria-hidden="true" />
+            <span>Update available</span>
+            <span className="update-badge-pill">v{update.version}</span>
+          </button>
+          <div className="update-badge-actions">
             <button
               type="button"
-              onClick={() => void startInstall()}
-              className="update-badge-trigger"
+              onClick={() =>
+                openWhatsNewDialog({
+                  version: update.version,
+                  releaseNotes: update.releaseNotes,
+                  publishedAt: update.publishedAt,
+                  releaseUrl: update.releaseUrl,
+                  update,
+                })
+              }
+              aria-label="Open What's New"
+              className="update-badge-notes-toggle"
+              title="See what's new in this update"
+              data-testid="app-update-changes"
             >
-              <ArrowDownCircle size={15} className="update-badge-icon" aria-hidden="true" />
-              <span>Update available</span>
-              <span className="update-badge-pill">v{update.version}</span>
+              <Sparkles size={11} aria-hidden="true" />
+              <span>Changes</span>
             </button>
-            <div className="update-badge-actions">
-              {hasNotes ? (
-                <button
-                  type="button"
-                  onClick={() => setNotesExpanded((prev) => !prev)}
-                  aria-expanded={notesExpanded}
-                  aria-label="Toggle release notes"
-                  className="update-badge-notes-toggle"
-                  title={notesExpanded ? 'Hide release notes' : 'What’s new'}
-                >
-                  <span>Changes</span>
-                  {notesExpanded ? (
-                    <ChevronDown size={12} aria-hidden="true" />
-                  ) : (
-                    <ChevronUp size={12} aria-hidden="true" />
-                  )}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => setDismissedTag(update.tagName)}
-                aria-label="Dismiss update notification"
-                className="update-badge-close"
-              >
-                <X size={13} aria-hidden="true" />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setDismissedTag(update.tagName)}
+              aria-label="Dismiss update notification"
+              className="update-badge-close"
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
           </div>
-
-          {notesExpanded && update.releaseNotes !== null ? (
-            <div className="update-badge-notes-panel" data-testid="app-update-notes">
-              <div className="update-badge-notes-meta">
-                <span>What&apos;s new in v{update.version}</span>
-                {releaseDate !== null ? (
-                  <span className="about-updates-date">{releaseDate}</span>
-                ) : null}
-              </div>
-              <ReleaseNotesView notes={update.releaseNotes} className="is-compact" />
-              <div className="update-badge-actions">
-                <button
-                  type="button"
-                  onClick={() => void startInstall()}
-                  className="about-updates-btn is-primary is-sm"
-                >
-                  <ArrowDownCircle size={12} aria-hidden="true" />
-                  <span>Install v{update.version}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void openExternalUpdateUrl(update.releaseUrl)}
-                  className="update-badge-link"
-                >
-                  <ExternalLink size={11} aria-hidden="true" />
-                  <span>Release page</span>
-                </button>
-              </div>
-            </div>
-          ) : null}
-        </>
+        </div>
       )}
 
       {phase === 'downloading' && (

@@ -879,6 +879,114 @@ function EcoBotLiveStatusBadge({
   );
 }
 
+function formatThinkingDuration(ms: number | undefined): string {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 200) return '';
+  if (ms < 1_000) return `${Math.round(ms)}ms`;
+  const secs = ms / 1_000;
+  return `${secs >= 10 ? Math.round(secs) : secs.toFixed(1)}s`;
+}
+
+function EcoBotThinkingBlock({
+  thinkingText,
+  durationMs,
+  isThinkingNow,
+}: {
+  readonly thinkingText: string;
+  readonly durationMs?: number | undefined;
+  readonly isThinkingNow: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const durationLabel = formatThinkingDuration(durationMs);
+
+  useEffect(() => {
+    if (!expanded || !isThinkingNow) return;
+    const el = bodyRef.current;
+    if (el !== null) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [expanded, isThinkingNow, thinkingText]);
+
+  const titleLabel = isThinkingNow
+    ? 'Thinking…'
+    : durationLabel.length > 0
+      ? `Thought for ${durationLabel}`
+      : 'Thought process';
+
+  return (
+    <div
+      className={`ecobot-thinking-block${isThinkingNow ? ' is-active' : ''}${
+        expanded ? ' is-open' : ''
+      }`}
+      data-testid="ecobot-thinking-block"
+    >
+      <button
+        type="button"
+        className="ecobot-thinking-toggle"
+        aria-expanded={expanded}
+        data-testid="ecobot-thinking-toggle"
+        onClick={() => setExpanded((prev) => !prev)}
+      >
+        <span className="ecobot-thinking-left">
+          {isThinkingNow ? (
+            <span className="ecobot-live-orb" aria-hidden="true" />
+          ) : (
+            <svg
+              className="ecobot-thinking-spark"
+              width="13"
+              height="13"
+              viewBox="0 0 16 16"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M8 2.2C5.2 2.2 3.1 4.1 3.1 6.7c0 1.4.6 2.5 1.5 3.3.5.5.8 1 .9 1.6h5c.1-.6.4-1.1.9-1.6.9-.8 1.5-1.9 1.5-3.3 0-2.6-2.1-4.5-4.9-4.5Z"
+                stroke="currentColor"
+                strokeWidth="1.35"
+                strokeLinejoin="round"
+              />
+              <path d="M6 13.6h4" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+            </svg>
+          )}
+          <span className="ecobot-thinking-label">{titleLabel}</span>
+        </span>
+        <span className="ecobot-thinking-right">
+          <span className="ecobot-thinking-action">
+            {expanded ? 'Hide thinking' : 'Show thinking'}
+          </span>
+          <svg
+            className={`ecobot-disclosure-chevron${expanded ? ' is-open' : ''}`}
+            width="12"
+            height="12"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M6 4.2L10.2 8L6 11.8"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </span>
+      </button>
+
+      {expanded ? (
+        <div
+          ref={bodyRef}
+          className="ecobot-thinking-body"
+          dir="auto"
+          data-testid="ecobot-thinking-body"
+        >
+          {thinkingText.trim().length > 0 ? thinkingText : 'Reasoning…'}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function EcoBotToolGroupBlock({
   activities,
   isTailOfStreamingTurn,
@@ -1538,9 +1646,13 @@ const EcoBotMessageRow = memo(function EcoBotMessageRow({
             {(() => {
               const lastSegment = displaySegments[displaySegments.length - 1];
               const tailIsToolGroup = lastSegment?.type === 'tools';
+              const hasThinkingTrace = (msg.thinkingText?.trim().length ?? 0) > 0;
+              const isThinkingNow = msg.streaming === true && liveStatusText === 'Thinking…';
+              const showThinkingBlock = hasThinkingTrace || isThinkingNow;
               const showTailLiveStatus =
                 msg.streaming === true &&
                 !tailIsToolGroup &&
+                !isThinkingNow &&
                 (displaySegments.length === 0 || liveStatusText !== 'Writing reply…');
               const trimmedError = msg.errorText?.trim() ?? '';
               const errorAlreadyInText =
@@ -1562,6 +1674,14 @@ const EcoBotMessageRow = memo(function EcoBotMessageRow({
 
               return (
                 <div className="ecobot-turn-timeline" data-testid="ecobot-turn-timeline">
+                  {showThinkingBlock ? (
+                    <EcoBotThinkingBlock
+                      thinkingText={msg.thinkingText ?? ''}
+                      durationMs={msg.thinkingDurationMs}
+                      isThinkingNow={isThinkingNow}
+                    />
+                  ) : null}
+
                   {displaySegments.map((seg, segIdx) => {
                     const isLast = segIdx === displaySegments.length - 1;
                     if (seg.type === 'tools' && seg.activities) {

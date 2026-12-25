@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Loader2,
   RefreshCw,
+  Sparkles,
 } from 'lucide-react';
 import { PRODUCT_DISPLAY_NAME } from '../app/product';
 import {
@@ -23,6 +24,7 @@ import {
 } from '../shell/app-updater';
 import { formatInvokeError, isTauriRuntime } from '../shell/native-project-file';
 import { ReleaseNotesView } from './ReleaseNotesView';
+import { openWhatsNewDialog } from './WhatsNewDialog';
 import {
   APP_THEMES,
   applyAppTheme,
@@ -742,22 +744,33 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                         github.com/{updateRepository}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      data-testid="settings-check-updates"
-                      disabled={updateState.kind === 'checking' || updateState.kind === 'downloading'}
-                      onClick={() => void handleCheckForUpdates()}
-                      className="about-updates-btn"
-                    >
-                      {updateState.kind === 'checking' ? (
-                        <Loader2 size={14} className="updater-spin" aria-hidden="true" />
-                      ) : (
-                        <RefreshCw size={14} aria-hidden="true" />
-                      )}
-                      <span>
-                        {updateState.kind === 'checking' ? 'Checking…' : 'Check for updates'}
-                      </span>
-                    </button>
+                    <div className="about-updates-head-actions">
+                      <button
+                        type="button"
+                        data-testid="settings-whats-new"
+                        onClick={() => openWhatsNewDialog()}
+                        className="about-updates-btn"
+                      >
+                        <Sparkles size={14} aria-hidden="true" />
+                        <span>What&apos;s New</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="settings-check-updates"
+                        disabled={updateState.kind === 'checking' || updateState.kind === 'downloading'}
+                        onClick={() => void handleCheckForUpdates()}
+                        className="about-updates-btn"
+                      >
+                        {updateState.kind === 'checking' ? (
+                          <Loader2 size={14} className="updater-spin" aria-hidden="true" />
+                        ) : (
+                          <RefreshCw size={14} aria-hidden="true" />
+                        )}
+                        <span>
+                          {updateState.kind === 'checking' ? 'Checking…' : 'Check for updates'}
+                        </span>
+                      </button>
+                    </div>
                   </div>
 
                   {updateState.kind === 'up-to-date' ? (

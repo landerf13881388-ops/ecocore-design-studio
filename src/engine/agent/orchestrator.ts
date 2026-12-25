@@ -142,6 +142,20 @@ const TOOL_EXECUTION_TIMEOUT_MS = 45_000;
 const ABORTED_PLACEHOLDER_TEXT = 'Stopped by user.';
 const ABORTED_KEPT_PLACEHOLDER_TEXT = 'Stopped by user — completed edits were kept.';
 
+function isThinkingHeartbeatStatus(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length === 0 || trimmed.length > 80 || trimmed.includes('\n')) return false;
+  return (
+    /^Reasoning\b.*…(?:\s*\(\d+s\))?$/i.test(trimmed) ||
+    /^Thinking\b.*…(?:\s*\(\d+s\))?$/i.test(trimmed) ||
+    /^Analyzing prompt\b.*…(?:\s*\(\d+s\))?$/i.test(trimmed) ||
+    /^Waiting for\b.*…(?:\s*\(\d+s\))?$/i.test(trimmed) ||
+    /^Connecting to\b.*…(?:\s*\(\d+s\))?$/i.test(trimmed) ||
+    /^Reviewed workspace\b.*…$/i.test(trimmed) ||
+    /^Planning\b.*…$/i.test(trimmed)
+  );
+}
+
 /**
  * Coordinates the multi-step EcoBot agent loop:
  * Plan -> Tool Call (per-tool atomic commit + Autonomy & Destructive Guard) -> Observe (+ Vision) -> 1-click Turn Undo.
@@ -717,6 +731,16 @@ export class EcoBotOrchestrator {
       params.initialSegments.length > 0
         ? flattenSegmentsText(params.initialSegments)
         : params.initialAccumulatedText;
+    let accumulatedThinking = '';
+    let thinkingStartedAt: number | null = null;
+    let thinkingDurationMs = 0;
+    let lastThinkingFlushAt = 0;
+    const flushThinkingTiming = (): void => {
+      if (thinkingStartedAt !== null) {
+        thinkingDurationMs += Math.max(0, Date.now() - thinkingStartedAt);
+        thinkingStartedAt = null;
+      }
+    };
     let aborted = false;
     let pausedAtStepLimit = false;
     let turnError: string | undefined;
@@ -802,6 +826,7 @@ export class EcoBotOrchestrator {
           : ABORTED_PLACEHOLDER_TEXT;
 
         try {
+          flushThinkingTiming();
           this.stateStore.updateMessage(assistantMsgId, (prev) => ({
             ...prev,
             text:
@@ -814,6 +839,12 @@ export class EcoBotOrchestrator {
                   : finalError !== undefined
                     ? finalError
                     : prev.text,
+            ...(accumulatedThinking.trim().length > 0
+              ? {
+                  thinkingText: accumulatedThinking,
+                  thinkingDurationMs,
+                }
+              : {}),
             segments: currentSegments,
             streaming: false,
             failed: finalError !== undefined && !isAborted,
@@ -983,13 +1014,45 @@ export class EcoBotOrchestrator {
             if (event === null || typeof event !== 'object') continue;
 
             if (event.type === 'thinking') {
-              const thinkingLabel =
-                typeof event.text === 'string' && event.text.trim().length > 0
-                  ? event.text.trim()
-                  : 'Reasoning…';
-              this.stateStore.setMood('thinking', thinkingLabel, displayPrompt);
+              const delta = typeof event.text === 'string' ? event.text : '';
+              if (isThinkingHeartbeatStatus(delta)) {
+                this.stateStore.setMood('thinking', delta.trim(), displayPrompt);
+              } else {
+                if (thinkingStartedAt === null) {
+                  thinkingStartedAt = Date.now();
+                  this.stateStore.setMood('thinking', 'Thinking…', displayPrompt);
+                }
+                if (delta.length > 0 && accumulatedThinking.length < 24_000) {
+                  accumulatedThinking = (accumulatedThinking + delta).slice(0, 24_000);
+                  const now = Date.now();
+                  if (now - lastThinkingFlushAt >= 40) {
+                    lastThinkingFlushAt = now;
+                    const liveThinking = accumulatedThinking;
+                    const elapsed =
+                      thinkingDurationMs +
+                      (thinkingStartedAt !== null ? Math.max(0, now - thinkingStartedAt) : 0);
+                    this.stateStore.updateMessage(assistantMsgId, (prev) => ({
+                      ...prev,
+                      thinkingText: liveThinking,
+                      thinkingDurationMs: elapsed,
+                    }));
+                  }
+                }
+              }
             } else if (event.type === 'text-delta') {
               if (typeof event.delta === 'string' && event.delta.length > 0) {
+                if (thinkingStartedAt !== null) {
+                  flushThinkingTiming();
+                  if (accumulatedThinking.trim().length > 0) {
+                    const finalThinking = accumulatedThinking;
+                    const finalDuration = thinkingDurationMs;
+                    this.stateStore.updateMessage(assistantMsgId, (prev) => ({
+                      ...prev,
+                      thinkingText: finalThinking,
+                      thinkingDurationMs: finalDuration,
+                    }));
+                  }
+                }
                 if (!announcedWriting) {
                   announcedWriting = true;
                   this.stateStore.setMood('working', 'Writing reply…', displayPrompt);
@@ -1006,6 +1069,18 @@ export class EcoBotOrchestrator {
                 }));
               }
             } else if (event.type === 'tool-calls') {
+              if (thinkingStartedAt !== null) {
+                flushThinkingTiming();
+                if (accumulatedThinking.trim().length > 0) {
+                  const finalThinking = accumulatedThinking;
+                  const finalDuration = thinkingDurationMs;
+                  this.stateStore.updateMessage(assistantMsgId, (prev) => ({
+                    ...prev,
+                    thinkingText: finalThinking,
+                    thinkingDurationMs: finalDuration,
+                  }));
+                }
+              }
               if (Array.isArray(event.calls)) {
                 stepToolCalls = event.calls.map((c) => ({
                   ...c,

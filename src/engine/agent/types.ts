@@ -147,6 +147,10 @@ export interface EcoBotMessage {
   readonly turnId: string;
   readonly role: 'user' | 'assistant' | 'system';
   readonly text: string;
+  /** Accumulated reasoning / thinking trace emitted by thinking models (collapsed by default). */
+  readonly thinkingText?: string;
+  /** Total elapsed milliseconds spent in the model's thinking phase. */
+  readonly thinkingDurationMs?: number;
   readonly createdAt: number;
   readonly streaming?: boolean;
   readonly failed?: boolean;
