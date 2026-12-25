@@ -131,7 +131,7 @@ describe('Start Center autosave recovery', () => {
 
     expect(container?.querySelector('[data-testid="recovery-accept"]')).not.toBeNull();
     expect(container?.querySelector('[data-testid="recovery-discard"]')).not.toBeNull();
-    expect(container?.textContent).toContain('Recover unsaved work');
+    expect(container?.textContent).toContain('Unsaved recovery snapshot found');
     expect(container?.textContent).toContain('Crashed.studio');
     expect(container?.textContent).toContain('Autosaved');
   });
@@ -143,7 +143,7 @@ describe('Start Center autosave recovery', () => {
     await flush();
 
     expect(container?.querySelector('[data-testid="recovery-accept"]')).toBeNull();
-    expect(container?.textContent).not.toContain('Recover unsaved work');
+    expect(container?.textContent).not.toContain('Unsaved recovery snapshot found');
   });
 
   it('recovers the snapshot into the editor and clears the slot', async () => {
@@ -184,7 +184,7 @@ describe('Start Center autosave recovery', () => {
     await click('[data-testid="recovery-discard"]');
     expect(clearSpy).not.toHaveBeenCalled();
     expect(container?.querySelector('[data-testid="recovery-discard"]')?.textContent).toContain(
-      'Really discard?',
+      'Discard?',
     );
 
     await click('[data-testid="recovery-discard"]');

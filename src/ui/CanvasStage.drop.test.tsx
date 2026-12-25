@@ -233,17 +233,31 @@ describe('drag-drop import on the stage', () => {
 
   it('inserts a preset into a nested Auto Layout frame with one history step', async () => {
     const store = studioStore();
-    const insertTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
-      (button) => button.textContent?.trim() === 'Insert',
-    );
-    expect(insertTab).not.toBeUndefined();
+    const desktopCenter = worldToScreen(expectedCamera(), { x: 640, y: 416 });
     await act(async () => {
-      insertTab?.click();
-    });
-    const containerCard = container.querySelector<HTMLButtonElement>('[data-preset="container"]');
-    expect(containerCard).not.toBeNull();
-    await act(async () => {
-      containerCard?.click();
+      stageEl().dispatchEvent(
+        dragEvent('dragenter', {
+          preset: 'container',
+          protectedData: true,
+          clientX: desktopCenter.x,
+          clientY: desktopCenter.y,
+        }),
+      );
+      stageEl().dispatchEvent(
+        dragEvent('dragover', {
+          preset: 'container',
+          protectedData: true,
+          clientX: desktopCenter.x,
+          clientY: desktopCenter.y,
+        }),
+      );
+      stageEl().dispatchEvent(
+        dragEvent('drop', {
+          preset: 'container',
+          clientX: desktopCenter.x,
+          clientY: desktopCenter.y,
+        }),
+      );
     });
 
     const presetFrame = Object.values(store.nodes).find(
@@ -285,20 +299,36 @@ describe('drag-drop import on the stage', () => {
     expect(container.querySelector('.drop-hint-preset')).toBeNull();
   });
 
-  it('inserts clicked presets inside a selected Container, honors multi-slot drop indices, and drags Absolute children without reordering', async () => {
+  it('inserts dropped presets inside a Container, honors multi-slot drop indices, and drags Absolute children without reordering', async () => {
     const store = studioStore();
-    const insertTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
-      (button) => button.textContent?.trim() === 'Insert',
-    );
-    expect(insertTab).not.toBeUndefined();
-    await act(async () => {
-      insertTab?.click();
-    });
+    const camera = expectedCamera();
+    const desktopCenter = worldToScreen(camera, { x: 640, y: 416 });
 
-    // 1. Click Container preset -> selects the newly created Container
-    const containerCard = container.querySelector<HTMLButtonElement>('[data-preset="container"]');
+    // 1. Drop Container preset onto desktop artboard -> selects the newly created Container
     await act(async () => {
-      containerCard?.click();
+      stageEl().dispatchEvent(
+        dragEvent('dragenter', {
+          preset: 'container',
+          protectedData: true,
+          clientX: desktopCenter.x,
+          clientY: desktopCenter.y,
+        }),
+      );
+      stageEl().dispatchEvent(
+        dragEvent('dragover', {
+          preset: 'container',
+          protectedData: true,
+          clientX: desktopCenter.x,
+          clientY: desktopCenter.y,
+        }),
+      );
+      stageEl().dispatchEvent(
+        dragEvent('drop', {
+          preset: 'container',
+          clientX: desktopCenter.x,
+          clientY: desktopCenter.y,
+        }),
+      );
     });
     const parentContainer = Object.values(store.nodes).find(
       (node) => node.type === 'frame' && node.name === 'Container',
@@ -306,28 +336,69 @@ describe('drag-drop import on the stage', () => {
     expect(parentContainer).not.toBeUndefined();
     expect(studioSelection()).toEqual([parentContainer!.id]);
 
-    // 2. While Container is selected, reopen Insert tab and click Row preset -> inserted INSIDE parentContainer!
+    // 2. Drop Row preset into parentContainer, then Stack preset at the bottom -> appended after Row
+    const containerCenter = worldToScreen(camera, worldCenterOf(store.nodes, parentContainer!));
     await act(async () => {
-      insertTab?.click();
-    });
-    const rowCard = container.querySelector<HTMLButtonElement>('[data-preset="row"]');
-    await act(async () => {
-      rowCard?.click();
+      stageEl().dispatchEvent(
+        dragEvent('dragenter', {
+          preset: 'row',
+          protectedData: true,
+          clientX: containerCenter.x,
+          clientY: containerCenter.y,
+        }),
+      );
+      stageEl().dispatchEvent(
+        dragEvent('dragover', {
+          preset: 'row',
+          protectedData: true,
+          clientX: containerCenter.x,
+          clientY: containerCenter.y,
+        }),
+      );
+      stageEl().dispatchEvent(
+        dragEvent('drop', {
+          preset: 'row',
+          clientX: containerCenter.x,
+          clientY: containerCenter.y,
+        }),
+      );
     });
     const insertedRow = Object.values(store.nodes).find(
       (node) => node.type === 'frame' && node.name === 'Row' && node.parent === parentContainer!.id,
     );
     expect(insertedRow).not.toBeUndefined();
 
-    // Re-select parentContainer, reopen Insert tab, and click Stack preset -> appended inside parentContainer
     const debug = (window as unknown as { __studio?: { setSelection?: (ids: string[]) => void } }).__studio;
+    const parentBoundsForStack = worldBoundsOfMany(store.nodes, [parentContainer!.id])!;
+    const bottomSlotScreen = worldToScreen(camera, {
+      x: parentBoundsForStack.x + parentBoundsForStack.width / 2,
+      y: parentBoundsForStack.y + parentBoundsForStack.height - 8,
+    });
     await act(async () => {
       debug?.setSelection?.([parentContainer!.id]);
-      insertTab?.click();
-    });
-    const stackCard = container.querySelector<HTMLButtonElement>('[data-preset="stack"]');
-    await act(async () => {
-      stackCard?.click();
+      stageEl().dispatchEvent(
+        dragEvent('dragenter', {
+          preset: 'stack',
+          protectedData: true,
+          clientX: bottomSlotScreen.x,
+          clientY: bottomSlotScreen.y,
+        }),
+      );
+      stageEl().dispatchEvent(
+        dragEvent('dragover', {
+          preset: 'stack',
+          protectedData: true,
+          clientX: bottomSlotScreen.x,
+          clientY: bottomSlotScreen.y,
+        }),
+      );
+      stageEl().dispatchEvent(
+        dragEvent('drop', {
+          preset: 'stack',
+          clientX: bottomSlotScreen.x,
+          clientY: bottomSlotScreen.y,
+        }),
+      );
     });
     const insertedStack = Object.values(store.nodes).find(
       (node) => node.type === 'frame' && node.name === 'Stack' && node.parent === parentContainer!.id,
