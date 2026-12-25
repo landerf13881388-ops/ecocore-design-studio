@@ -168,6 +168,13 @@ export function WhatsNewDialog() {
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
+    try {
+      if (window.localStorage.getItem('ecocore.onboarding-completed.v1') !== '1') {
+        return;
+      }
+    } catch {
+      return;
+    }
     const currentVersion = readCurrentAppVersion();
     const lastSeen = readLastSeenVersion();
     if (lastSeen === currentVersion) return;

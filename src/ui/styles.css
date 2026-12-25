@@ -8218,6 +8218,331 @@ button {
   gap: 8px;
 }
 
+/* ── First-run Onboarding Setup Wizard ────────────────────────────────────── */
+.onboarding-dialog {
+  width: min(620px, 100%);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.onboarding-dialog.is-rtl {
+  font-family: 'Vazirmatn', 'Segoe UI', Tahoma, var(--font);
+}
+
+.onboarding-head {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 22px 24px 16px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(180deg, var(--brand-soft) 0%, transparent 100%);
+}
+
+.onboarding-head-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.onboarding-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--brand-grad);
+  color: #ffffff;
+  box-shadow: 0 8px 22px var(--brand-glow);
+}
+
+.onboarding-head-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.onboarding-eyebrow {
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.onboarding-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.onboarding-subtitle {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.onboarding-steps {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.onboarding-step-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--control-line);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.onboarding-step-btn:hover {
+  border-color: var(--control-line-hover);
+  color: var(--text);
+}
+
+.onboarding-step-btn.is-active {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--accent-text);
+}
+
+.onboarding-step-btn.is-done {
+  color: var(--text);
+}
+
+.onboarding-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--tint-soft);
+}
+
+.onboarding-step-btn.is-active .onboarding-step-num {
+  background: var(--brand);
+  color: #ffffff;
+}
+
+.onboarding-body {
+  padding: 20px 24px;
+  max-height: min(460px, calc(100vh - 250px));
+  overflow-y: auto;
+}
+
+.onboarding-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.onboarding-section-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.onboarding-section-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.onboarding-section-hint {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.onboarding-lang-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.onboarding-lang-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--control-line);
+  background: var(--surface-2);
+  color: var(--text);
+  text-align: start;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.onboarding-lang-card:hover {
+  border-color: var(--control-line-hover);
+  background: var(--control-bg-hover);
+}
+
+.onboarding-lang-card.is-active {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  box-shadow: 0 0 0 1px var(--brand);
+}
+
+.onboarding-lang-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--control-line-hover);
+  color: var(--accent-text);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.onboarding-lang-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.onboarding-lang-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.onboarding-lang-sub {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.onboarding-check {
+  margin-inline-start: auto;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--brand);
+  color: #ffffff;
+}
+
+.onboarding-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.onboarding-theme-card {
+  width: 100%;
+}
+
+.onboarding-controls {
+  margin-top: 2px;
+}
+
+.onboarding-row-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+  flex: 1;
+}
+
+.onboarding-row-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--accent-text);
+  margin-top: 1px;
+}
+
+.onboarding-label-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.onboarding-status-tag {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--tint-soft);
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.onboarding-status-tag.is-on {
+  background: var(--brand-soft);
+  color: var(--accent-text);
+}
+
+.onboarding-note {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.onboarding-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 24px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.onboarding-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 560px) {
+  .onboarding-lang-grid {
+    grid-template-columns: 1fr;
+  }
+  .onboarding-theme-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+
 
 /* ── v52.4: Performance benchmark panel + HUD ───────────────────────────
    A floating diagnostic panel (not a modal — the user must SEE the stress

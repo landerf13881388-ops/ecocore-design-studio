@@ -38,6 +38,7 @@ import { applyStudioPreferencesToRoot, readStudioPreferences } from './studio-pr
 import { deleteThumbnail } from './thumbnail-store';
 import { UpdateBadge } from './UpdateBadge';
 import { WhatsNewDialog } from './WhatsNewDialog';
+import { OnboardingDialog } from './OnboardingDialog';
 
 // v51.5: one terminal echo sink for the whole app, installed at module scope
 // (before any trace can finish). In the Tauri runtime every SaveTrace and
@@ -556,6 +557,7 @@ export function App() {
         />
         <UpdateBadge />
         <WhatsNewDialog />
+        <OnboardingDialog />
       </>
     );
   }
@@ -603,6 +605,7 @@ export function App() {
       <LauncherNotice notice={notice} onDismiss={() => setNotice(null)} />
       <UpdateBadge />
       <WhatsNewDialog />
+      <OnboardingDialog />
     </>
   );
 }

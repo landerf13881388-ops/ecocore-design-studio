@@ -4,8 +4,10 @@ export type PresentRenderQuality = 'auto' | 'high' | 'performance';
 export type TimelineTimeUnit = 'ms' | 's' | 'frames';
 export type ToastPosition = 'bottom-left' | 'bottom-center' | 'bottom-right';
 export type UiDensity = 'default' | 'compact';
+export type AppLanguage = 'en' | 'fa';
 
 export interface StudioPreferences {
+  readonly language: AppLanguage;
   readonly presentRenderQuality: PresentRenderQuality;
   readonly timelineFps: 30 | 60;
   readonly timelineTimeUnit: TimelineTimeUnit;
@@ -18,6 +20,7 @@ export interface StudioPreferences {
 }
 
 export const DEFAULT_STUDIO_PREFERENCES: StudioPreferences = {
+  language: 'en',
   presentRenderQuality: 'auto',
   timelineFps: 60,
   timelineTimeUnit: 'ms',
@@ -38,6 +41,7 @@ function sanitizePreferences(raw: unknown): StudioPreferences {
   if (typeof raw !== 'object' || raw === null) return DEFAULT_STUDIO_PREFERENCES;
   const obj = raw as Record<string, unknown>;
   return {
+    language: obj.language === 'fa' ? 'fa' : 'en',
     presentRenderQuality:
       obj.presentRenderQuality === 'high' ||
       obj.presentRenderQuality === 'performance' ||
@@ -71,6 +75,10 @@ function sanitizePreferences(raw: unknown): StudioPreferences {
 }
 
 let cachedPreferences: StudioPreferences | null = null;
+
+export function clearStudioPreferencesCacheForTests(): void {
+  cachedPreferences = null;
+}
 
 export function readStudioPreferences(): StudioPreferences {
   if (cachedPreferences !== null) return cachedPreferences;
@@ -110,6 +118,8 @@ export function resetStudioPreferences(): StudioPreferences {
 export function applyStudioPreferencesToRoot(prefs: StudioPreferences): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
+  root.lang = prefs.language;
+  root.dataset.language = prefs.language;
   root.dataset.uiDensity = prefs.uiDensity;
   root.dataset.toastPosition = prefs.toastPosition;
 }

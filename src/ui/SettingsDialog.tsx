@@ -29,6 +29,7 @@ import {
 import { formatInvokeError, isTauriRuntime } from '../shell/native-project-file';
 import { ReleaseNotesView } from './ReleaseNotesView';
 import { openWhatsNewDialog } from './WhatsNewDialog';
+import { openOnboardingDialog } from './OnboardingDialog';
 import {
   APP_THEMES,
   applyAppTheme,
@@ -47,6 +48,7 @@ import {
 import {
   resetStudioPreferences,
   useStudioPreferences,
+  type AppLanguage,
   type PresentRenderQuality,
   type TimelineTimeUnit,
   type ToastPosition,
@@ -472,6 +474,35 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                   <div className="settings-control-list">
                     <div className="settings-row">
                       <div className="settings-row-copy">
+                        <span className="settings-row-label">Language</span>
+                        <span className="settings-row-desc">
+                          Choose the language for setup, dialogs, and bilingual controls.
+                        </span>
+                      </div>
+                      <div className="settings-seg" role="radiogroup" aria-label="Language">
+                        {(
+                          [
+                            ['en', 'English'],
+                            ['fa', 'فارسی'],
+                          ] as readonly [AppLanguage, string][]
+                        ).map(([value, label]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            role="radio"
+                            aria-checked={prefs.language === value}
+                            className={`settings-seg-btn${prefs.language === value ? ' is-active' : ''}`}
+                            onClick={() => updatePrefs({ language: value })}
+                            data-testid={`settings-lang-${value}`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="settings-row">
+                      <div className="settings-row-copy">
                         <span className="settings-row-label">Notification Position</span>
                         <span className="settings-row-desc">
                           Choose where status toasts appear over the workspace.
@@ -776,6 +807,18 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                     <span className="about-version">Version {appVersion}</span>
                     <span className="about-line">Built with Tauri, React and TypeScript.</span>
                   </div>
+                  <button
+                    type="button"
+                    className="about-updates-btn is-sm"
+                    style={{ marginInlineStart: 'auto' }}
+                    onClick={() => {
+                      onCloseRef.current();
+                      openOnboardingDialog();
+                    }}
+                    data-testid="settings-open-onboarding"
+                  >
+                    Initial setup
+                  </button>
                 </div>
 
                 <div className="about-updates-card">

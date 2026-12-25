@@ -558,7 +558,9 @@ export function EditorShell({
     setSettingsOpen(true);
   }, []);
   const [ecoBotConfig] = useEcoBotConfig();
-  const [ecoBotHudMode, setEcoBotHudMode] = useState<EcoBotHudMode>('composer');
+  const [ecoBotHudMode, setEcoBotHudMode] = useState<EcoBotHudMode>(() =>
+    ecoBotConfig.enabled ? 'composer' : 'peeking',
+  );
   const prevEcoBotEnabledRef = useRef<boolean>(ecoBotConfig.enabled);
   /** v60.0: user toggle for Smart Guides (persisted across sessions; Ctrl/Cmd inverts mid-drag). */
   const [smartGuidesEnabled, setSmartGuidesEnabled] = useState<boolean>(() => {
