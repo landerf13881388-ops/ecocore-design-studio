@@ -5,6 +5,7 @@ import {
   insertPresetDragType,
   type InsertPresetId,
 } from './insert-presets';
+import { useWorkspaceI18n } from './i18n-workspace';
 
 interface InsertPanelProps {
   readonly onInsert?: (preset: InsertPresetId) => void;
@@ -17,18 +18,17 @@ interface InsertPanelProps {
  * future placement command reuse the same surface without inventing a node.
  */
 export const InsertPanel = memo(function InsertPanel({ onInsert }: InsertPanelProps) {
+  const { w, dir, isRtl } = useWorkspaceI18n();
   return (
-    <aside className="panel panel-left insert-panel">
+    <aside className={`panel panel-left insert-panel${isRtl ? ' is-rtl' : ''}`} dir={dir}>
       <header className="panel-head">
-        <span className="panel-title">Insert</span>
-        <span className="badge">Auto Layout</span>
+        <span className="panel-title">{w.insertTitle}</span>
+        <span className="badge" dir="ltr">Auto Layout</span>
       </header>
       <div className="panel-body insert-body">
         <section className="insert-intro">
-          <span className="insp-label">Responsive presets</span>
-          <span className="muted">
-            Drag a preset onto an artboard. Each one is a normal Auto Layout frame, not a new node type.
-          </span>
+          <span className="insp-label">{w.insertPresetsTitle}</span>
+          <span className="muted">{w.insertPresetsDesc}</span>
         </section>
         <div className="insert-preset-list" role="list" aria-label="Auto Layout presets">
           {INSERT_PRESETS.map((preset) => (
@@ -63,9 +63,7 @@ export const InsertPanel = memo(function InsertPanel({ onInsert }: InsertPanelPr
             </button>
           ))}
         </div>
-        <span className="muted insert-footnote">
-          Select an empty container to see its drop target, or drag a preset directly into it.
-        </span>
+        <span className="muted insert-footnote">{w.insertFootnote}</span>
       </div>
     </aside>
   );

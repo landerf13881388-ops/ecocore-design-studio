@@ -16,6 +16,7 @@ import {
 } from '../engine';
 import { PaintRow } from './fields';
 import { PlusIcon, TrashIcon } from './icons';
+import { useModesI18n } from './i18n-modes';
 
 export type EcoFlowDrawerMode = 'closed' | 'inspector' | 'assets';
 
@@ -162,6 +163,7 @@ export function EcoFlowInspectorDrawer({
   onResetPreview,
   onOpenEcoMotion,
 }: EcoFlowInspectorDrawerProps) {
+  const { m, dir, isRtl } = useModesI18n();
   const [renamingAssetId, setRenamingAssetId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
 
@@ -222,7 +224,8 @@ export function EcoFlowInspectorDrawer({
 
   return (
     <aside
-      className="ef-drawer"
+      className={`ef-drawer${isRtl ? ' is-rtl' : ''}`}
+      dir={dir}
       aria-label="EcoFlow panel"
       data-testid="ecoflow-drawer"
       onPointerDown={(e) => e.stopPropagation()}
@@ -237,7 +240,7 @@ export function EcoFlowInspectorDrawer({
             className={`ef-drawer-tab${mode === 'inspector' ? ' is-active' : ''}`}
             onClick={() => onChangeMode('inspector')}
           >
-            Inspector
+            {m.tabInspector}
           </button>
           <button
             type="button"
@@ -246,7 +249,7 @@ export function EcoFlowInspectorDrawer({
             className={`ef-drawer-tab${mode === 'assets' ? ' is-active' : ''}`}
             onClick={() => onChangeMode('assets')}
           >
-            Assets{savedAssets.length > 0 ? ` · ${savedAssets.length}` : ''}
+            {m.tabAssets}{savedAssets.length > 0 ? ` · ${savedAssets.length}` : ''}
           </button>
         </div>
         <button
@@ -263,12 +266,9 @@ export function EcoFlowInspectorDrawer({
       {mode === 'assets' ? (
         <div className="ef-drawer-body" data-testid="ecoflow-assets-drawer">
           <div className="ef-drawer-section">
-            <div className="ef-drawer-section-title">Saved Motion Assets</div>
+            <div className="ef-drawer-section-title">{m.efSavedMotionAssets}</div>
             {savedAssets.length === 0 ? (
-              <p className="ef-drawer-muted">
-                Right-click any animated element or clip in EcoMotion and choose{' '}
-                <strong>Add to Motion Assets</strong> to store it here.
-              </p>
+              <p className="ef-drawer-muted">{m.efSavedAssetsEmpty}</p>
             ) : (
               <div className="ef-asset-list">
                 {savedAssets.map((resolved) => {

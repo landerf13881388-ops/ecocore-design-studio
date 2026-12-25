@@ -91,12 +91,23 @@ jobs:
       - name: Run unit tests
         run: npm run test
 
-      - name: Detect updater signing key
+      - name: Detect updater and Windows code signing keys
         id: signcheck
         shell: bash
         env:
           HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
-        run: echo "has_key=${HAS_KEY}" >> "$GITHUB_OUTPUT"
+          HAS_WIN_CERT: ${{ secrets.WINDOWS_CERTIFICATE != '' && secrets.WINDOWS_CERTIFICATE_PASSWORD != '' }}
+        run: |
+          echo "has_key=${HAS_KEY}" >> "$GITHUB_OUTPUT"
+          echo "has_win_cert=${HAS_WIN_CERT}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Build Signing Status"
+            echo "- Tauri updater signing key: **${HAS_KEY}**"
+            echo "- Windows Authenticode certificate (\`WINDOWS_CERTIFICATE\` / \`WINDOWS_CERTIFICATE_PASSWORD\`): **${HAS_WIN_CERT}**"
+            if [ "${HAS_WIN_CERT}" != "true" ]; then
+              echo "- Unsigned beta build mode: SmartScreen warnings are expected until a code-signing certificate is configured."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Generate release notes
         id: relnotes

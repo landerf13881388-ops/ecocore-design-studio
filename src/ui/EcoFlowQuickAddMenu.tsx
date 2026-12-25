@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useModesI18n } from './i18n-modes';
 import type {
   DesignDocument,
   EcoFlowCategory,
@@ -131,6 +132,7 @@ export function EcoFlowQuickAddMenu({
   onSelect,
   onClose,
 }: EcoFlowQuickAddMenuProps) {
+  const { m, dir } = useModesI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState('');
@@ -320,9 +322,21 @@ export function EcoFlowQuickAddMenu({
         });
       }
       if (catEntries.length > 0) {
+        const localizedLabel =
+          cat.id === 'events'
+            ? m.efCatEvents
+            : cat.id === 'appearance'
+              ? m.efCatAppearance
+              : cat.id === 'logic'
+                ? m.efCatLogic
+                : cat.id === 'navigation'
+                  ? m.efCatNavigation
+                  : cat.id === 'preview'
+                    ? m.efCatPreview
+                    : cat.label;
         resultGroups.push({
           id: cat.id,
-          label: cat.label,
+          label: localizedLabel,
           entries: catEntries,
         });
       }
@@ -335,7 +349,20 @@ export function EcoFlowQuickAddMenu({
       for (const e of g.entries) flat.push(e);
     }
     return { groups: resultGroups, flatEntries: flat };
-  }, [expandedGroups, isForceExpanded, query, savedAssets, sceneArtboards, unsavedSceneItems, wireFilter]);
+  }, [
+    expandedGroups,
+    isForceExpanded,
+    m.efCatAppearance,
+    m.efCatEvents,
+    m.efCatLogic,
+    m.efCatNavigation,
+    m.efCatPreview,
+    query,
+    savedAssets,
+    sceneArtboards,
+    unsavedSceneItems,
+    wireFilter,
+  ]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -406,8 +433,9 @@ export function EcoFlowQuickAddMenu({
     <div
       ref={containerRef}
       className="ef-quick-add"
+      dir={dir}
       role="menu"
-      aria-label="Add EcoFlow node"
+      aria-label={m.efAddNode}
       data-testid="ecoflow-quick-add"
       style={{ left: clamped.x, top: clamped.y }}
       onPointerDown={(e) => e.stopPropagation()}
@@ -419,11 +447,11 @@ export function EcoFlowQuickAddMenu({
           ref={searchRef}
           type="text"
           className="ef-quick-add-search"
-          aria-label="Search EcoFlow nodes, artboards, and motion assets"
+          aria-label={m.efSearchPlaceholder}
           placeholder={
             wireFilter !== null
-              ? `Connect ${PORT_TYPE_LABEL[wireFilter.portType]}…`
-              : 'Search artboards, assets & nodes…'
+              ? `${m.efConnectPlaceholder} ${PORT_TYPE_LABEL[wireFilter.portType]}…`
+              : m.efSearchPlaceholder
           }
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -431,8 +459,8 @@ export function EcoFlowQuickAddMenu({
         />
         {wireFilter !== null ? (
           <div className="ef-quick-add-filter-hint">
-            Compatible with {PORT_TYPE_LABEL[wireFilter.portType]}{' '}
-            {wireFilter.fromDirection === 'out' ? 'output' : 'input'}
+            {m.efCompatibleWith} {PORT_TYPE_LABEL[wireFilter.portType]}{' '}
+            {wireFilter.fromDirection === 'out' ? m.efOutput : m.efInput}
           </div>
         ) : null}
       </div>
@@ -506,7 +534,7 @@ export function EcoFlowQuickAddMenu({
           );
         })}
         {groups.length === 0 ? (
-          <div className="ef-quick-add-empty-hint">No matching nodes found.</div>
+          <div className="ef-quick-add-empty-hint">{m.efNoMatchingNodes}</div>
         ) : null}
       </div>
     </div>

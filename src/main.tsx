@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './ui/App';
+import { StudioErrorBoundary } from './ui/ErrorBoundary';
 import { installBrowserGuards } from './ui/browser-guards';
 
 // Desktop-shell guards: suppress the WebView's native right-click menu and
@@ -13,6 +14,8 @@ if (container === null) throw new Error('Missing #root element');
 
 createRoot(container).render(
   <StrictMode>
-    <App />
+    <StudioErrorBoundary>
+      <App />
+    </StudioErrorBoundary>
   </StrictMode>,
 );

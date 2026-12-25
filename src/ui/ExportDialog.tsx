@@ -22,6 +22,7 @@ import {
 } from '../engine';
 import { isTauriRuntime, nativeExportBridge } from '../shell/native-project-file';
 import { useDocument } from './useDocument';
+import { useWorkspaceI18n } from './i18n-workspace';
 
 interface ExportDialogProps {
   readonly open: boolean;
@@ -135,6 +136,7 @@ export function ExportDialog({
   onClose,
   onNotify,
 }: ExportDialogProps) {
+  const { w, dir, isRtl, language } = useWorkspaceI18n();
   const doc = useDocument(store);
   const nodes = doc.nodes;
   const [rows, setRows] = useState<ExportRow[]>([{ format: 'png', scale: 1, suffix: '' }]);
@@ -489,14 +491,15 @@ export function ExportDialog({
       }}
     >
       <section
-        className="modal-card export-dialog"
+        className={`modal-card export-dialog${isRtl ? ' is-rtl' : ''}`}
+        dir={dir}
         role="dialog"
         aria-modal="true"
         aria-labelledby="export-title"
       >
         <header className="modal-head">
           <div>
-            <h2 id="export-title">Export</h2>
+            <h2 id="export-title">{w.exportTitle}</h2>
             <p>
               {wholeCanvasMode
                 ? `Nothing is selected — the whole canvas is the export: ${plural(targets.length, 'artboard')}, one flattened image each.`
@@ -507,7 +510,7 @@ export function ExportDialog({
                   : 'Select layers on the canvas to export them. Select an artboard — or press Escape on a layer — to export everything on it as one image.'}
             </p>
           </div>
-          <button type="button" className="modal-close" aria-label="Close export" onClick={onClose}>
+          <button type="button" className="modal-close" aria-label={w.exportCloseAria} onClick={onClose}>
             ×
           </button>
         </header>
@@ -517,14 +520,14 @@ export function ExportDialog({
             {previewRegion === null ? (
               <div className="export-preview export-preview-empty" aria-hidden="true" />
             ) : (
-              <div className="export-preview" aria-hidden="true">
+              <div className="export-preview" dir="ltr" aria-hidden="true">
                 <canvas ref={previewCanvasRef} />
               </div>
             )}
-            <span className="export-size-label">
+            <span className="export-size-label" dir={firstPlanned === undefined ? dir : 'ltr'}>
               {firstPlanned === undefined
                 ? previewRegion === null
-                  ? 'Nothing selected to export yet.'
+                  ? w.exportNothingSelected
                   : ''
                 : `${firstPlanned.pixelWidth} × ${firstPlanned.pixelHeight} px`}
             </span>
@@ -553,12 +556,12 @@ export function ExportDialog({
 
           <div className="export-controls">
             <div className="export-field">
-              <span className="export-field-label">Export settings</span>
+              <span className="export-field-label">{w.exportSettingsLabel}</span>
               <div className="export-rows">
                 {rows.map((row, index) => (
                   <div className="export-row" key={index}>
                     <select
-                      aria-label="Format"
+                      aria-label={w.exportFormat}
                       value={row.format}
                       onChange={(event) => updateRow(index, { format: event.target.value as ExportFormat })}
                     >
@@ -569,7 +572,7 @@ export function ExportDialog({
                       ))}
                     </select>
                     <select
-                      aria-label="Size"
+                      aria-label={w.exportSize}
                       value={row.customWidthPx !== undefined ? 'custom' : String(row.scale)}
                       onChange={(event) => handleSizeChange(index, event.target.value)}
                     >
@@ -578,7 +581,7 @@ export function ExportDialog({
                           {preset}×
                         </option>
                       ))}
-                      <option value="custom">Custom</option>
+                      <option value="custom">{w.exportCustom}</option>
                     </select>
                     {row.customWidthPx !== undefined ? (
                       <input
@@ -598,7 +601,7 @@ export function ExportDialog({
                     <input
                       type="text"
                       className="export-suffix"
-                      aria-label="Filename suffix"
+                      aria-label={w.exportSuffix}
                       placeholder="@1x"
                       value={row.suffix}
                       onChange={(event) => updateRow(index, { suffix: event.target.value })}
@@ -621,7 +624,7 @@ export function ExportDialog({
                 onClick={addRow}
                 disabled={rows.length >= MAX_EXPORT_ROWS}
               >
-                + Add export setting
+                {w.exportAddRow}
               </button>
             </div>
 
@@ -654,7 +657,7 @@ export function ExportDialog({
             disabled={busy || framesPdfBusy}
             onClick={onClose}
           >
-            Cancel
+            {w.exportCancel}
           </button>
           {artboards.length > 0 ? (
             <button
@@ -663,7 +666,7 @@ export function ExportDialog({
               disabled={busy || framesPdfBusy}
               onClick={() => void handleFramesPdf()}
             >
-              {framesPdfBusy ? 'Rendering…' : 'Frames to PDF'}
+              {framesPdfBusy ? w.exportRendering : w.exportFramesPdf}
             </button>
           ) : null}
           <button
@@ -674,9 +677,11 @@ export function ExportDialog({
           >
             {busy
               ? progress.length > 0
-                ? `Exporting ${progress}…`
-                : 'Exporting…'
-              : `Export ${plural(planned.length, 'file')}`}
+                ? `${w.exportExporting} ${progress}`
+                : w.exportExporting
+              : language === 'en'
+                ? `${w.exportAction} ${plural(planned.length, 'file')}`
+                : `${w.exportAction} (${planned.length})`}
           </button>
         </footer>
       </section>

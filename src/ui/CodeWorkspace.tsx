@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useModesI18n } from './i18n-modes';
 import {
   Check,
   Copy,
@@ -139,6 +140,7 @@ export function CodeWorkspace({
   onBackToDesign,
   onNotify,
 }: CodeWorkspaceProps) {
+  const { m, dir } = useModesI18n();
   const artboards = useMemo(() => {
     const root = doc.nodes[doc.rootId];
     if (!root) return [];
@@ -421,8 +423,8 @@ export function CodeWorkspace({
                   type="button"
                   className={`cw-icon-btn${explorerOpen ? ' is-active' : ''}`}
                   onClick={() => setExplorerOpen((v) => !v)}
-                  title={explorerOpen ? 'Hide project files' : 'Show project files'}
-                  aria-label="Toggle project files"
+                  title={m.cwToggleFiles}
+                  aria-label={m.cwToggleFiles}
                   aria-pressed={explorerOpen}
                   data-testid="code-toggle-explorer"
                 >
@@ -461,7 +463,7 @@ export function CodeWorkspace({
                     data-testid="code-sync-to-design"
                   >
                     <Layers size={12} />
-                    <span>{isSyncingDesign ? 'Syncing…' : 'Sync to Design'}</span>
+                    <span>{isSyncingDesign ? m.cwSyncing : m.cwSyncToDesign}</span>
                   </button>
                 )}
 
@@ -477,7 +479,7 @@ export function CodeWorkspace({
                     data-testid="code-reset-file-btn"
                   >
                     <RotateCcw size={11} />
-                    <span>Reset</span>
+                    <span>{m.cwReset}</span>
                   </button>
                 )}
               </div>
@@ -511,8 +513,8 @@ export function CodeWorkspace({
                   className={`cw-icon-btn${copiedKey === activeFile?.path ? ' is-copied' : ''}`}
                   onClick={() => void handleCopyActiveFile()}
                   disabled={!activeFile}
-                  title={copiedKey === activeFile?.path ? 'Copied!' : 'Copy current file'}
-                  aria-label="Copy current file"
+                  title={copiedKey === activeFile?.path ? m.cwCopied : m.cwCopyFile}
+                  aria-label={m.cwCopyFile}
                   data-testid="code-copy-file"
                 >
                   {copiedKey === activeFile?.path ? <Check size={14} /> : <Copy size={14} />}
@@ -532,10 +534,10 @@ export function CodeWorkspace({
                   </button>
 
                   {optionsOpen && (
-                    <div className="cw-popover" role="menu" data-testid="code-options-popover">
-                      <div className="cw-popover-heading">EcoCode Options</div>
+                    <div className="cw-popover" dir={dir} role="menu" data-testid="code-options-popover">
+                      <div className="cw-popover-heading">{m.cwOptionsTitle}</div>
                       <label className="cw-popover-row">
-                        <span>CSS Design Tokens</span>
+                        <span>{m.cwDesignTokens}</span>
                         <input
                           type="checkbox"
                           checked={includeTokens}
@@ -543,7 +545,7 @@ export function CodeWorkspace({
                         />
                       </label>
                       <label className="cw-popover-row">
-                        <span>EcoMotion Keyframes</span>
+                        <span>{m.cwMotionKeyframes}</span>
                         <input
                           type="checkbox"
                           checked={includeAnimations}
@@ -551,7 +553,7 @@ export function CodeWorkspace({
                         />
                       </label>
                       <label className="cw-popover-row">
-                        <span>Word Wrap</span>
+                        <span>{m.cwWordWrap}</span>
                         <input
                           type="checkbox"
                           checked={wordWrap}
@@ -569,7 +571,7 @@ export function CodeWorkspace({
                             data-testid="code-popover-sync-design"
                           >
                             <Layers size={13} />
-                            <span>Sync code to Design</span>
+                            <span>{m.cwSyncCodeToDesign}</span>
                           </button>
                           <button
                             type="button"
@@ -579,7 +581,7 @@ export function CodeWorkspace({
                             data-testid="code-popover-import-artboard"
                           >
                             <PlusSquare size={13} />
-                            <span>Import as new Artboard</span>
+                            <span>{m.cwImportNewArtboard}</span>
                           </button>
                         </>
                       )}
@@ -597,7 +599,7 @@ export function CodeWorkspace({
                             data-testid="code-reset-all-btn"
                           >
                             <RotateCcw size={13} />
-                            <span>Reset all edits ({merged.modifiedCount})</span>
+                            <span>{m.cwResetAllEdits} ({merged.modifiedCount})</span>
                           </button>
                         </>
                       )}
@@ -609,11 +611,11 @@ export function CodeWorkspace({
                   type="button"
                   className="cw-btn cw-btn-primary"
                   onClick={handleDownloadZip}
-                  title="Export full project as ZIP"
+                  title={m.cwExport}
                   data-testid="code-download-zip"
                 >
                   <Download size={13} />
-                  <span>Export</span>
+                  <span>{m.cwExport}</span>
                 </button>
 
                 <button
@@ -667,9 +669,9 @@ export function CodeWorkspace({
                     ))}
                   </div>
                   <div className="cw-rail-foot">
-                    <span>{baseBundle.stats.nodeCount} layers</span>
+                    <span>{baseBundle.stats.nodeCount} {m.cwLayersCount}</span>
                     <span className="cw-foot-sep">·</span>
-                    <span>{baseBundle.stats.animationCount} motion</span>
+                    <span>{baseBundle.stats.animationCount} {m.cwMotionCount}</span>
                   </div>
                 </aside>
               )}
@@ -694,7 +696,7 @@ export function CodeWorkspace({
                   <>
                     <span>{languageBadgeLabel(activeFile.language)}</span>
                     <span className="cw-foot-sep">·</span>
-                    <span>{activeFile.lineCount} lines</span>
+                    <span>{activeFile.lineCount} {m.cwLinesCount}</span>
                     <span className="cw-foot-sep">·</span>
                     <span>
                       Ln {cursorPos.line}, Col {cursorPos.col}
@@ -704,9 +706,9 @@ export function CodeWorkspace({
               </div>
               <div className="cw-status-right" data-testid="code-sync-status">
                 {activeFile?.modified ? (
-                  <span className="cw-status-edited">Edited · Live preview synced</span>
+                  <span className="cw-status-edited">{m.cwEditedSynced}</span>
                 ) : (
-                  <span>Synced with Design</span>
+                  <span>{m.cwSyncedWithDesign}</span>
                 )}
               </div>
             </div>
@@ -728,7 +730,7 @@ export function CodeWorkspace({
                   options={[
                     {
                       value: 'all',
-                      label: `All Artboards (${artboards.length})`,
+                      label: `${m.cwAllArtboards} (${artboards.length})`,
                     },
                     ...artboards.map(
                       (board): StudioSelectOption<'all' | 'selected' | NodeId> => ({
@@ -741,7 +743,7 @@ export function CodeWorkspace({
                       ? [
                           {
                             value: 'selected' as const,
-                            label: `Layer: ${selectedNode.name}`,
+                            label: `${m.emLayer}: ${selectedNode.name}`,
                           },
                         ]
                       : []),
@@ -755,10 +757,10 @@ export function CodeWorkspace({
                     type="button"
                     className={`cw-seg-item${previewViewport === 'fit' ? ' is-active' : ''}`}
                     onClick={() => setPreviewViewport('fit')}
-                    title="Auto-fit entire artboard to preview pane"
+                    title={m.cwFit}
                     data-testid="code-vp-fit"
                   >
-                    Fit {previewViewport === 'fit' ? `${fitPercent}%` : ''}
+                    {m.cwFit} {previewViewport === 'fit' ? `${fitPercent}%` : ''}
                   </button>
                   <button
                     type="button"
@@ -785,8 +787,8 @@ export function CodeWorkspace({
                   type="button"
                   className="cw-icon-btn"
                   onClick={() => setPreviewNonce((n) => n + 1)}
-                  title="Reload preview & replay animations"
-                  aria-label="Reload preview"
+                  title={m.cwReloadPreview}
+                  aria-label={m.cwReloadPreview}
                   data-testid="code-preview-reload"
                 >
                   <RotateCcw size={14} />
@@ -812,14 +814,12 @@ export function CodeWorkspace({
               data-testid="code-preview-stage"
             >
               {baseBundle.stats.artboardCount === 0 && merged.modifiedCount === 0 ? (
-                <div className="cw-empty">
-                  <div className="cw-empty-title">No artboards yet</div>
-                  <p className="cw-empty-copy">
-                    Create an artboard in Design, or edit code directly in EcoCode to see it rendered live here.
-                  </p>
+                <div className="cw-empty" dir={dir}>
+                  <div className="cw-empty-title">{m.cwEmptyTitle}</div>
+                  <p className="cw-empty-copy">{m.cwEmptyCopy}</p>
                   {onBackToDesign && (
                     <button type="button" className="cw-btn" onClick={onBackToDesign}>
-                      Back to Design
+                      {m.cwBackToDesign}
                     </button>
                   )}
                 </div>

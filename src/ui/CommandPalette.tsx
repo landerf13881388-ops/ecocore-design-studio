@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useWorkspaceI18n } from './i18n-workspace';
 
 /**
  * One runnable entry of the command palette. `run` executes immediately;
@@ -32,6 +33,7 @@ export function CommandPalette({
   readonly commands: readonly PaletteCommand[];
   readonly onClose: () => void;
 }) {
+  const { w, dir, isRtl, commandLabel, groupLabel } = useWorkspaceI18n();
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -53,9 +55,11 @@ export function CommandPalette({
     return eligible.filter(
       (command) =>
         command.label.toLowerCase().includes(needle) ||
-        command.group.toLowerCase().includes(needle),
+        command.group.toLowerCase().includes(needle) ||
+        commandLabel(command.id, command.label).toLowerCase().includes(needle) ||
+        groupLabel(command.group).toLowerCase().includes(needle),
     );
-  }, [commands, query]);
+  }, [commands, query, commandLabel, groupLabel]);
 
   const visible = useMemo(
     () => filtered.slice(0, MAX_VISIBLE),
@@ -119,14 +123,20 @@ export function CommandPalette({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+      <div
+        className={`palette${isRtl ? ' is-rtl' : ''}`}
+        dir={dir}
+        role="dialog"
+        aria-modal="true"
+        aria-label={w.paletteAria}
+      >
         <input
           ref={inputRef}
           className="palette-input"
           type="text"
           value={query}
-          placeholder="Type a command…"
-          aria-label="Search commands"
+          placeholder={w.palettePlaceholder}
+          aria-label={w.paletteAria}
           spellCheck={false}
           onChange={(event) => {
             setQuery(event.target.value);
@@ -134,9 +144,9 @@ export function CommandPalette({
           }}
           onKeyDown={onKeyDown}
         />
-        <div className="palette-list" ref={listRef} role="listbox" aria-label="Commands">
+        <div className="palette-list" ref={listRef} role="listbox" aria-label={w.paletteAria}>
           {visible.length === 0 ? (
-            <div className="palette-empty muted">No matching command.</div>
+            <div className="palette-empty muted">{w.paletteEmpty}</div>
           ) : (
             visible.map((command, index) => (
               <button
@@ -154,21 +164,23 @@ export function CommandPalette({
                   runCommand(command);
                 }}
               >
-                <span className="palette-label">{command.label}</span>
+                <span className="palette-label">{commandLabel(command.id, command.label)}</span>
                 <span className="palette-meta">
                   {command.shortcut === undefined ? null : (
-                    <span className="palette-shortcut">{command.shortcut}</span>
+                    <span className="palette-shortcut" dir="ltr">
+                      {command.shortcut}
+                    </span>
                   )}
-                  <span className="palette-group">{command.group}</span>
+                  <span className="palette-group">{groupLabel(command.group)}</span>
                 </span>
               </button>
             ))
           )}
         </div>
         <div className="palette-footer muted">
-          <span>↑↓ navigate</span>
-          <span>↵ run</span>
-          <span>Esc close</span>
+          <span>{w.paletteNav}</span>
+          <span>{w.paletteRun}</span>
+          <span>{w.paletteClose}</span>
         </div>
       </div>
     </div>

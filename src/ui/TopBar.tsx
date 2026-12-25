@@ -6,6 +6,7 @@ import { MenuBar } from './MenuBar';
 import type { MenuSectionDefinition } from './MenuBar';
 import type { PaletteCommand } from './CommandPalette';
 import type { FileCommandContext } from './file-commands';
+import { useModesI18n } from './i18n-modes';
 
 interface TopBarProps {
   readonly canUndo: boolean;
@@ -222,6 +223,7 @@ export function TopBar({
   workspaceMode = 'design',
   onWorkspaceModeChange,
 }: TopBarProps) {
+  const { m } = useModesI18n();
   const [presentMenuOpen, setPresentMenuOpen] = useState(false);
   const presentSplitRef = useRef<HTMLDivElement | null>(null);
   const tabsTrackRef = useRef<HTMLDivElement | null>(null);
@@ -359,7 +361,15 @@ export function TopBar({
                   }}
                   type="button"
                   aria-pressed={isActive}
-                  title={tab.title}
+                  title={
+                    tab.id === 'design'
+                      ? m.modeDesignTitle
+                      : tab.id === 'ecomotion'
+                        ? m.modeEcoMotionTitle
+                        : tab.id === 'ecoflow'
+                          ? m.modeEcoFlowTitle
+                          : m.modeEcoCodeTitle
+                  }
                   className={`topbar-workspace-tab${isActive ? ' is-active' : ''}`}
                   data-testid={`workspace-tab-${tab.id}`}
                   onClick={() => onWorkspaceModeChange(tab.id)}

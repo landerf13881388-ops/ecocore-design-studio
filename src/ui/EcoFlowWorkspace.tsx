@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useModesI18n } from './i18n-modes';
 import type {
   DocumentStore,
   EcoFlowCamera,
@@ -181,6 +182,7 @@ export function EcoFlowWorkspace({
   onOpenEcoMotion,
   onPresent,
 }: EcoFlowWorkspaceProps) {
+  const { m, dir } = useModesI18n();
   const doc = useDocument(store);
   const stageRef = useRef<HTMLDivElement | null>(null);
 
@@ -1638,9 +1640,9 @@ export function EcoFlowWorkspace({
         return (
           <div className="ef-node-summary">
             <span className="ef-node-summary-text">
-              {ab ? `${isCurrent ? 'Active · ' : ''}${tr}` : 'Pick artboard'}
+              {ab ? `${isCurrent ? 'Active · ' : ''}${tr}` : m.efPickArtboard}
             </span>
-            {renderTestBtn(node.id, 'Show', 'show')}
+            {renderTestBtn(node.id, m.efShow, 'show')}
           </div>
         );
       }
@@ -1653,16 +1655,16 @@ export function EcoFlowWorkspace({
           <div className="ef-node-summary">
             <span className="ef-node-summary-text">
               {resolved.missing
-                ? 'Source missing'
+                ? m.efSourceMissing
                 : `${isOn ? 'ON' : 'OFF'}${pinned ? ' · Pinned' : ''}`}
             </span>
-            {renderTestBtn(node.id, 'Test', 'toggle')}
+            {renderTestBtn(node.id, m.efTest, 'toggle')}
           </div>
         );
       }
       case 'set-transform': {
         const targetId = typeof node.config.targetNodeId === 'string' ? node.config.targetNodeId : undefined;
-        const targetName = targetId ? (doc.nodes[targetId]?.name ?? 'Missing layer') : 'Pick target';
+        const targetName = targetId ? (doc.nodes[targetId]?.name ?? 'Missing layer') : m.efPickTarget;
         const dur = typeof node.config.durationMs === 'number' ? node.config.durationMs : 300;
         return (
           <div className="ef-node-summary">
@@ -1676,7 +1678,7 @@ export function EcoFlowWorkspace({
       }
       case 'set-style': {
         const targetId = typeof node.config.targetNodeId === 'string' ? node.config.targetNodeId : undefined;
-        const targetName = targetId ? (doc.nodes[targetId]?.name ?? 'Missing layer') : 'Pick target';
+        const targetName = targetId ? (doc.nodes[targetId]?.name ?? 'Missing layer') : m.efPickTarget;
         const fill = typeof node.config.fillColor === 'string' ? node.config.fillColor : '#0F172A';
         const dur = typeof node.config.durationMs === 'number' ? node.config.durationMs : 300;
         return (
@@ -1697,17 +1699,17 @@ export function EcoFlowWorkspace({
             ? `Key · ${String(node.config.key || 'Any')}`
             : targetId
               ? `${doc.nodes[targetId]?.name ?? 'Missing'} · ${evt}`
-              : 'Pick layer';
+              : m.efPickLayer;
         return (
           <div className="ef-node-summary">
             <span className="ef-node-summary-text">{label}</span>
-            {renderTestBtn(node.id, 'Fire', 'trigger')}
+            {renderTestBtn(node.id, m.efFire, 'trigger')}
           </div>
         );
       }
       case 'set-visibility': {
         const targetId = typeof node.config.targetNodeId === 'string' ? node.config.targetNodeId : undefined;
-        const targetName = targetId ? (doc.nodes[targetId]?.name ?? 'Missing layer') : 'Pick layer';
+        const targetName = targetId ? (doc.nodes[targetId]?.name ?? 'Missing layer') : m.efPickLayer;
         const mode = typeof node.config.mode === 'string' ? node.config.mode : 'toggle';
         return (
           <div className="ef-node-summary">
@@ -1718,7 +1720,7 @@ export function EcoFlowWorkspace({
       }
       case 'set-text': {
         const targetId = typeof node.config.targetNodeId === 'string' ? node.config.targetNodeId : undefined;
-        const targetName = targetId ? (doc.nodes[targetId]?.name ?? 'Missing layer') : 'Pick text';
+        const targetName = targetId ? (doc.nodes[targetId]?.name ?? 'Missing layer') : m.efPickText;
         const txt = typeof node.config.text === 'string' ? node.config.text : '';
         return (
           <div className="ef-node-summary">
@@ -1848,7 +1850,7 @@ export function EcoFlowWorkspace({
               ? 'Close overlay'
               : abId
                 ? (doc.nodes[abId]?.name ?? 'Missing artboard')
-                : 'Pick artboard';
+                : m.efPickArtboard;
         return (
           <div className="ef-node-summary">
             <span className="ef-node-summary-text">{abName}</span>
@@ -2314,7 +2316,7 @@ export function EcoFlowWorkspace({
 
               {loopWarning !== undefined ? (
                 <div className="ef-node-warning-strip" title={loopWarning}>
-                  Loop Guard triggered
+                  {m.efLoopGuard}
                 </div>
               ) : null}
             </div>
@@ -2336,14 +2338,12 @@ export function EcoFlowWorkspace({
       {graph.nodes.length === 0 ? (
         <div
           className="ef-empty-state"
+          dir={dir}
           data-testid="ecoflow-empty-state"
           onPointerDown={(e) => e.stopPropagation()}
         >
-          <div className="ef-empty-title">EcoFlow Interactive Canvas</div>
-          <p className="ef-empty-copy">
-            Right-click anywhere or press <strong>Shift+A</strong> to add Artboards, EcoMotion
-            Assets, Transform &amp; Style, Logic, Math, Timers, and Present Output.
-          </p>
+          <div className="ef-empty-title">{m.efEmptyTitle}</div>
+          <p className="ef-empty-copy">{m.efEmptyCopy}</p>
           <div className="ef-empty-actions">
             {savedMotionAssets.slice(0, 2).map((asset) => (
               <button
@@ -2353,7 +2353,7 @@ export function EcoFlowWorkspace({
                 onClick={() => handleAddMotionAssetFromDrawer(asset)}
               >
                 <PlusIcon size={12} />
-                <span>Add {asset.name}</span>
+                <span>{m.efAddPrefix} {asset.name}</span>
               </button>
             ))}
             <button
@@ -2369,10 +2369,10 @@ export function EcoFlowWorkspace({
               }}
             >
               <PlusIcon size={12} />
-              <span>Add Present Output</span>
+              <span>{m.efAddPresentOutput}</span>
             </button>
             <button type="button" className="ef-empty-btn" onClick={openQuickAddAtCenter}>
-              Browse Nodes…
+              {m.efBrowseNodes}
             </button>
           </div>
         </div>
@@ -2390,7 +2390,7 @@ export function EcoFlowWorkspace({
             data-testid="ecoflow-open-assets-btn"
             onClick={() => setDrawerMode('assets')}
           >
-            Assets{savedMotionAssets.length > 0 ? ` · ${savedMotionAssets.length}` : ''}
+            {m.tabAssets}{savedMotionAssets.length > 0 ? ` · ${savedMotionAssets.length}` : ''}
           </button>
           <button
             type="button"
@@ -2398,7 +2398,7 @@ export function EcoFlowWorkspace({
             data-testid="ecoflow-open-inspector-btn"
             onClick={() => setDrawerMode('inspector')}
           >
-            Inspector
+            {m.tabInspector}
           </button>
         </div>
       ) : null}
@@ -2418,18 +2418,18 @@ export function EcoFlowWorkspace({
           onClick={openQuickAddAtCenter}
         >
           <PlusIcon size={12} />
-          <span>Add Node</span>
+          <span>{m.efAddNode}</span>
         </button>
         <span className="ef-hud-sep" aria-hidden="true" />
         <button
           type="button"
           className="ef-hud-btn"
           data-testid="ecoflow-auto-layout-btn"
-          title="Auto-arrange all nodes cleanly left to right"
+          title={m.efAutoLayout}
           disabled={graph.nodes.length === 0}
           onClick={handleAutoLayout}
         >
-          <span>Auto Layout</span>
+          <span>{m.efAutoLayout}</span>
         </button>
         <button
           type="button"
@@ -2444,7 +2444,7 @@ export function EcoFlowWorkspace({
           onClick={handleGroupOrAutoGroup}
         >
           <span>
-            {selectedNodeIds.length > 0 ? `Group (${selectedNodeIds.length})` : 'Auto-Group'}
+            {selectedNodeIds.length > 0 ? `${m.efGroupCount} (${selectedNodeIds.length})` : m.efAutoGroup}
           </span>
         </button>
       </div>
@@ -2464,7 +2464,7 @@ export function EcoFlowWorkspace({
           onZoomIn={() => handleZoomStep(1.15)}
           onZoomReset={() => commitCamera({ ...cameraRef.current, zoom: 1 })}
           onZoomFit={handleFitView}
-          fitTitle="Fit graph to view"
+          fitTitle={m.efFitGraph}
         />
       </div>
 

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useWorkspaceI18n } from './i18n-workspace';
 
 interface CloseProjectDialogProps {
   readonly open: boolean;
@@ -20,11 +21,12 @@ export function CloseProjectDialog({
   onDiscard,
   onSave,
   onSaved,
-  description = 'Save changes before returning to the Start Center?',
-  discardLabel = 'Discard and close',
-  saveLabel = 'Save and close',
+  description,
+  discardLabel,
+  saveLabel,
   testIdPrefix = 'close-project',
 }: CloseProjectDialogProps) {
+  const { w, dir, isRtl } = useWorkspaceI18n();
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -47,20 +49,21 @@ export function CloseProjectDialog({
   return (
     <div className="modal-backdrop" role="presentation">
       <section
-        className="modal-card close-project-dialog"
+        className={`modal-card close-project-dialog${isRtl ? ' is-rtl' : ''}`}
+        dir={dir}
         role="dialog"
         aria-modal="true"
         aria-labelledby="close-project-title"
       >
         <header className="modal-head">
           <div>
-            <h2 id="close-project-title">Unsaved changes</h2>
-            <p>{description}</p>
+            <h2 id="close-project-title">{w.closeTitle}</h2>
+            <p>{description ?? w.closeDesc}</p>
           </div>
           <button
             type="button"
             className="modal-close"
-            aria-label="Cancel close project"
+            aria-label={w.closeCancel}
             onClick={onCancel}
             disabled={saving}
           >
@@ -75,7 +78,7 @@ export function CloseProjectDialog({
             onClick={onCancel}
             disabled={saving}
           >
-            Cancel
+            {w.closeCancel}
           </button>
           <button
             type="button"
@@ -84,7 +87,7 @@ export function CloseProjectDialog({
             onClick={onDiscard}
             disabled={saving}
           >
-            {discardLabel}
+            {discardLabel ?? w.closeDiscard}
           </button>
           <button
             type="button"
@@ -93,7 +96,7 @@ export function CloseProjectDialog({
             onClick={() => void saveAndClose()}
             disabled={saving}
           >
-            {saving ? 'Saving…' : saveLabel}
+            {saving ? w.closeSaving : (saveLabel ?? w.closeSave)}
           </button>
         </footer>
       </section>

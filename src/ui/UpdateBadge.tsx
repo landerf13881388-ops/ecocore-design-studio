@@ -22,10 +22,12 @@ import {
 } from '../shell/app-updater';
 import { isTauriRuntime } from '../shell/native-project-file';
 import { openWhatsNewDialog } from './WhatsNewDialog';
+import { useI18n } from './i18n';
 
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
 export function UpdateBadge() {
+  const { t, isRtl, dir } = useI18n();
   const [update, setUpdate] = useState<AvailableAppUpdate | null>(() => getLastAvailableUpdate());
   const [installState, setInstallState] = useState<UpdateInstallState>(() =>
     getUpdateInstallState(),
@@ -92,7 +94,8 @@ export function UpdateBadge() {
 
   return (
     <div
-      className="update-badge"
+      className={`update-badge${isRtl ? ' is-rtl' : ''}`}
+      dir={dir}
       role="status"
       aria-live="polite"
       data-testid="app-update-badge"
@@ -105,8 +108,10 @@ export function UpdateBadge() {
             className="update-badge-trigger"
           >
             <ArrowDownCircle size={15} className="update-badge-icon" aria-hidden="true" />
-            <span>Update available</span>
-            <span className="update-badge-pill">v{activeUpdate.version}</span>
+            <span>{t.updateBadge.updateAvailable}</span>
+            <span className="update-badge-pill" dir="ltr">
+              v{activeUpdate.version}
+            </span>
           </button>
           <div className="update-badge-actions">
             <button
@@ -120,18 +125,18 @@ export function UpdateBadge() {
                   update: activeUpdate,
                 })
               }
-              aria-label="Open What's New"
+              aria-label={t.whatsNew.title}
               className="update-badge-notes-toggle"
-              title="See what's new in this update"
+              title={t.whatsNew.title}
               data-testid="app-update-changes"
             >
               <Sparkles size={11} aria-hidden="true" />
-              <span>Changes</span>
+              <span>{t.updateBadge.changes}</span>
             </button>
             <button
               type="button"
               onClick={() => setDismissedTag(activeUpdate.tagName)}
-              aria-label="Dismiss update notification"
+              aria-label={t.common.close}
               className="update-badge-close"
             >
               <X size={13} aria-hidden="true" />
@@ -145,9 +150,15 @@ export function UpdateBadge() {
           <div className="update-badge-progress-head">
             <span className="about-updates-inline">
               <Loader2 size={13} className="updater-spin update-badge-icon" aria-hidden="true" />
-              <span>Downloading v{activeUpdate.version}…</span>
+              <span>
+                {t.updateBadge.downloading} v{activeUpdate.version}…
+              </span>
             </span>
-            {progressPct !== null && <span className="update-badge-pct">{progressPct}%</span>}
+            {progressPct !== null && (
+              <span className="update-badge-pct" dir="ltr">
+                {progressPct}%
+              </span>
+            )}
           </div>
           <div className="updater-progress-track">
             <div
@@ -162,12 +173,12 @@ export function UpdateBadge() {
         <div className="update-badge-row">
           <span className="update-badge-ok">
             <CheckCircle2 size={15} aria-hidden="true" />
-            <span>Installer launched — follow setup</span>
+            <span>{t.updateBadge.launched}</span>
           </span>
           <button
             type="button"
             onClick={() => setDismissedTag(activeUpdate.tagName)}
-            aria-label="Dismiss update notification"
+            aria-label={t.common.close}
             className="update-badge-close"
           >
             <X size={13} aria-hidden="true" />
@@ -178,13 +189,13 @@ export function UpdateBadge() {
       {phase === 'error' && (
         <>
           <div className="update-badge-row">
-            <span className="update-badge-error" title={errorMsg ?? 'Update failed'}>
-              {errorMsg ?? 'Update failed'}
+            <span className="update-badge-error" title={errorMsg ?? t.updateBadge.updateFailed}>
+              {errorMsg ?? t.updateBadge.updateFailed}
             </span>
             <button
               type="button"
               onClick={() => setDismissedTag(activeUpdate.tagName)}
-              aria-label="Dismiss update notification"
+              aria-label={t.common.close}
               className="update-badge-close"
             >
               <X size={13} aria-hidden="true" />
@@ -197,7 +208,7 @@ export function UpdateBadge() {
               className="update-badge-action"
             >
               <RefreshCw size={11} aria-hidden="true" />
-              <span>Retry</span>
+              <span>{t.common.retry}</span>
             </button>
             <button
               type="button"
@@ -205,7 +216,7 @@ export function UpdateBadge() {
               className="update-badge-link"
             >
               <ExternalLink size={11} aria-hidden="true" />
-              <span>Release page</span>
+              <span>{t.common.releasePage}</span>
             </button>
           </div>
         </>

@@ -27,6 +27,7 @@ import {
 import type { CanvasContextCommand, ContextMenuEntry } from './ContextMenu';
 import { installShiftWheelVerticalScroll } from './shift-wheel';
 import { selectionHasAssetImages } from './asset-selection';
+import { useWorkspaceI18n } from './i18n-workspace';
 import {
   ChevronIcon,
   EyeIcon,
@@ -420,6 +421,7 @@ function LayersPanelBase({
   onContextCommand,
   onDuplicateRow,
 }: LayersPanelProps) {
+  const { w, dir, isRtl } = useWorkspaceI18n();
   // v61.0: ONE single O(1) subscription on true structural version — catches
   // EVERY inner reorder, reparent, lock, hide, rename, group, ungroup, undo,
   // redo immediately, while doing ZERO work during 60Hz canvas geometry drags!
@@ -1476,18 +1478,18 @@ function LayersPanelBase({
   };
 
   return (
-    <aside className="panel panel-left">
+    <aside className={`panel panel-left${isRtl ? ' is-rtl' : ''}`} dir={dir}>
       <header className="panel-head">
-        <span className="panel-title">Layers</span>
+        <span className="panel-title">{w.layersTitle}</span>
         <div className="layers-head-meta">
           <span className="panel-count">
-            {tree.totalLayerCount === 1 ? '1 layer' : `${tree.totalLayerCount} layers`}
+            {tree.totalLayerCount === 1 ? w.layersOne : `${tree.totalLayerCount} ${w.layersMany}`}
           </span>
           <button
             type="button"
             className="layers-collapse-btn"
-            aria-label={hasCollapsedAny ? 'Expand all layers' : 'Collapse all layers'}
-            title={hasCollapsedAny ? 'Expand all layers' : 'Collapse all layers'}
+            aria-label={hasCollapsedAny ? w.layersExpandAll : w.layersCollapseAll}
+            title={hasCollapsedAny ? w.layersExpandAll : w.layersCollapseAll}
             onClick={hasCollapsedAny ? expandAll : collapseAll}
           >
             {hasCollapsedAny ? '⊞' : '⊟'}
@@ -1500,8 +1502,8 @@ function LayersPanelBase({
           type="text"
           role="searchbox"
           className="layers-search-input"
-          aria-label="Filter layers"
-          placeholder="Filter layers…"
+          aria-label={w.layersFilter}
+          placeholder={w.layersFilter}
           value={searchQuery}
           onChange={(event) => setSearchQuery(event.target.value)}
           onKeyDown={(event) => {
@@ -1527,7 +1529,7 @@ function LayersPanelBase({
           <button
             type="button"
             className="layers-search-clear"
-            aria-label="Clear layer filter"
+            aria-label={w.layersClearFilter}
             onClick={() => setSearchQuery('')}
           >
             ×
@@ -1557,9 +1559,9 @@ function LayersPanelBase({
           dropRow();
         }}
       >
-        <section className="layers-section" aria-label="Artboards">
+        <section className="layers-section" aria-label={w.layersArtboards}>
           <header className="layers-section-head">
-            <span>Artboards</span>
+            <span>{w.layersArtboards}</span>
             <span className="layers-section-count">{tree.artboardRoots.length}</span>
           </header>
           {artboardWindow.start > 0 ? (
@@ -1573,14 +1575,14 @@ function LayersPanelBase({
             />
           ) : null}
         </section>
-        <section className="layers-section" aria-label="Pasteboard">
+        <section className="layers-section" aria-label={w.layersPasteboard}>
           <header className="layers-section-head">
-            <span>Pasteboard</span>
+            <span>{w.layersPasteboard}</span>
             <span className="layers-section-count">{tree.pasteboardRoots.length}</span>
           </header>
           {tree.pasteboardRows.length === 0 ? (
             <div className="layers-section-empty">
-              {filtering ? 'No matching layers' : 'Drop outside an artboard'}
+              {filtering ? w.layersNoMatch : w.layersDropOutside}
             </div>
           ) : null}
           {pasteboardWindow.start > 0 ? (

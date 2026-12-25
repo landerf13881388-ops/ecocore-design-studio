@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useModesI18n } from './i18n-modes';
 import type {
   CornerRadii,
   DocumentStore,
@@ -282,6 +283,7 @@ export function EcoMotionInspector({
   onOpenGraphEditor,
   onPreviewPreset,
 }: EcoMotionInspectorProps) {
+  const { m, dir, isRtl } = useModesI18n();
   const doc = useDocument(store);
   const scrubBatch = useScrubTransactions(store);
   const lastGradientRef = useRef<Map<string, GradientPaint>>(new Map());
@@ -681,10 +683,10 @@ export function EcoMotionInspector({
   const renderPresetLibrary = (hasLayerSelected: boolean) => (
     <section className="em-insp-section is-last">
       <div className="em-side-section-head">
-        <span className="em-side-heading">Motion Presets</span>
+        <span className="em-side-heading">{m.emMotionPresets}</span>
         {onOpenGraphEditor !== undefined ? (
           <button type="button" className="em-link-btn" onClick={onOpenGraphEditor}>
-            Curve Graph →
+            {m.emCurveGraph}
           </button>
         ) : null}
       </div>
@@ -692,12 +694,12 @@ export function EcoMotionInspector({
         {isMultiSelect
           ? `Click to apply to all ${selectedNodeIds.length} selected layers${presetStaggerMs > 0 ? ` (+${presetStaggerMs}ms stagger)` : ' in sync'}`
           : hasLayerSelected
-            ? 'Click to apply · Drag onto timeline or layer to place'
-            : 'Drag any preset onto a layer or timeline lane to place'}
+            ? m.emPresetHintLayer
+            : m.emPresetHintEmpty}
       </p>
       {isMultiSelect ? (
-        <div className="em-preset-stagger-bar" data-testid="em-preset-stagger-bar" role="group" aria-label="Multi-layer preset stagger">
-          <span className="em-preset-stagger-label">Stagger</span>
+        <div className="em-preset-stagger-bar" data-testid="em-preset-stagger-bar" role="group" aria-label={m.emStagger}>
+          <span className="em-preset-stagger-label">{m.emStagger}</span>
           <div className="em-preset-stagger-opts">
             {([0, 60, 100, 150] as const).map((ms) => (
               <button
@@ -922,16 +924,16 @@ export function EcoMotionInspector({
 
   return (
     <ScrubBatchContext.Provider value={scrubBatch}>
-    <div className="em-inspector" data-testid="ecomotion-inspector" data-section={activeSection}>
+    <div className={`em-inspector${isRtl ? ' is-rtl' : ''}`} dir={dir} data-testid="ecomotion-inspector" data-section={activeSection}>
       {/* Selected Layer Header */}
       <div className="em-inspector-head">
         <div className="em-inspector-layer-meta">
           <strong className="em-inspector-layer-name">
-            {isMultiSelect ? `${selectedNodeIds.length} Layers` : liveNode.name}
+            {isMultiSelect ? `${selectedNodeIds.length} ${m.emLayersSelected}` : liveNode.name}
           </strong>
           <span className="em-inspector-layer-sub">
             {isMultiSelect
-              ? `Multi-select · ${Math.round(playheadMs)}ms`
+              ? `${m.emMultiSelect} · ${Math.round(playheadMs)}ms`
               : totalAnimatedCount > 0
                 ? `${[
                     layerPresetCount > 0
@@ -941,7 +943,7 @@ export function EcoMotionInspector({
                   ]
                     .filter(Boolean)
                     .join(' · ')} · ${Math.round(playheadMs)}ms`
-                : 'Not animated'}
+                : m.emNotAnimated}
           </span>
         </div>
         <div className="em-inspector-head-actions">
@@ -952,7 +954,7 @@ export function EcoMotionInspector({
               title="Remove all presets and animation channels from this layer"
               onClick={handleClearLayerAnimation}
             >
-              Clear
+              {m.emClear}
             </button>
           ) : null}
           <button
@@ -962,7 +964,7 @@ export function EcoMotionInspector({
             onClick={handleKeyAllTransform}
             title="Keyframe X, Y, W, H, and Rotation at playhead (K)"
           >
-            Key Transform
+            {m.emKeyTransform}
           </button>
         </div>
       </div>
@@ -971,8 +973,8 @@ export function EcoMotionInspector({
       {showTransform ? (
         <section className={`em-insp-section${activeSection === 'transform' ? ' is-last' : ''}`}>
           <div className="em-side-section-head">
-            <span className="em-side-heading">Transform</span>
-            <span className="em-side-hint">Drag labels to scrub</span>
+            <span className="em-side-heading">{m.emTransform}</span>
+            <span className="em-side-hint">{m.emDragScrub}</span>
           </div>
           <div className="em-prop-grid">
             <div className="em-prop-row">
@@ -1040,7 +1042,7 @@ export function EcoMotionInspector({
       {showAppearance ? (
         <section className={`em-insp-section${activeSection === 'appearance' ? ' is-last' : ''}`}>
           <div className="em-side-section-head">
-            <span className="em-side-heading">Material & Appearance</span>
+            <span className="em-side-heading">{m.emMaterial}</span>
           </div>
           <div className="em-mat-cards">
             {/* Card 1: Fill */}
@@ -1838,8 +1840,8 @@ export function EcoMotionInspector({
                 data-testid="em-inspector-active-presets"
               >
                 <div className="em-side-section-head">
-                  <span className="em-side-heading">Active Preset FX</span>
-                  <span className="em-side-hint">{customizableBlocks.length} active</span>
+                  <span className="em-side-heading">{m.emActiveFx}</span>
+                  <span className="em-side-hint">{customizableBlocks.length} {m.emActiveCount}</span>
                 </div>
                 <div className="em-active-fx-list">
                   {customizableBlocks.map((blk) => {

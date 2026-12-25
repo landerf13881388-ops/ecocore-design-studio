@@ -43,10 +43,11 @@ describe('SettingsDialog', () => {
     unmount(root, container);
   });
 
-  it('opens on the Theme section — the first item in the left rail', () => {
+  it('opens on the Theme section while placing General first in the left rail', () => {
     const { container, root } = mount();
     const tabs = [...container.querySelectorAll('[role="tab"]')];
     expect(tabs.map((tab) => tab.textContent)).toEqual([
+      'General',
       'Theme',
       'Editor',
       'Motion',

@@ -35,6 +35,7 @@ import {
   type GraphKeyframeTarget,
 } from './EcoMotionGraphEditor';
 import { EcoMotionInlineValue } from './EcoMotionInlineValue';
+import { useModesI18n } from './i18n-modes';
 import {
   CurveGraphIcon,
   DiamondKeyIcon,
@@ -282,6 +283,7 @@ export function EcoMotionDock({
   onSelectNodes,
   onOpenExport,
 }: EcoMotionDockProps) {
+  const { m } = useModesI18n();
   const doc = useDocument(store);
   const [dockHeight, setDockHeight] = useState(258);
   const [timelineZoom, setTimelineZoom] = useState(1);
@@ -1847,18 +1849,18 @@ export function EcoMotionDock({
               onClick={() => onViewModeChange('dopesheet')}
             >
               <DopeSheetIcon size={12} />
-              <span>Keys</span>
+              <span>{m.emKeys}</span>
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={viewMode === 'graph'}
               className={`ecomotion-seg-btn${viewMode === 'graph' ? ' is-active' : ''}`}
-              title="Curve Graph editor"
+              title={m.emGraph}
               onClick={() => onViewModeChange('graph')}
             >
               <CurveGraphIcon size={12} />
-              <span>Graph</span>
+              <span>{m.emGraph}</span>
             </button>
           </div>
 
@@ -1920,8 +1922,8 @@ export function EcoMotionDock({
             <button
               type="button"
               className={`ecomotion-play-btn${isPlaying && !playAllClips ? ' is-playing' : ''}`}
-              aria-label={isPlaying ? 'Pause animation' : 'Play active clip'}
-              title={isPlaying ? 'Pause (Space)' : 'Play active clip (Space)'}
+              aria-label={isPlaying ? m.emPauseTitle : m.emPlayTitle}
+              title={isPlaying ? m.emPauseTitle : m.emPlayTitle}
               disabled={activeClip === undefined}
               onClick={onTogglePlay}
             >
@@ -1933,7 +1935,7 @@ export function EcoMotionDock({
                 className={`ecomotion-playall-btn${playAllClips ? ' is-active' : ''}`}
                 data-testid="ecomotion-play-all-btn"
                 aria-pressed={playAllClips}
-                aria-label="Preview all clips layered together"
+                aria-label={m.emAllClips}
                 title={
                   playAllClips
                     ? 'Previewing all clips layered together (click to pause)'
@@ -1942,7 +1944,7 @@ export function EcoMotionDock({
                 disabled={activeClip === undefined}
                 onClick={onTogglePlayAll}
               >
-                All
+                {m.emAllClips}
               </button>
             ) : null}
             <button
@@ -1957,9 +1959,9 @@ export function EcoMotionDock({
             <button
               type="button"
               className={`ecomotion-icon-btn${loopPreview ? ' is-active' : ''}`}
-              aria-label="Loop preview"
+              aria-label={m.emLoopTitle}
               aria-pressed={loopPreview}
-              title={loopPreview ? 'Loop preview: ON' : 'Loop preview: OFF'}
+              title={`${m.emLoopTitle}: ${loopPreview ? 'ON' : 'OFF'}`}
               onClick={onToggleLoopPreview}
             >
               <LoopIcon size={13} />
@@ -1992,8 +1994,8 @@ export function EcoMotionDock({
               <DiamondKeyIcon size={11} filled={hasFocusedOrActiveKeyAtPlayhead} />
               <span>
                 {focusedTrack !== undefined
-                  ? `Key ${SHORT_CHANNEL_LABELS[focusedTrack.channel]}`
-                  : 'Keyframe'}
+                  ? `${m.emKeyPrefix} ${SHORT_CHANNEL_LABELS[focusedTrack.channel]}`
+                  : m.emKeyframe}
               </span>
             </button>
 
@@ -2043,7 +2045,7 @@ export function EcoMotionDock({
                       className="ecomotion-dropdown-item is-pose-stamp"
                       onClick={handleStampActiveLayerChannels}
                     >
-                      <span>Key active channels ({activeLayerTracks.length})</span>
+                      <span>{m.emKeyActiveChannels} ({activeLayerTracks.length})</span>
                     </button>
                   </>
                 ) : null}
@@ -2059,7 +2061,7 @@ export function EcoMotionDock({
                         store.trimUnusedMotionChannels(targetNodeId, activeClip.id, track);
                       }}
                     >
-                      <span>Trim unused channels ({unusedTrackCount})</span>
+                      <span>{m.emTrimUnused} ({unusedTrackCount})</span>
                     </button>
                   </>
                 ) : null}
@@ -2080,7 +2082,7 @@ export function EcoMotionDock({
             onClick={onToggleAutoKey}
           >
             <span className="ecomotion-autokey-dot" aria-hidden="true" />
-            <span>Auto-Key</span>
+            <span>{m.emAutoKey}</span>
           </button>
 
           <span className="ecomotion-timecode" data-testid="ecomotion-timecode">

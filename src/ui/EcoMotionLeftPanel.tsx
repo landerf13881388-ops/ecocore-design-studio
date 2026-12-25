@@ -20,6 +20,7 @@ import type { ContextMenuEntry } from './ContextMenu';
 import type { ActivePresetDrag } from './EcoMotionInspector';
 import { StudioSelect } from './StudioSelect';
 import { useDocument } from './useDocument';
+import { useModesI18n } from './i18n-modes';
 
 export interface EcoMotionLeftPanelProps {
   readonly store: DocumentStore;
@@ -145,7 +146,36 @@ export function EcoMotionLeftPanel({
   onRemoveClipFromMotionAssets,
   onOpenEcoFlow,
 }: EcoMotionLeftPanelProps) {
+  const { m, dir, isRtl } = useModesI18n();
   const doc = useDocument(store);
+  const triggerLabel = (trig: MotionTrigger): string =>
+    trig === 'click'
+      ? m.emTriggerClick
+      : trig === 'hover'
+        ? m.emTriggerHover
+        : trig === 'press'
+          ? m.emTriggerPress
+          : m.emTriggerAuto;
+  const modeLabel = (mode: MotionPlaybackMode): string =>
+    mode === 'toggle'
+      ? m.emModeToggle
+      : mode === 'once'
+        ? m.emModeOnce
+        : mode === 'loop'
+          ? m.emModeLoop
+          : m.emModePingPong;
+  const templateLabel = (id: string, fallback: string): string =>
+    id === 'click-toggle'
+      ? m.emTplClickToggle
+      : id === 'page-entrance'
+        ? m.emTplPageEntrance
+        : id === 'ambient-loop'
+          ? m.emTplAmbientLoop
+          : id === 'hover-state'
+            ? m.emTplHoverState
+            : id === 'press-state'
+              ? m.emTplPressState
+              : fallback;
   const [addClipOpen, setAddClipOpen] = useState(false);
   const [renamingClipId, setRenamingClipId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -325,24 +355,24 @@ export function EcoMotionLeftPanel({
   };
 
   return (
-    <div className="em-left-panel" data-testid="ecomotion-left-panel">
+    <div className={`em-left-panel${isRtl ? ' is-rtl' : ''}`} dir={dir} data-testid="ecomotion-left-panel">
       {/* 1. Composition Scope */}
       <section className="em-side-section">
         <div className="em-side-section-head">
-          <span className="em-side-heading">Composition</span>
+          <span className="em-side-heading">{m.emComposition}</span>
         </div>
         <div className="em-select-shell">
           <StudioSelect
             className="em-side-select"
-            ariaLabel="EcoMotion composition target"
+            ariaLabel={m.emComposition}
             testId="em-composition-select"
             value={targetNodeId ?? ''}
-            placeholder="No artboard available"
+            placeholder={m.emNoArtboard}
             disabled={availableTargets.length === 0}
             options={availableTargets.map((item) => ({
               value: item.id,
               label: item.isArtboard ? item.name : item.name,
-              meta: item.isArtboard ? 'Artboard' : 'Layer',
+              meta: item.isArtboard ? m.emArtboard : m.emLayer,
             }))}
             onChange={(nextId) => {
               if (nextId !== '') onSelectTarget(nextId);
@@ -354,19 +384,19 @@ export function EcoMotionLeftPanel({
       {/* 2. Animation Clips */}
       <section className="em-side-section">
         <div className="em-side-section-head">
-          <span className="em-side-heading">Clips</span>
+          <span className="em-side-heading">{m.emClips}</span>
           {targetNodeId !== null && timeline !== undefined ? (
             <div className="ecomotion-menu-anchor" ref={addMenuRef}>
               <button
                 type="button"
                 className="em-side-icon-btn"
-                aria-label="Add animation clip"
+                aria-label={m.emNewClip}
                 aria-expanded={addClipOpen}
-                title="Add concurrent animation clip"
+                title={m.emNewClip}
                 onClick={() => setAddClipOpen((open) => !open)}
               >
                 <PlusIcon size={11} />
-                <span>New Clip</span>
+                <span>{m.emNewClip}</span>
               </button>
               {addClipOpen ? (
                 <div className="ecomotion-dropdown is-right is-new-clip" role="menu">
@@ -384,9 +414,9 @@ export function EcoMotionLeftPanel({
                     >
                       <span className="em-clip-template-main">
                         <span className={`motion-clip-dot is-${tpl.trigger}`} aria-hidden="true" />
-                        <span>{tpl.label}</span>
+                        <span>{templateLabel(tpl.id, tpl.label)}</span>
                       </span>
-                      <span className="em-clip-template-hint">{tpl.hint}</span>
+                      <span className="em-clip-template-hint">{triggerLabel(tpl.trigger)}</span>
                     </button>
                   ))}
                 </div>
@@ -397,13 +427,13 @@ export function EcoMotionLeftPanel({
 
         {targetNodeId !== null && timeline === undefined ? (
           <div className="em-side-empty">
-            <p>Start a non-destructive motion timeline for this composition.</p>
+            <p>{m.emInitEmpty}</p>
             <button
               type="button"
               className="ecomotion-btn-primary"
               onClick={() => onCreateTargetTimeline(targetNodeId)}
             >
-              Initialize EcoMotion
+              {m.emInitBtn}
             </button>
           </div>
         ) : (
@@ -478,7 +508,7 @@ export function EcoMotionLeftPanel({
                         <span className="em-clip-item-name">{clip.name}</span>
                       </div>
                       <div className="em-clip-item-meta">
-                        <span>{TRIGGER_META[clip.trigger]}</span>
+                        <span>{triggerLabel(clip.trigger)}</span>
                         <span aria-hidden="true">·</span>
                         <span>{dur}ms</span>
                         {fxCount > 0 ? (
@@ -555,12 +585,12 @@ export function EcoMotionLeftPanel({
       {targetNodeId !== null && activeClip !== undefined ? (
         <section className="em-side-section">
           <div className="em-side-section-head">
-            <span className="em-side-heading">Clip Behavior</span>
+            <span className="em-side-heading">{m.emClipBehavior}</span>
           </div>
 
           <div className="em-control-block">
-            <span className="em-control-caption">Trigger</span>
-            <div className="em-seg-4" role="radiogroup" aria-label="Clip trigger">
+            <span className="em-control-caption">{m.emTrigger}</span>
+            <div className="em-seg-4" role="radiogroup" aria-label={m.emTrigger}>
               {MOTION_TRIGGERS.map((trig) => (
                 <button
                   key={trig}
@@ -572,15 +602,15 @@ export function EcoMotionLeftPanel({
                     store.updateMotionSettings(targetNodeId, { trigger: trig }, activeClip.id)
                   }
                 >
-                  {TRIGGER_SHORT[trig]}
+                  {triggerLabel(trig)}
                 </button>
               ))}
             </div>
           </div>
 
           <div className="em-control-block">
-            <span className="em-control-caption">Playback</span>
-            <div className="em-seg-4" role="radiogroup" aria-label="Clip playback mode">
+            <span className="em-control-caption">{m.emPlayback}</span>
+            <div className="em-seg-4" role="radiogroup" aria-label={m.emPlayback}>
               {MODE_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
@@ -592,7 +622,7 @@ export function EcoMotionLeftPanel({
                     store.updateMotionSettings(targetNodeId, { mode: opt.value }, activeClip.id)
                   }
                 >
-                  {opt.label}
+                  {modeLabel(opt.value)}
                 </button>
               ))}
             </div>
@@ -600,7 +630,7 @@ export function EcoMotionLeftPanel({
 
           <div className="em-control-block">
             <div className="em-duration-head">
-              <span className="em-control-caption">Duration</span>
+              <span className="em-control-caption">{m.emDuration}</span>
               <div className="em-duration-quick" role="group" aria-label="Quick durations">
                 {QUICK_DURATIONS.map((ms) => (
                   <button
@@ -697,15 +727,15 @@ export function EcoMotionLeftPanel({
           scopeLayers.length > 0 &&
           activeClip.trigger !== 'auto' ? (
             <div className="em-control-block">
-              <span className="em-control-caption">Hit Target</span>
+              <span className="em-control-caption">{m.emHitTarget}</span>
               <div className="em-select-shell">
                 <StudioSelect
                   className="em-side-select"
-                  ariaLabel="Clip hit target layer"
+                  ariaLabel={m.emHitTarget}
                   testId="em-hit-target-select"
                   value={activeClip.hitTargetNodeId ?? ''}
                   options={[
-                    { value: '', label: 'Auto (Animated layers)' },
+                    { value: '', label: m.emHitTargetAuto },
                     ...scopeLayers.map((layer) => ({
                       value: layer.id,
                       label:
@@ -745,10 +775,7 @@ export function EcoMotionLeftPanel({
       <section className="em-side-section is-footer-summary" data-testid="em-left-stage-summary">
         {scopeLayers.length === 0 ? (
           <div className="em-side-empty">
-            <p className="em-side-muted">
-              No layers on this artboard yet. Switch to Design to draw shapes, then animate them in
-              the timeline.
-            </p>
+            <p className="em-side-muted">{m.emEmptyLayers}</p>
             {onSwitchToDesign !== undefined ? (
               <button
                 type="button"
@@ -756,16 +783,18 @@ export function EcoMotionLeftPanel({
                 data-testid="em-switch-to-design-btn"
                 onClick={onSwitchToDesign}
               >
-                Switch to Design
+                {m.emSwitchDesign}
               </button>
             ) : null}
           </div>
         ) : (
           <div className="em-side-footer-meta">
             <span>
-              {scopeLayers.length} {scopeLayers.length === 1 ? 'layer' : 'layers'} in composition
+              {m.emLayersInComp === 'layers in composition'
+                ? `${scopeLayers.length} ${scopeLayers.length === 1 ? 'layer' : 'layers'} in composition`
+                : `${scopeLayers.length} ${m.emLayersInComp}`}
             </span>
-            <span className="em-side-footer-hint">Manage timing, bars &amp; switches in Timeline</span>
+            <span className="em-side-footer-hint">{m.emTimelineHint}</span>
           </div>
         )}
       </section>

@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Loader2,
   RefreshCw,
+  SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
 import { PRODUCT_DISPLAY_NAME } from '../app/product';
@@ -45,10 +46,11 @@ import {
   storeWorkspaceBackground,
   type WorkspaceBackgroundId,
 } from './workspace-theme';
+import { APP_LANGUAGES, useI18n } from './i18n';
+import { useWorkspaceI18n } from './i18n-workspace';
 import {
   resetStudioPreferences,
   useStudioPreferences,
-  type AppLanguage,
   type PresentRenderQuality,
   type TimelineTimeUnit,
   type ToastPosition,
@@ -57,7 +59,14 @@ import {
 import { EcoBotSettingsSection } from './EcoBotSettingsSection';
 import { InfoIcon, PaletteIcon } from './icons';
 
-export type SettingsSectionId = 'theme' | 'editor' | 'motion' | 'ecobot' | 'shortcuts' | 'about';
+export type SettingsSectionId =
+  | 'general'
+  | 'theme'
+  | 'editor'
+  | 'motion'
+  | 'ecobot'
+  | 'shortcuts'
+  | 'about';
 
 interface SettingsDialogProps {
   readonly open: boolean;
@@ -111,6 +120,7 @@ function ShortcutsNavIcon() {
 }
 
 const SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
+  { id: 'general', label: 'General', icon: <SlidersHorizontal size={16} /> },
   { id: 'theme', label: 'Theme', icon: <PaletteIcon size={16} /> },
   { id: 'editor', label: 'Editor', icon: <EditorNavIcon /> },
   { id: 'motion', label: 'Motion', icon: <MotionNavIcon /> },
@@ -163,6 +173,8 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
     () => loadWorkspaceBackground(),
   );
   const [prefs, updatePrefs] = useStudioPreferences();
+  const { t, isRtl, dir, language } = useI18n();
+  const { groupLabel, shortcutLabel } = useWorkspaceI18n();
   const [shortcutFilter, setShortcutFilter] = useState('');
   const [updateState, setUpdateState] = useState<AboutUpdateState>({ kind: 'idle' });
   const [installState, setInstallState] = useState<UpdateInstallState>(() =>
@@ -289,9 +301,11 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
       (item) =>
         item.action.toLowerCase().includes(q) ||
         item.group.toLowerCase().includes(q) ||
+        shortcutLabel(item.action).toLowerCase().includes(q) ||
+        groupLabel(item.group).toLowerCase().includes(q) ||
         item.keys.toLowerCase().includes(q),
     );
-  }, [shortcutFilter]);
+  }, [shortcutFilter, shortcutLabel, groupLabel]);
 
   if (!open) return null;
 
@@ -322,20 +336,45 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
     document.querySelector<HTMLButtonElement>(`[data-testid="settings-tab-${target.id}"]`)?.focus();
   };
 
+  const sectionLabelFor = (id: SettingsSectionId): string => {
+    switch (id) {
+      case 'general':
+        return t.settings.navGeneral;
+      case 'theme':
+        return t.settings.navTheme;
+      case 'editor':
+        return t.settings.navEditor;
+      case 'motion':
+        return t.settings.navMotion;
+      case 'ecobot':
+        return t.settings.navEcoBot;
+      case 'shortcuts':
+        return t.settings.navShortcuts;
+      case 'about':
+        return t.settings.navAbout;
+    }
+  };
+
   return (
     <div className="modal-backdrop" role="presentation">
       <section
-        className="modal-card settings-dialog"
+        className={`modal-card settings-dialog${isRtl ? ' is-rtl' : ''}`}
+        dir={dir}
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
       >
         <header className="modal-head">
           <div>
-            <h2 id="settings-title">Settings</h2>
-            <p>Personalize {PRODUCT_DISPLAY_NAME}. Changes apply instantly.</p>
+            <h2 id="settings-title">{t.settings.title}</h2>
+            <p>{t.settings.subtitle}</p>
           </div>
-          <button type="button" className="modal-close" aria-label="Close settings" onClick={onClose}>
+          <button
+            type="button"
+            className="modal-close"
+            aria-label={t.common.close}
+            onClick={onClose}
+          >
             ×
           </button>
         </header>
@@ -344,7 +383,7 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
           <nav
             className="settings-nav"
             role="tablist"
-            aria-label="Settings sections"
+            aria-label={t.settings.title}
             aria-orientation="vertical"
             onKeyDown={onNavKeyDown}
           >
@@ -360,28 +399,185 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                   onClick={() => setSection(entry.id)}
                 >
                   <span className="settings-nav-icon">{entry.icon}</span>
-                  <span className="settings-nav-label">{entry.label}</span>
+                  <span className="settings-nav-label">{sectionLabelFor(entry.id)}</span>
                 </button>
               ))}
             </div>
             <footer className="settings-nav-foot">
               <span className="settings-nav-brand">{PRODUCT_DISPLAY_NAME}</span>
-              <span className="settings-nav-version">Version {appVersion}</span>
+              <span className="settings-nav-version">
+                {t.common.version} {appVersion}
+              </span>
             </footer>
           </nav>
 
           <div className="settings-content" role="tabpanel" data-testid="settings-panel">
+            {section === 'general' ? (
+              <>
+                <section className="settings-group" aria-labelledby="settings-general-title">
+                  <h3 className="settings-group-title" id="settings-general-title">
+                    {t.settings.generalTitle}
+                  </h3>
+                  <p className="settings-group-hint">{t.settings.generalHint}</p>
+
+                  <div className="settings-subhead">
+                    <span className="settings-row-label">{t.settings.languageTitle}</span>
+                    <span className="settings-row-desc">{t.settings.languageDesc}</span>
+                  </div>
+                  <div
+                    className="settings-lang-grid"
+                    role="radiogroup"
+                    aria-label={t.settings.languageTitle}
+                  >
+                    {APP_LANGUAGES.map((lang) => {
+                      const isActive = language === lang.id;
+                      return (
+                        <button
+                          key={lang.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={isActive}
+                          className={`settings-lang-card${isActive ? ' is-active' : ''}`}
+                          onClick={() => updatePrefs({ language: lang.id })}
+                          data-testid={`settings-lang-${lang.id}`}
+                          dir={lang.dir}
+                        >
+                          <span className="settings-lang-badge">{lang.code}</span>
+                          <span className="settings-lang-copy">
+                            <span className="settings-lang-name">{lang.nativeName}</span>
+                            <span className="settings-lang-sub">
+                              {lang.englishName} · {lang.dirLabel}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                <section className="settings-group" aria-labelledby="settings-general-ui-title">
+                  <h3 className="settings-group-title" id="settings-general-ui-title">
+                    {t.settings.interfaceTitle}
+                  </h3>
+                  <div className="settings-control-list">
+                    <div className="settings-row">
+                      <div className="settings-row-copy">
+                        <span className="settings-row-label">{t.settings.densityLabel}</span>
+                        <span className="settings-row-desc">{t.settings.densityDesc}</span>
+                      </div>
+                      <div
+                        className="settings-seg"
+                        role="radiogroup"
+                        aria-label={t.settings.densityLabel}
+                      >
+                        {(
+                          [
+                            ['default', t.settings.densityDefault],
+                            ['compact', t.settings.densityCompact],
+                          ] as readonly [UiDensity, string][]
+                        ).map(([value, label]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            role="radio"
+                            aria-checked={prefs.uiDensity === value}
+                            className={`settings-seg-btn${prefs.uiDensity === value ? ' is-active' : ''}`}
+                            onClick={() => updatePrefs({ uiDensity: value })}
+                            data-testid={`settings-density-${value}`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="settings-row">
+                      <div className="settings-row-copy">
+                        <span className="settings-row-label">{t.settings.toastLabel}</span>
+                        <span className="settings-row-desc">{t.settings.toastDesc}</span>
+                      </div>
+                      <div
+                        className="settings-seg"
+                        role="radiogroup"
+                        aria-label={t.settings.toastLabel}
+                      >
+                        {(
+                          [
+                            ['bottom-left', t.settings.toastLeft],
+                            ['bottom-center', t.settings.toastCenter],
+                            ['bottom-right', t.settings.toastRight],
+                          ] as readonly [ToastPosition, string][]
+                        ).map(([value, label]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            role="radio"
+                            aria-checked={prefs.toastPosition === value}
+                            className={`settings-seg-btn${prefs.toastPosition === value ? ' is-active' : ''}`}
+                            onClick={() => updatePrefs({ toastPosition: value })}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="settings-row">
+                      <div className="settings-row-copy">
+                        <span className="settings-row-label">{t.settings.autoSaveLabel}</span>
+                        <span className="settings-row-desc">{t.settings.autoSaveDesc}</span>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={prefs.autoSaveEnabled}
+                        aria-label={t.settings.autoSaveLabel}
+                        className={`settings-toggle${prefs.autoSaveEnabled ? ' is-on' : ''}`}
+                        onClick={() => updatePrefs({ autoSaveEnabled: !prefs.autoSaveEnabled })}
+                      >
+                        <span className="settings-toggle-knob" />
+                      </button>
+                    </div>
+
+                    <div className="settings-row">
+                      <div className="settings-row-copy">
+                        <span className="settings-row-label">{t.settings.quickSetupLabel}</span>
+                        <span className="settings-row-desc">{t.settings.quickSetupDesc}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="about-updates-btn is-sm"
+                        onClick={() => {
+                          onCloseRef.current();
+                          openOnboardingDialog();
+                        }}
+                        data-testid="settings-general-open-onboarding"
+                      >
+                        {t.settings.quickSetupBtn}
+                      </button>
+                    </div>
+                  </div>
+                  <div style={{ marginTop: 14, display: 'flex', justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      onClick={() => resetStudioPreferences()}
+                    >
+                      {t.settings.resetDefaults}
+                    </button>
+                  </div>
+                </section>
+              </>
+            ) : null}
+
             {section === 'theme' ? (
               <>
                 <section className="settings-group" aria-labelledby="settings-theme-title">
                   <h3 className="settings-group-title" id="settings-theme-title">
-                    Appearance
+                    {t.settings.appearanceTitle}
                   </h3>
-                  <p className="settings-group-hint">
-                    Colors of the app chrome — panels, menus, dialogs. Your choice survives
-                    restarts.
-                  </p>
-                  <div className="theme-grid" role="radiogroup" aria-label="App theme">
+                  <p className="settings-group-hint">{t.settings.appearanceHint}</p>
+                  <div className="theme-grid" role="radiogroup" aria-label={t.settings.appearanceTitle}>
                     {APP_THEMES.map((theme) => (
                       <button
                         key={theme.id}
@@ -433,13 +629,10 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
 
                 <section className="settings-group" aria-labelledby="settings-canvas-title">
                   <h3 className="settings-group-title" id="settings-canvas-title">
-                    Canvas
+                    {t.settings.canvasTitle}
                   </h3>
-                  <p className="settings-group-hint">
-                    The pasteboard behind your artboards. You can also right-click empty canvas space
-                    to switch it.
-                  </p>
-                  <div className="theme-grid canvas-grid" role="radiogroup" aria-label="Canvas background">
+                  <p className="settings-group-hint">{t.settings.canvasHint}</p>
+                  <div className="theme-grid canvas-grid" role="radiogroup" aria-label={t.settings.canvasTitle}>
                     {WORKSPACE_BACKGROUND_ORDER.map((id) => {
                       const spec = WORKSPACE_BACKGROUNDS[id];
                       return (
@@ -467,122 +660,26 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                   </div>
                 </section>
 
-                <section className="settings-group" aria-labelledby="settings-interface-title">
-                  <h3 className="settings-group-title" id="settings-interface-title">
-                    Interface
-                  </h3>
-                  <div className="settings-control-list">
-                    <div className="settings-row">
-                      <div className="settings-row-copy">
-                        <span className="settings-row-label">Language</span>
-                        <span className="settings-row-desc">
-                          Choose the language for setup, dialogs, and bilingual controls.
-                        </span>
-                      </div>
-                      <div className="settings-seg" role="radiogroup" aria-label="Language">
-                        {(
-                          [
-                            ['en', 'English'],
-                            ['fa', 'فارسی'],
-                          ] as readonly [AppLanguage, string][]
-                        ).map(([value, label]) => (
-                          <button
-                            key={value}
-                            type="button"
-                            role="radio"
-                            aria-checked={prefs.language === value}
-                            className={`settings-seg-btn${prefs.language === value ? ' is-active' : ''}`}
-                            onClick={() => updatePrefs({ language: value })}
-                            data-testid={`settings-lang-${value}`}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="settings-row">
-                      <div className="settings-row-copy">
-                        <span className="settings-row-label">Notification Position</span>
-                        <span className="settings-row-desc">
-                          Choose where status toasts appear over the workspace.
-                        </span>
-                      </div>
-                      <div className="settings-seg" role="radiogroup" aria-label="Notification position">
-                        {(
-                          [
-                            ['bottom-left', 'Left'],
-                            ['bottom-center', 'Center'],
-                            ['bottom-right', 'Right'],
-                          ] as readonly [ToastPosition, string][]
-                        ).map(([value, label]) => (
-                          <button
-                            key={value}
-                            type="button"
-                            role="radio"
-                            aria-checked={prefs.toastPosition === value}
-                            className={`settings-seg-btn${prefs.toastPosition === value ? ' is-active' : ''}`}
-                            onClick={() => updatePrefs({ toastPosition: value })}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="settings-row">
-                      <div className="settings-row-copy">
-                        <span className="settings-row-label">Interface Density</span>
-                        <span className="settings-row-desc">
-                          Tighten inspector controls for smaller laptop displays.
-                        </span>
-                      </div>
-                      <div className="settings-seg" role="radiogroup" aria-label="Interface density">
-                        {(
-                          [
-                            ['default', 'Default'],
-                            ['compact', 'Compact'],
-                          ] as readonly [UiDensity, string][]
-                        ).map(([value, label]) => (
-                          <button
-                            key={value}
-                            type="button"
-                            role="radio"
-                            aria-checked={prefs.uiDensity === value}
-                            className={`settings-seg-btn${prefs.uiDensity === value ? ' is-active' : ''}`}
-                            onClick={() => updatePrefs({ uiDensity: value })}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </section>
               </>
             ) : null}
 
             {section === 'editor' ? (
               <section className="settings-group" aria-labelledby="settings-editor-title">
                 <h3 className="settings-group-title" id="settings-editor-title">
-                  Canvas & Editing
+                  {t.settings.editorTitle}
                 </h3>
-                <p className="settings-group-hint">
-                  Configure snapping, pixel alignment, and automatic local backups.
-                </p>
+                <p className="settings-group-hint">{t.settings.editorHint}</p>
                 <div className="settings-control-list">
                   <div className="settings-row">
                     <div className="settings-row-copy">
-                      <span className="settings-row-label">Snap to Pixel Grid</span>
-                      <span className="settings-row-desc">
-                        Keep layer coordinates and sizes crisp on whole pixels while dragging.
-                      </span>
+                      <span className="settings-row-label">{t.settings.snapLabel}</span>
+                      <span className="settings-row-desc">{t.settings.snapDesc}</span>
                     </div>
                     <button
                       type="button"
                       role="switch"
                       aria-checked={prefs.snapToPixel}
-                      aria-label="Snap to Pixel Grid"
+                      aria-label={t.settings.snapLabel}
                       className={`settings-toggle${prefs.snapToPixel ? ' is-on' : ''}`}
                       onClick={() => updatePrefs({ snapToPixel: !prefs.snapToPixel })}
                     >
@@ -592,16 +689,14 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
 
                   <div className="settings-row">
                     <div className="settings-row-copy">
-                      <span className="settings-row-label">Smart Alignment Guides</span>
-                      <span className="settings-row-desc">
-                        Display alignment and spacing measurements when moving objects.
-                      </span>
+                      <span className="settings-row-label">{t.settings.guidesLabel}</span>
+                      <span className="settings-row-desc">{t.settings.guidesDesc}</span>
                     </div>
                     <button
                       type="button"
                       role="switch"
                       aria-checked={prefs.showSmartGuides}
-                      aria-label="Smart Alignment Guides"
+                      aria-label={t.settings.guidesLabel}
                       className={`settings-toggle${prefs.showSmartGuides ? ' is-on' : ''}`}
                       onClick={() => updatePrefs({ showSmartGuides: !prefs.showSmartGuides })}
                     >
@@ -611,12 +706,10 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
 
                   <div className="settings-row">
                     <div className="settings-row-copy">
-                      <span className="settings-row-label">Nudge & Grid Size</span>
-                      <span className="settings-row-desc">
-                        Base spacing unit for Shift-nudge and pixel grid snapping.
-                      </span>
+                      <span className="settings-row-label">{t.settings.gridLabel}</span>
+                      <span className="settings-row-desc">{t.settings.gridDesc}</span>
                     </div>
-                    <div className="settings-seg" role="radiogroup" aria-label="Grid size">
+                    <div className="settings-seg" role="radiogroup" aria-label={t.settings.gridLabel}>
                       {([8, 10, 16] as const).map((size) => (
                         <button
                           key={size}
@@ -634,16 +727,14 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
 
                   <div className="settings-row">
                     <div className="settings-row-copy">
-                      <span className="settings-row-label">Local Auto-Save Recovery</span>
-                      <span className="settings-row-desc">
-                        Keep an automatic local recovery snapshot as you work.
-                      </span>
+                      <span className="settings-row-label">{t.settings.autoSaveLabel}</span>
+                      <span className="settings-row-desc">{t.settings.autoSaveDesc}</span>
                     </div>
                     <button
                       type="button"
                       role="switch"
                       aria-checked={prefs.autoSaveEnabled}
-                      aria-label="Local Auto-Save Recovery"
+                      aria-label={t.settings.autoSaveLabel}
                       className={`settings-toggle${prefs.autoSaveEnabled ? ' is-on' : ''}`}
                       onClick={() => updatePrefs({ autoSaveEnabled: !prefs.autoSaveEnabled })}
                     >
@@ -657,25 +748,25 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
             {section === 'motion' ? (
               <section className="settings-group" aria-labelledby="settings-motion-title">
                 <h3 className="settings-group-title" id="settings-motion-title">
-                  EcoMotion & Present Playback
+                  {t.settings.motionTitle}
                 </h3>
-                <p className="settings-group-hint">
-                  Tune timeline units and Present rendering quality for smooth playback on image-heavy screens.
-                </p>
+                <p className="settings-group-hint">{t.settings.motionHint}</p>
                 <div className="settings-control-list">
                   <div className="settings-row">
                     <div className="settings-row-copy">
-                      <span className="settings-row-label">Present Render Quality</span>
-                      <span className="settings-row-desc">
-                        Auto adapts canvas resolution in Fit W mode to eliminate lag on large images.
-                      </span>
+                      <span className="settings-row-label">{t.settings.presentQualityLabel}</span>
+                      <span className="settings-row-desc">{t.settings.presentQualityDesc}</span>
                     </div>
-                    <div className="settings-seg" role="radiogroup" aria-label="Present render quality">
+                    <div
+                      className="settings-seg"
+                      role="radiogroup"
+                      aria-label={t.settings.presentQualityLabel}
+                    >
                       {(
                         [
-                          ['auto', 'Auto'],
-                          ['high', 'High'],
-                          ['performance', 'Fast'],
+                          ['auto', t.settings.qualityAuto],
+                          ['high', t.settings.qualityHigh],
+                          ['performance', t.settings.qualityFast],
                         ] as readonly [PresentRenderQuality, string][]
                       ).map(([value, label]) => (
                         <button
@@ -695,12 +786,14 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
 
                   <div className="settings-row">
                     <div className="settings-row-copy">
-                      <span className="settings-row-label">Timeline Frame Rate</span>
-                      <span className="settings-row-desc">
-                        Default playback and frame-step cadence in EcoMotion.
-                      </span>
+                      <span className="settings-row-label">{t.settings.fpsLabel}</span>
+                      <span className="settings-row-desc">{t.settings.fpsDesc}</span>
                     </div>
-                    <div className="settings-seg" role="radiogroup" aria-label="Timeline frame rate">
+                    <div
+                      className="settings-seg"
+                      role="radiogroup"
+                      aria-label={t.settings.fpsLabel}
+                    >
                       {([30, 60] as const).map((fps) => (
                         <button
                           key={fps}
@@ -718,12 +811,14 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
 
                   <div className="settings-row">
                     <div className="settings-row-copy">
-                      <span className="settings-row-label">Timeline Time Unit</span>
-                      <span className="settings-row-desc">
-                        Preferred time readout format for keyframes and durations.
-                      </span>
+                      <span className="settings-row-label">{t.settings.timeUnitLabel}</span>
+                      <span className="settings-row-desc">{t.settings.timeUnitDesc}</span>
                     </div>
-                    <div className="settings-seg" role="radiogroup" aria-label="Timeline time unit">
+                    <div
+                      className="settings-seg"
+                      role="radiogroup"
+                      aria-label={t.settings.timeUnitLabel}
+                    >
                       {(
                         [
                           ['ms', 'ms'],
@@ -751,7 +846,7 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                     className="btn-ghost"
                     onClick={() => resetStudioPreferences()}
                   >
-                    Reset preferences to defaults
+                    {t.settings.resetDefaults}
                   </button>
                 </div>
               </section>
@@ -762,31 +857,33 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
             {section === 'shortcuts' ? (
               <section className="settings-group" aria-labelledby="settings-shortcuts-title">
                 <h3 className="settings-group-title" id="settings-shortcuts-title">
-                  Keyboard Shortcuts
+                  {t.settings.shortcutsTitle}
                 </h3>
-                <p className="settings-group-hint">
-                  Quick reference across Design, EcoMotion, EcoFlow, and Present.
-                </p>
+                <p className="settings-group-hint">{t.settings.shortcutsHint}</p>
                 <input
                   type="text"
                   value={shortcutFilter}
                   onChange={(event) => setShortcutFilter(event.target.value)}
-                  placeholder="Filter shortcuts…"
-                  aria-label="Filter shortcuts"
+                  placeholder={t.settings.shortcutsFilter}
+                  aria-label={t.settings.shortcutsFilter}
                   className="settings-shortcut-search"
                 />
                 <div className="settings-shortcut-list">
                   {filteredShortcuts.map((entry) => (
                     <div key={`${entry.group}-${entry.action}`} className="settings-shortcut-row">
                       <div>
-                        <span className="settings-shortcut-action">{entry.action}</span>
-                        <span className="settings-shortcut-cat">{entry.group}</span>
+                        <span className="settings-shortcut-action">{shortcutLabel(entry.action)}</span>
+                        <span className="settings-shortcut-cat">{groupLabel(entry.group)}</span>
                       </div>
-                      <kbd className="settings-shortcut-keys">{entry.keys}</kbd>
+                      <kbd className="settings-shortcut-keys" dir="ltr">
+                        {entry.keys}
+                      </kbd>
                     </div>
                   ))}
                   {filteredShortcuts.length === 0 ? (
-                    <div className="settings-row-desc">No shortcuts match “{shortcutFilter}”.</div>
+                    <div className="settings-row-desc">
+                      {t.settings.shortcutsEmpty}: “{shortcutFilter}”
+                    </div>
                   ) : null}
                 </div>
               </section>
@@ -795,17 +892,17 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
             {section === 'about' ? (
               <section className="settings-group" aria-labelledby="settings-about-title">
                 <h3 className="settings-group-title" id="settings-about-title">
-                  About
+                  {t.settings.aboutTitle}
                 </h3>
-                <p className="settings-group-hint">
-                  A local-first design studio — your documents never leave your machine.
-                </p>
+                <p className="settings-group-hint">{t.settings.aboutHint}</p>
                 <div className="about-card">
                   <span className="about-mark" aria-hidden="true" />
                   <div className="about-meta">
                     <span className="about-name">{PRODUCT_DISPLAY_NAME}</span>
-                    <span className="about-version">Version {appVersion}</span>
-                    <span className="about-line">Built with Tauri, React and TypeScript.</span>
+                    <span className="about-version">
+                      {t.common.version} {appVersion}
+                    </span>
+                    <span className="about-line">{t.settings.aboutLine}</span>
                   </div>
                   <button
                     type="button"
@@ -817,15 +914,15 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                     }}
                     data-testid="settings-open-onboarding"
                   >
-                    Initial setup
+                    {t.settings.initialSetupBtn}
                   </button>
                 </div>
 
                 <div className="about-updates-card">
                   <div className="about-updates-head">
                     <div className="about-updates-copy">
-                      <span className="about-updates-title">Software Updates</span>
-                      <span className="about-updates-source">
+                      <span className="about-updates-title">{t.settings.updatesTitle}</span>
+                      <span className="about-updates-source" dir="ltr">
                         github.com/{updateRepository}
                       </span>
                     </div>
@@ -837,7 +934,7 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                         className="about-updates-btn"
                       >
                         <Sparkles size={14} aria-hidden="true" />
-                        <span>What&apos;s New</span>
+                        <span>{t.settings.whatsNewBtn}</span>
                       </button>
                       <button
                         type="button"
@@ -856,7 +953,9 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                           <RefreshCw size={14} aria-hidden="true" />
                         )}
                         <span>
-                          {updateState.kind === 'checking' ? 'Checking…' : 'Check for updates'}
+                          {updateState.kind === 'checking'
+                            ? t.settings.checkingBtn
+                            : t.settings.checkUpdatesBtn}
                         </span>
                       </button>
                     </div>
@@ -870,7 +969,9 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                       <div className="about-updates-row">
                         <span className="about-updates-inline">
                           <CheckCircle2 size={15} aria-hidden="true" />
-                          <span>You&apos;re up to date (v{appVersion}).</span>
+                          <span>
+                            {t.settings.upToDate} (v{appVersion}).
+                          </span>
                         </span>
                         {currentRelease !== null ? (
                           <button
@@ -879,7 +980,7 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                             className="about-updates-link"
                           >
                             <ExternalLink size={12} aria-hidden="true" />
-                            <span>Release notes</span>
+                            <span>{t.settings.releaseNotesBtn}</span>
                           </button>
                         ) : null}
                       </div>
@@ -894,7 +995,7 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                       className="about-updates-banner"
                       data-testid="settings-update-status"
                     >
-                      <span>Automatic updates are available in the Windows desktop app.</span>
+                      <span>{t.settings.webOnlyUpdates}</span>
                     </div>
                   ) : null}
 
@@ -906,8 +1007,8 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                       <div className="about-updates-row">
                         <span className="about-updates-inline">
                           <ArrowDownCircle size={16} aria-hidden="true" />
-                          <span>Update available</span>
-                          <span className="about-updates-ver-pill">
+                          <span>{t.settings.updateAvailable}</span>
+                          <span className="about-updates-ver-pill" dir="ltr">
                             v{updateState.update.version}
                           </span>
                           {(() => {
@@ -925,7 +1026,7 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                             className="about-updates-btn is-primary is-sm"
                           >
                             <ArrowDownCircle size={13} aria-hidden="true" />
-                            <span>Download &amp; install</span>
+                            <span>{t.settings.downloadInstall}</span>
                           </button>
                           <button
                             type="button"
@@ -933,7 +1034,7 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                             className="about-updates-link"
                           >
                             <ExternalLink size={13} aria-hidden="true" />
-                            <span>Release</span>
+                            <span>{t.settings.releaseNotesBtn}</span>
                           </button>
                         </div>
                       </div>
@@ -951,10 +1052,12 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                       <div className="about-updates-row">
                         <span className="about-updates-inline">
                           <Loader2 size={14} className="updater-spin" aria-hidden="true" />
-                          <span>Downloading v{updateState.update.version}…</span>
+                          <span>
+                            {t.settings.downloading} v{updateState.update.version}…
+                          </span>
                         </span>
                         {updateState.progressPct !== null ? (
-                          <span className="about-updates-ver-pill">
+                          <span className="about-updates-ver-pill" dir="ltr">
                             {updateState.progressPct}%
                           </span>
                         ) : null}
@@ -975,7 +1078,7 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                     >
                       <span className="about-updates-inline">
                         <CheckCircle2 size={15} aria-hidden="true" />
-                        <span>Installer launched — follow setup to finish updating.</span>
+                        <span>{t.settings.installerLaunched}</span>
                       </span>
                     </div>
                   ) : null}
@@ -997,7 +1100,7 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                               className="about-updates-btn is-sm"
                             >
                               <RefreshCw size={12} aria-hidden="true" />
-                              <span>Retry download</span>
+                              <span>{t.settings.retryDownload}</span>
                             </button>
                             <button
                               type="button"
@@ -1005,7 +1108,7 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                               className="about-updates-link"
                             >
                               <ExternalLink size={12} aria-hidden="true" />
-                              <span>Open release page</span>
+                              <span>{t.settings.openReleasePage}</span>
                             </button>
                           </div>
                         );

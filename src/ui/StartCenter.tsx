@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { NativeRecentProject } from '../shell/native-project-file';
 import { CanvasContextMenu, type ContextMenuEntry } from './ContextMenu';
 import { getThumbnail } from './thumbnail-store';
+import { useI18n } from './i18n';
 
 /**
  * v37 drag-to-trash: a card picked up with the mouse becomes a ghost that
@@ -314,6 +315,7 @@ export function StartCenter({
   onChangeLocation,
   onDeleteRecent,
 }: StartCenterProps) {
+  const { t, isRtl, dir } = useI18n();
   const [pendingRecordId, setPendingRecordId] = useState<string | null>(null);
   // Discard is destructive, so it takes two clicks: the confirm state reverts
   // after a moment so a stray second click cannot destroy the snapshot.
@@ -634,7 +636,7 @@ export function StartCenter({
       <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
         <path d="M7 1.8v10.4M1.8 7h10.4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
       </svg>
-      New
+      {t.startCenter.newBtn}
     </button>
   );
   const renderOpen = (testid: string) => (
@@ -645,7 +647,7 @@ export function StartCenter({
       onClick={onOpen}
     >
       <FolderIcon />
-      Open
+      {t.startCenter.openBtn}
     </button>
   );
   const sideButtons = (
@@ -689,7 +691,8 @@ export function StartCenter({
 
   return (
     <div
-      className={`start-center${drag !== null ? ' is-trash-active' : ''}`}
+      className={`start-center${drag !== null ? ' is-trash-active' : ''}${isRtl ? ' is-rtl' : ''}`}
+      dir={dir}
       data-testid="studio-launcher"
       role="presentation"
     >
@@ -716,7 +719,7 @@ export function StartCenter({
           <header className="start-content-head">
             <div className="start-content-head-inner">
               <div className="start-title-row">
-                <h1 className="start-title">Recent files</h1>
+                <h1 className="start-title">{t.startCenter.recentFiles}</h1>
                 {hasProjects ? (
                   <span
                     className="start-head-count"
@@ -732,7 +735,7 @@ export function StartCenter({
                     type="button"
                     className={`start-view-btn${viewMode === 'grid' ? ' is-active' : ''}`}
                     data-testid="start-view-grid"
-                    aria-label="Grid view"
+                    aria-label={t.startCenter.gridView}
                     aria-pressed={viewMode === 'grid'}
                     onClick={() => switchViewMode('grid')}
                   >
@@ -742,7 +745,7 @@ export function StartCenter({
                     type="button"
                     className={`start-view-btn${viewMode === 'list' ? ' is-active' : ''}`}
                     data-testid="start-view-list"
-                    aria-label="List view"
+                    aria-label={t.startCenter.listView}
                     aria-pressed={viewMode === 'list'}
                     onClick={() => switchViewMode('list')}
                   >
@@ -772,7 +775,7 @@ export function StartCenter({
           {recovery !== null ? (
             <section className="start-recovery" aria-labelledby="start-center-recovery-title">
               <h2 id="start-center-recovery-title" className="start-recovery-title">
-                Recover unsaved work
+                {t.startCenter.recoveryTitle}
               </h2>
               {recoveryNotice === null ? null : (
                 <p className="start-recovery-notice" role="status">
@@ -793,7 +796,7 @@ export function StartCenter({
                     data-testid="recovery-accept"
                     onClick={onRecover}
                   >
-                    Recover
+                    {t.startCenter.recoverBtn}
                   </button>
                   <button
                     type="button"
@@ -809,14 +812,14 @@ export function StartCenter({
                       onDiscardRecovery();
                     }}
                   >
-                    {confirmingDiscard ? 'Really discard?' : 'Discard'}
+                    {confirmingDiscard ? `${t.startCenter.discardBtn}?` : t.startCenter.discardBtn}
                   </button>
                 </div>
               </article>
             </section>
           ) : null}
 
-          {loading ? <p className="start-empty">Loading recent projects…</p> : null}
+          {loading ? <p className="start-empty">{t.startCenter.loadingRecent}</p> : null}
           {error === null ? null : <p className="start-error" role="alert">{error}</p>}
           {!loading && error === null && !hasProjects ? (
             <div className="start-empty-state">
@@ -827,8 +830,8 @@ export function StartCenter({
                   <path d="M22 14v10M17 19h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
                 </svg>
               </span>
-              <strong>Nothing here yet</strong>
-              <p>New projects you create and files you open or save will appear in this list.</p>
+              <strong>{t.startCenter.emptyTitle}</strong>
+              <p>{t.startCenter.emptySubtitle}</p>
               {/* v39.1: the first-run invitation keeps its own large pair
                   (art → copy → actions); distinct ids from the rail pair. */}
               <div className="start-empty-actions">

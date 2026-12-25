@@ -11,6 +11,7 @@ import {
   megapixelsLabel,
   orientationLabel,
 } from './new-document-preview';
+import { useWorkspaceI18n } from './i18n-workspace';
 
 interface NewDocumentDialogProps {
   readonly open: boolean;
@@ -87,6 +88,7 @@ function SwapOrientationIcon() {
 }
 
 export function NewDocumentDialog({ open, dirty, onClose, onCreate, onSave }: NewDocumentDialogProps) {
+  const { w, dir, isRtl } = useWorkspaceI18n();
   const [selected, setSelected] = useState<PresetId>('blank');
   const [hovered, setHovered] = useState<PresetId | null>(null);
   const [customWidth, setCustomWidth] = useState('1440');
@@ -260,15 +262,21 @@ export function NewDocumentDialog({ open, dirty, onClose, onCreate, onSave }: Ne
         }
       }}
     >
-      <section className="modal-card new-document-dialog" role="dialog" aria-modal="true" aria-labelledby="new-document-title">
+      <section
+        className={`modal-card new-document-dialog${isRtl ? ' is-rtl' : ''}`}
+        dir={dir}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="new-document-title"
+      >
         {pending === null ? (
           <>
             <header className="modal-head new-doc-head">
               <div>
-                <h2 id="new-document-title">New document</h2>
-                <p>Select a preset or hover any format to preview its live artboard frame.</p>
+                <h2 id="new-document-title">{w.newDocTitle}</h2>
+                <p>{w.newDocSubtitle}</p>
               </div>
-              <button type="button" className="modal-close" aria-label="Close new document" onClick={onClose}>
+              <button type="button" className="modal-close" aria-label={w.closeCancel} onClick={onClose}>
                 ×
               </button>
             </header>
@@ -277,7 +285,7 @@ export function NewDocumentDialog({ open, dirty, onClose, onCreate, onSave }: Ne
               <div
                 className="new-doc-preset-list"
                 role="listbox"
-                aria-label="Document presets"
+                aria-label={w.newDocPresetsAria}
                 onMouseLeave={() => setHovered(null)}
               >
                 {DOCUMENT_PRESETS.map((preset) => {
@@ -336,8 +344,8 @@ export function NewDocumentDialog({ open, dirty, onClose, onCreate, onSave }: Ne
                     <PresetCustomGlyph />
                   </span>
                   <span className="new-doc-preset-main">
-                    <span className="new-doc-preset-name">Custom</span>
-                    <span className="new-doc-preset-cat">Freeform</span>
+                    <span className="new-doc-preset-name">{w.newDocCustom}</span>
+                    <span className="new-doc-preset-cat">{w.newDocFreeform}</span>
                   </span>
                   <span className="new-doc-preset-dims">
                     {isValidArtboardSize(customSize.width, customSize.height)
@@ -359,11 +367,11 @@ export function NewDocumentDialog({ open, dirty, onClose, onCreate, onSave }: Ne
                     </span>
                   </div>
                   <span className={`new-doc-stage-mode${isHoverPreview ? ' is-previewing' : ''}`}>
-                    {isHoverPreview ? 'Hover preview' : 'Selected'}
+                    {isHoverPreview ? w.newDocHoverPreview : w.newDocSelected}
                   </span>
                 </div>
 
-                <div className="new-doc-stage" data-testid="new-doc-preview-stage">
+                <div className="new-doc-stage" dir="ltr" data-testid="new-doc-preview-stage">
                   <div className="new-doc-stage-box">
                     <div
                       className={`new-doc-stage-artboard${previewValid ? '' : ' is-invalid'}`}
@@ -399,8 +407,8 @@ export function NewDocumentDialog({ open, dirty, onClose, onCreate, onSave }: Ne
 
                 <div className="new-doc-dimensions-bar">
                   <label className="new-doc-dim-field">
-                    <span className="new-doc-dim-label">Width</span>
-                    <span className="new-doc-dim-input-wrap">
+                    <span className="new-doc-dim-label">{w.newDocWidth}</span>
+                    <span className="new-doc-dim-input-wrap" dir="ltr">
                       <input
                         ref={widthInputRef}
                         aria-label="Custom width"
@@ -416,16 +424,16 @@ export function NewDocumentDialog({ open, dirty, onClose, onCreate, onSave }: Ne
                   <button
                     type="button"
                     className="new-doc-swap-btn"
-                    aria-label="Swap width and height"
-                    title="Swap orientation"
+                    aria-label={w.newDocSwap === 'Swap orientation' ? 'Swap width and height' : w.newDocSwap}
+                    title={w.newDocSwap}
                     onClick={swapDimensions}
                   >
                     <SwapOrientationIcon />
                   </button>
 
                   <label className="new-doc-dim-field">
-                    <span className="new-doc-dim-label">Height</span>
-                    <span className="new-doc-dim-input-wrap">
+                    <span className="new-doc-dim-label">{w.newDocHeight}</span>
+                    <span className="new-doc-dim-input-wrap" dir="ltr">
                       <input
                         aria-label="Custom height"
                         type="text"
@@ -439,7 +447,7 @@ export function NewDocumentDialog({ open, dirty, onClose, onCreate, onSave }: Ne
 
                   {!valid ? (
                     <span className="custom-size-error new-doc-dim-error" role="alert">
-                      Use positive whole numbers up to {MAX_ARTBOARD_DIMENSION}px.
+                      {w.newDocAdjust} (1–{MAX_ARTBOARD_DIMENSION} px)
                     </span>
                   ) : null}
                 </div>
@@ -447,15 +455,15 @@ export function NewDocumentDialog({ open, dirty, onClose, onCreate, onSave }: Ne
             </div>
 
             <footer className="modal-actions new-doc-actions">
-              <span className="new-doc-footer-summary">
-                {valid ? `${spec.artboardName} · ${spec.width} × ${spec.height} px` : 'Adjust dimensions to continue'}
+              <span className="new-doc-footer-summary" dir="ltr">
+                {valid ? `${spec.artboardName} · ${spec.width} × ${spec.height} px` : w.newDocAdjust}
               </span>
               <div className="new-doc-actions-btns">
                 <button type="button" className="modal-secondary" onClick={onClose}>
-                  Cancel
+                  {w.closeCancel}
                 </button>
                 <button type="button" className="modal-primary" disabled={!valid} onClick={submit}>
-                  Create {spec.artboardName}
+                  {w.newDocCreate} {spec.artboardName}
                 </button>
               </div>
             </footer>
@@ -463,17 +471,17 @@ export function NewDocumentDialog({ open, dirty, onClose, onCreate, onSave }: Ne
         ) : (
           <div className="confirm-panel">
             <span className="confirm-icon">!</span>
-            <h2>Unsaved changes</h2>
-            <p>The current document has unsaved changes and will be closed.</p>
+            <h2>{w.closeTitle}</h2>
+            <p>{w.newDocDirtyDesc}</p>
             <div className="confirm-actions">
               <button type="button" className="modal-primary" disabled={saving} onClick={() => void saveAndCreate()}>
-                {saving ? 'Saving…' : 'Save and create'}
+                {saving ? w.closeSaving : w.newDocSaveCreate}
               </button>
               <button type="button" className="modal-danger" onClick={discardAndCreate}>
-                Discard and create
+                {w.newDocDiscardCreate}
               </button>
               <button type="button" className="modal-secondary" onClick={() => setPending(null)}>
-                Cancel
+                {w.closeCancel}
               </button>
             </div>
           </div>

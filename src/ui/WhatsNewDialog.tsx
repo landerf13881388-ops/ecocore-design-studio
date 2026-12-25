@@ -8,7 +8,6 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { PRODUCT_DISPLAY_NAME } from '../app/product';
 import {
   checkForAppUpdate,
   formatReleaseDate,
@@ -25,6 +24,7 @@ import {
 } from '../shell/app-updater';
 import { formatInvokeError, isTauriRuntime } from '../shell/native-project-file';
 import { ReleaseNotesView } from './ReleaseNotesView';
+import { useI18n } from './i18n';
 
 export const OPEN_WHATS_NEW_EVENT = 'ecocore:open-whats-new';
 export const LAST_SEEN_VERSION_KEY = 'ecocore.last-seen-version';
@@ -98,6 +98,7 @@ function buildCurrentVersionFallback(): WhatsNewPayload {
 }
 
 export function WhatsNewDialog() {
+  const { t, isRtl, dir } = useI18n();
   const [open, setOpen] = useState(false);
   const [payload, setPayload] = useState<WhatsNewPayload | null>(null);
   const [loadingNotes, setLoadingNotes] = useState(false);
@@ -228,7 +229,9 @@ export function WhatsNewDialog() {
   const isUpdatePreview = payload.update !== null && payload.update !== undefined;
   const releaseDate = formatReleaseDate(payload.publishedAt);
   const hasRealNotes = !isGenericReleaseNotes(payload.releaseNotes);
-  const eyebrow = isUpdatePreview ? 'Update available' : `Installed · v${currentVersion}`;
+  const eyebrow = isUpdatePreview
+    ? t.whatsNew.updateEyebrow
+    : `${t.whatsNew.installedEyebrow} · v${currentVersion}`;
 
   return (
     <div
@@ -240,7 +243,8 @@ export function WhatsNewDialog() {
       data-testid="whats-new-backdrop"
     >
       <section
-        className="modal-card whats-new-dialog"
+        className={`modal-card whats-new-dialog${isRtl ? ' is-rtl' : ''}`}
+        dir={dir}
         role="dialog"
         aria-modal="true"
         aria-labelledby="whats-new-title"
@@ -255,9 +259,11 @@ export function WhatsNewDialog() {
               <span className="whats-new-eyebrow">{eyebrow}</span>
               <div className="whats-new-title-row">
                 <h2 className="whats-new-title" id="whats-new-title">
-                  What&apos;s New
+                  {t.whatsNew.title}
                 </h2>
-                <span className="about-updates-ver-pill">v{payload.version}</span>
+                <span className="about-updates-ver-pill" dir="ltr">
+                  v{payload.version}
+                </span>
                 {releaseDate !== null ? (
                   <span className="about-updates-date">{releaseDate}</span>
                 ) : null}
@@ -268,7 +274,7 @@ export function WhatsNewDialog() {
             type="button"
             className="whats-new-close"
             onClick={dismiss}
-            aria-label="Close What's New"
+            aria-label={t.common.close}
             data-testid="whats-new-close"
           >
             <X size={16} aria-hidden="true" />
@@ -279,19 +285,19 @@ export function WhatsNewDialog() {
           {loadingNotes ? (
             <div className="whats-new-state">
               <Loader2 size={16} className="updater-spin" aria-hidden="true" />
-              <span>Loading release notes for v{payload.version}…</span>
+              <span>
+                {t.whatsNew.loadingNotes} v{payload.version}…
+              </span>
             </div>
           ) : hasRealNotes && payload.releaseNotes !== null ? (
             <ReleaseNotesView notes={payload.releaseNotes} className="is-dialog" />
           ) : (
             <div className="whats-new-empty">
               <p className="whats-new-empty-title">
-                You&apos;re running {PRODUCT_DISPLAY_NAME} v{payload.version}
+                {t.whatsNew.runningTitle} v{payload.version}
               </p>
               <p className="whats-new-empty-copy">
-                {fetchError !== null
-                  ? `Could not fetch release notes right now (${fetchError}).`
-                  : 'Detailed changelog notes were not attached to this GitHub release. Check the release page on GitHub for build details — future releases built with the updated workflow include commit highlights automatically.'}
+                {fetchError !== null ? `${t.whatsNew.emptyNotes} (${fetchError})` : t.whatsNew.emptyNotes}
               </p>
               {isTauriRuntime() ? (
                 <button
@@ -300,7 +306,7 @@ export function WhatsNewDialog() {
                   onClick={() => void loadLiveNotes(payload)}
                 >
                   <RefreshCw size={12} aria-hidden="true" />
-                  <span>Refresh notes</span>
+                  <span>{t.whatsNew.refreshNotes}</span>
                 </button>
               ) : null}
             </div>
@@ -311,10 +317,14 @@ export function WhatsNewDialog() {
               <div className="about-updates-row">
                 <span className="about-updates-inline">
                   <Loader2 size={14} className="updater-spin" aria-hidden="true" />
-                  <span>Downloading v{payload.version}…</span>
+                  <span>
+                    {t.updateBadge.downloading} v{payload.version}…
+                  </span>
                 </span>
                 {progressPct !== null ? (
-                  <span className="about-updates-ver-pill">{progressPct}%</span>
+                  <span className="about-updates-ver-pill" dir="ltr">
+                    {progressPct}%
+                  </span>
                 ) : null}
               </div>
               <div className="updater-progress-track">
@@ -330,7 +340,7 @@ export function WhatsNewDialog() {
             <div className="about-updates-banner is-ok">
               <span className="about-updates-inline">
                 <CheckCircle2 size={15} aria-hidden="true" />
-                <span>Installer launched — follow setup to finish updating.</span>
+                <span>{t.settings.installerLaunched}</span>
               </span>
             </div>
           ) : null}
@@ -338,7 +348,7 @@ export function WhatsNewDialog() {
           {isUpdatePreview && installPhase === 'error' ? (
             <div className="about-updates-banner is-error">
               <span className="about-updates-error-text">
-                {installError ?? 'Could not download update.'}
+                {installError ?? t.updateBadge.updateFailed}
               </span>
             </div>
           ) : null}
@@ -351,14 +361,14 @@ export function WhatsNewDialog() {
             onClick={() => void openExternalUpdateUrl(payload.releaseUrl)}
           >
             <ExternalLink size={13} aria-hidden="true" />
-            <span>Open on GitHub</span>
+            <span>{t.common.openOnGitHub}</span>
           </button>
 
           <div className="whats-new-foot-actions">
             {isUpdatePreview && payload.update ? (
               <>
                 <button type="button" className="about-updates-btn" onClick={dismiss}>
-                  Later
+                  {t.common.later}
                 </button>
                 <button
                   type="button"
@@ -374,10 +384,10 @@ export function WhatsNewDialog() {
                   )}
                   <span>
                     {installPhase === 'error'
-                      ? `Retry v${payload.version}`
+                      ? `${t.whatsNew.retryBtn} v${payload.version}`
                       : installPhase === 'launching'
-                        ? 'Installer launched'
-                        : `Download & install v${payload.version}`}
+                        ? t.whatsNew.launchedBtn
+                        : `${t.whatsNew.installBtn} v${payload.version}`}
                   </span>
                 </button>
               </>
@@ -388,7 +398,7 @@ export function WhatsNewDialog() {
                 onClick={dismiss}
                 data-testid="whats-new-got-it"
               >
-                Got it
+                {t.common.gotIt}
               </button>
             )}
           </div>

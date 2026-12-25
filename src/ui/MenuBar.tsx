@@ -3,6 +3,7 @@ import type { CommandRegistry } from '../engine';
 import type { PaletteCommand } from './CommandPalette';
 import { FILE_MENU_LAYOUT } from './file-commands';
 import type { FileCommandContext } from './file-commands';
+import { useWorkspaceI18n } from './i18n-workspace';
 
 /**
  * One menu-bar section beyond File: a static display order ('layout') over
@@ -56,6 +57,7 @@ function resolveSection(
  * from the live `enabled` flag instead of hiding — a native-app expectation.
  */
 export function MenuBar({ fileCommands, fileContext, isDirty, commands, sections }: MenuBarProps) {
+  const { w, commandLabel, menuLabel } = useWorkspaceI18n();
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
@@ -94,23 +96,29 @@ export function MenuBar({ fileCommands, fileContext, isDirty, commands, sections
   };
 
   return (
-    <nav className="menu-bar" aria-label="Application menu">
+    <nav className="menu-bar" dir="ltr" aria-label={w.menuAria}>
       <div className="menu" ref={menuRef}>
         <button
           type="button"
           className="menu-trigger"
           aria-haspopup="menu"
-          aria-label={isDirty ? 'File, unsaved changes' : 'File'}
+          aria-label={isDirty ? `${w.menuFile}, ${w.unsavedChanges}` : w.menuFile}
           aria-expanded={openMenu === 'file'}
           data-testid="menu-trigger-file"
           onMouseEnter={() => hoverSwitch('file')}
           onClick={() => setOpenMenu((current) => (current === 'file' ? null : 'file'))}
         >
-          <span>File</span>
-          {isDirty ? <span className="menu-dirty-dot" title="Unsaved changes" aria-label="Unsaved changes" /> : null}
+          <span>{w.menuFile}</span>
+          {isDirty ? (
+            <span
+              className="menu-dirty-dot"
+              title={w.unsavedChanges}
+              aria-label={w.unsavedChanges}
+            />
+          ) : null}
         </button>
         {openMenu === 'file' ? (
-          <div className="menu-popover" role="menu" aria-label="File">
+          <div className="menu-popover" dir="ltr" role="menu" aria-label={w.menuFile}>
             {/* v36.5: the popover follows FILE_MENU_LAYOUT — grouped in
                 document-lifecycle order with separators, instead of the raw
                 registration order. Unregistered ids are skipped defensively. */}
@@ -128,9 +136,11 @@ export function MenuBar({ fileCommands, fileContext, isDirty, commands, sections
                   role="menuitem"
                   onClick={() => executeFile(command.id)}
                 >
-                  <span>{command.label}</span>
+                  <span className="menu-item-label">{commandLabel(command.id, command.label)}</span>
                   {command.shortcut === undefined ? null : (
-                    <span className="menu-shortcut">{command.shortcut}</span>
+                    <span className="menu-shortcut" dir="ltr">
+                      {command.shortcut}
+                    </span>
                   )}
                 </button>
               );
@@ -138,48 +148,53 @@ export function MenuBar({ fileCommands, fileContext, isDirty, commands, sections
           </div>
         ) : null}
 
-        {sections.map((section) => (
-          <Fragment key={section.id}>
-            <button
-              type="button"
-              className="menu-trigger"
-              aria-haspopup="menu"
-              aria-label={section.label}
-              aria-expanded={openMenu === section.id}
-              data-testid={`menu-trigger-${section.id}`}
-              onMouseEnter={() => hoverSwitch(section.id)}
-              onClick={() =>
-                setOpenMenu((current) => (current === section.id ? null : section.id))
-              }
-            >
-              <span>{section.label}</span>
-            </button>
-            {openMenu === section.id ? (
-              <div className="menu-popover" role="menu" aria-label={section.label}>
-                {resolveSection(section, commands).map((entry, index) =>
-                  entry === 'sep' ? (
-                    <div key={`sep-${index}`} className="menu-separator" role="separator" />
-                  ) : (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      className="menu-item"
-                      role="menuitem"
-                      data-testid={`menu-item-${entry.id}`}
-                      disabled={entry.enabled === false}
-                      onClick={() => runCommand(entry)}
-                    >
-                      <span>{entry.label}</span>
-                      {entry.shortcut === undefined ? null : (
-                        <span className="menu-shortcut">{entry.shortcut}</span>
-                      )}
-                    </button>
-                  ),
-                )}
-              </div>
-            ) : null}
-          </Fragment>
-        ))}
+        {sections.map((section) => {
+          const sectionTitle = menuLabel(section.id, section.label);
+          return (
+            <Fragment key={section.id}>
+              <button
+                type="button"
+                className="menu-trigger"
+                aria-haspopup="menu"
+                aria-label={sectionTitle}
+                aria-expanded={openMenu === section.id}
+                data-testid={`menu-trigger-${section.id}`}
+                onMouseEnter={() => hoverSwitch(section.id)}
+                onClick={() =>
+                  setOpenMenu((current) => (current === section.id ? null : section.id))
+                }
+              >
+                <span>{sectionTitle}</span>
+              </button>
+              {openMenu === section.id ? (
+                <div className="menu-popover" dir="ltr" role="menu" aria-label={sectionTitle}>
+                  {resolveSection(section, commands).map((entry, index) =>
+                    entry === 'sep' ? (
+                      <div key={`sep-${index}`} className="menu-separator" role="separator" />
+                    ) : (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        className="menu-item"
+                        role="menuitem"
+                        data-testid={`menu-item-${entry.id}`}
+                        disabled={entry.enabled === false}
+                        onClick={() => runCommand(entry)}
+                      >
+                        <span className="menu-item-label">{commandLabel(entry.id, entry.label)}</span>
+                        {entry.shortcut === undefined ? null : (
+                          <span className="menu-shortcut" dir="ltr">
+                            {entry.shortcut}
+                          </span>
+                        )}
+                      </button>
+                    ),
+                  )}
+                </div>
+              ) : null}
+            </Fragment>
+          );
+        })}
       </div>
     </nav>
   );

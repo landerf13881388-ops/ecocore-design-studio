@@ -188,8 +188,8 @@ import { resolveExportRegion } from '../engine/export/bounds';
 import { renderExportToCanvas } from '../engine/export/raster';
 import { LayersPanel } from './LayersPanel';
 import { AssetsPanel } from './AssetsPanel';
-import { InsertPanel } from './InsertPanel';
 import type { InsertPresetId } from './insert-presets';
+import { useModesI18n } from './i18n-modes';
 import { computeNextArtboardPosition, type FramePreset } from './frame-presets';
 import { TopBar } from './TopBar';
 import {
@@ -501,6 +501,7 @@ export function EditorShell({
   onCloseProject,
 }: EditorShellProps) {
   const { store } = session;
+  const { m: modeCopy } = useModesI18n();
   const [commandRegistry] = useState(() =>
     registerBooleanCommands(new CommandRegistry<BooleanCommandContext>()),
   );
@@ -3042,7 +3043,7 @@ export function EditorShell({
    * v47: left-panel tab. A bulk import auto-switches to 'assets' so the user
    * immediately sees where their files went; Layers is the everyday default.
    */
-  const [leftTab, setLeftTab] = useState<'layers' | 'assets' | 'insert'>('layers');
+  const [leftTab, setLeftTab] = useState<'layers' | 'assets'>('layers');
   const openAssetsTab = useCallback(() => setLeftTab('assets'), []);
   const notify = useCallback((message: string, tone: NoticeTone = 'info') => {
     setNotice({ message, tone });
@@ -3187,37 +3188,6 @@ export function EditorShell({
       notify(`${spec.name} added as an Auto Layout frame.`, 'success');
     },
     [notify, store],
-  );
-  const handleInsertPresetClick = useCallback(
-    (preset: InsertPresetId): void => {
-      if (selection.length === 1) {
-        const selected = store.getNode(selection[0]!);
-        if (selected?.type === 'frame') {
-          const matrix = worldMatrix(store.nodes, selected.id);
-          const center = applyToPoint(matrix, {
-            x: selected.size.width / 2,
-            y: selected.size.height / 2,
-          });
-          const insertIndex = isAutoLayoutFrame(selected) ? selected.children.length : undefined;
-          handleInsertPreset(preset, center, insertIndex, selected.id);
-          return;
-        }
-      }
-      const primaryBoardId = artboards[0];
-      const primaryBoard = primaryBoardId !== undefined ? store.getNode(primaryBoardId) : undefined;
-      if (primaryBoard !== undefined) {
-        const matrix = worldMatrix(store.nodes, primaryBoard.id);
-        const center = applyToPoint(matrix, {
-          x: primaryBoard.size.width / 2,
-          y: primaryBoard.size.height / 2,
-        });
-        handleInsertPreset(preset, center);
-        return;
-      }
-      const zoom = Math.max(camera.zoom, 0.05);
-      handleInsertPreset(preset, { x: camera.x + 480 / zoom, y: camera.y + 320 / zoom });
-    },
-    [artboards, camera.x, camera.y, camera.zoom, handleInsertPreset, selection, store],
   );
   /**
    * v65.0 Figma-parity preset artboard creation: spawns a clean white artboard
@@ -6143,7 +6113,7 @@ export function EditorShell({
                   className={`panel-tab${ecoMotionLeftTab === 'motion' ? ' is-active' : ''}`}
                   onClick={() => setEcoMotionLeftTab('motion')}
                 >
-                  Motion
+                  {modeCopy.tabMotion}
                 </button>
                 <button
                   type="button"
@@ -6152,13 +6122,13 @@ export function EditorShell({
                   className={`panel-tab${ecoMotionLeftTab === 'layers' ? ' is-active' : ''}`}
                   onClick={() => setEcoMotionLeftTab('layers')}
                 >
-                  Layers
+                  {modeCopy.tabLayers}
                 </button>
                 <button
                   type="button"
                   className="em-panel-collapse-btn"
-                  aria-label="Collapse Motion sidebar"
-                  title="Collapse Motion sidebar"
+                  aria-label={modeCopy.collapseSidebar}
+                  title={modeCopy.collapseSidebar}
                   onClick={() => setEcoMotionLeftCollapsed(true)}
                 >
                   <PanelCollapseIcon size={13} side="left" />
@@ -6330,7 +6300,7 @@ export function EditorShell({
                   className={`panel-tab${leftTab === 'layers' ? ' is-active' : ''}`}
                   onClick={() => setLeftTab('layers')}
                 >
-                  Layers
+                  {modeCopy.tabLayers}
                 </button>
                 <button
                   type="button"
@@ -6339,26 +6309,17 @@ export function EditorShell({
                   className={`panel-tab${leftTab === 'assets' ? ' is-active' : ''}`}
                   onClick={() => setLeftTab('assets')}
                 >
-                  Assets
+                  {modeCopy.tabAssets}
                   {doc.library.length > 0 ? (
                     <span className="panel-tab-badge">{doc.library.length}</span>
                   ) : null}
                 </button>
                 <button
                   type="button"
-                  role="tab"
-                  aria-selected={leftTab === 'insert'}
-                  className={`panel-tab${leftTab === 'insert' ? ' is-active' : ''}`}
-                  onClick={() => setLeftTab('insert')}
-                >
-                  Insert
-                </button>
-                <button
-                  type="button"
                   className="em-panel-collapse-btn"
                   data-testid="design-left-collapse-btn"
-                  aria-label="Collapse Layers sidebar"
-                  title="Collapse Layers sidebar"
+                  aria-label={modeCopy.collapseSidebar}
+                  title={modeCopy.collapseSidebar}
                   onClick={() => setDesignLeftCollapsed(true)}
                 >
                   <PanelCollapseIcon size={13} side="left" />
@@ -6374,10 +6335,8 @@ export function EditorShell({
                   onContextCommand={handleContextCommand}
                   onDuplicateRow={duplicateNodeInPlace}
                 />
-              ) : leftTab === 'assets' ? (
-                <AssetsPanel store={store} onPlace={handlePlaceAssets} />
               ) : (
-                <InsertPanel onInsert={handleInsertPresetClick} />
+                <AssetsPanel store={store} onPlace={handlePlaceAssets} />
               )}
             </>
           )}

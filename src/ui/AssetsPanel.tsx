@@ -6,6 +6,7 @@ import type { ContextMenuEntry } from './ContextMenu';
 import { libraryDragPayload, LIBRARY_DRAG_TYPE } from './library-dnd';
 import { installShiftWheelVerticalScroll } from './shift-wheel';
 import { useDocumentForPanel } from './useDocument';
+import { useWorkspaceI18n } from './i18n-workspace';
 
 const libraryDragPayloadType = LIBRARY_DRAG_TYPE;
 
@@ -65,6 +66,7 @@ interface AssetPanelMenu {
 }
 
 export const AssetsPanel = memo(function AssetsPanel({ store, onPlace }: AssetsPanelProps) {
+  const { w, dir, isRtl } = useWorkspaceI18n();
   const doc = useDocumentForPanel(store);
   const library = doc.library;
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
@@ -268,16 +270,16 @@ export const AssetsPanel = memo(function AssetsPanel({ store, onPlace }: AssetsP
   const placeLabel =
     selectedIds.length === 0
       ? library.length === 1
-        ? 'Place on canvas'
-        : 'Place all on canvas'
-      : `Place ${selectedIds.length} on canvas`;
+        ? w.assetsPlaceOne
+        : w.assetsPlaceAll
+      : w.assetsPlaceCount.replace('{n}', String(selectedIds.length));
 
   return (
-    <aside className="panel panel-left assets-panel">
+    <aside className={`panel panel-left assets-panel${isRtl ? ' is-rtl' : ''}`} dir={dir}>
       <header className="panel-head">
-        <span className="panel-title">Assets</span>
+        <span className="panel-title">{w.assetsTitle}</span>
         <span className="panel-count">
-          {library.length === 1 ? '1 item' : `${library.length} items`}
+          {library.length === 1 ? w.assetsOne : `${library.length} ${w.assetsMany}`}
         </span>
       </header>
       <div className="assets-actions">
@@ -286,7 +288,7 @@ export const AssetsPanel = memo(function AssetsPanel({ store, onPlace }: AssetsP
           className="assets-action"
           onClick={placeSelection}
           disabled={library.length === 0}
-          title="Place the selection (or everything) on the canvas"
+          title={placeLabel}
         >
           {placeLabel}
         </button>
@@ -295,9 +297,9 @@ export const AssetsPanel = memo(function AssetsPanel({ store, onPlace }: AssetsP
           className="assets-action assets-action-danger"
           onClick={removeSelection}
           disabled={!hasSelection}
-          title="Remove the selected entries from the library"
+          title={w.assetsRemove}
         >
-          Remove
+          {w.assetsRemove}
         </button>
       </div>
       <div
@@ -305,13 +307,10 @@ export const AssetsPanel = memo(function AssetsPanel({ store, onPlace }: AssetsP
         className="panel-body assets-body"
         tabIndex={0}
         onKeyDown={onKeyDown}
-        aria-label="Asset library"
+        aria-label={w.assetsLibraryAria}
       >
         {library.length === 0 ? (
-          <div className="assets-empty">
-            Import more than 12 files at once and they land here instead of
-            the canvas. Drag assets onto the canvas, or double-click to place.
-          </div>
+          <div className="assets-empty">{w.assetsEmpty}</div>
         ) : (
           <div className="asset-grid" role="listbox" aria-multiselectable="true">
             {library.map((entry, index) => (

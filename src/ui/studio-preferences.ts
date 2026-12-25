@@ -4,7 +4,17 @@ export type PresentRenderQuality = 'auto' | 'high' | 'performance';
 export type TimelineTimeUnit = 'ms' | 's' | 'frames';
 export type ToastPosition = 'bottom-left' | 'bottom-center' | 'bottom-right';
 export type UiDensity = 'default' | 'compact';
-export type AppLanguage = 'en' | 'fa';
+export type AppLanguage = 'en' | 'fa' | 'ar' | 'zh' | 'ko' | 'ru';
+
+const VALID_LANGUAGES: readonly AppLanguage[] = ['en', 'fa', 'ar', 'zh', 'ko', 'ru'];
+
+export function isAppLanguage(value: unknown): value is AppLanguage {
+  return typeof value === 'string' && (VALID_LANGUAGES as readonly string[]).includes(value);
+}
+
+export function isRtlLanguage(language: AppLanguage): boolean {
+  return language === 'fa' || language === 'ar';
+}
 
 export interface StudioPreferences {
   readonly language: AppLanguage;
@@ -41,7 +51,7 @@ function sanitizePreferences(raw: unknown): StudioPreferences {
   if (typeof raw !== 'object' || raw === null) return DEFAULT_STUDIO_PREFERENCES;
   const obj = raw as Record<string, unknown>;
   return {
-    language: obj.language === 'fa' ? 'fa' : 'en',
+    language: isAppLanguage(obj.language) ? obj.language : DEFAULT_STUDIO_PREFERENCES.language,
     presentRenderQuality:
       obj.presentRenderQuality === 'high' ||
       obj.presentRenderQuality === 'performance' ||
@@ -120,6 +130,7 @@ export function applyStudioPreferencesToRoot(prefs: StudioPreferences): void {
   const root = document.documentElement;
   root.lang = prefs.language;
   root.dataset.language = prefs.language;
+  root.dataset.dir = isRtlLanguage(prefs.language) ? 'rtl' : 'ltr';
   root.dataset.uiDensity = prefs.uiDensity;
   root.dataset.toastPosition = prefs.toastPosition;
 }
