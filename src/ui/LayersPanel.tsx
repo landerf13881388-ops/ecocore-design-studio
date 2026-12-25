@@ -28,6 +28,7 @@ import type { CanvasContextCommand, ContextMenuEntry } from './ContextMenu';
 import { installShiftWheelVerticalScroll } from './shift-wheel';
 import { selectionHasAssetImages } from './asset-selection';
 import { useWorkspaceI18n } from './i18n-workspace';
+import { useImageEditorI18n } from './i18n-image-editor';
 import {
   ChevronIcon,
   EyeIcon,
@@ -422,6 +423,7 @@ function LayersPanelBase({
   onDuplicateRow,
 }: LayersPanelProps) {
   const { w, dir, isRtl } = useWorkspaceI18n();
+  const { ie: imageEditorCopy } = useImageEditorI18n();
   // v61.0: ONE single O(1) subscription on true structural version — catches
   // EVERY inner reorder, reparent, lock, hide, rename, group, ungroup, undo,
   // redo immediately, while doing ZERO work during 60Hz canvas geometry drags!
@@ -1360,6 +1362,12 @@ function LayersPanelBase({
     const sole = selection.length === 1 ? selection[0] : undefined;
     const roots = topLevelIds(nodes, selection);
     const hasSelection = selection.length > 0;
+    const soleNode = sole !== undefined ? nodes[sole] : undefined;
+    const imageEditable =
+      soleNode !== undefined &&
+      soleNode.type === 'image' &&
+      soleNode.locked !== true &&
+      (soleNode.assetId !== undefined || (typeof soleNode.src === 'string' && soleNode.src.length > 0));
     return buildContextMenuEntries({
       hasSelection,
       canPaste,
@@ -1368,6 +1376,8 @@ function LayersPanelBase({
       componentable: sole !== undefined && store.getComponentForRoot(sole) === undefined,
       allowRename: true,
       allowAddToAssets: selectionHasAssetImages(nodes, selection),
+      editImageAvailable: imageEditable,
+      editImageLabel: imageEditorCopy.menuEditImage,
       allUnlocked: roots.length === 0 || roots.some((id) => nodes[id]?.locked !== true),
       allVisible: roots.length === 0 || roots.some((id) => nodes[id]?.visible !== false),
     });

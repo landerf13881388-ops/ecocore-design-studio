@@ -247,6 +247,7 @@ import {
 } from './ContextMenu';
 import type { CanvasContextCommand, ContextMenuEntry } from './ContextMenu';
 import { selectionHasAssetImages } from './asset-selection';
+import { useImageEditorI18n } from './i18n-image-editor';
 import type { Tool } from './tool';
 import type {
   CornerRadii,
@@ -1579,6 +1580,7 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
   },
   ref,
 ) {
+  const { ie: imageEditorCopy } = useImageEditorI18n();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
@@ -7702,6 +7704,12 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
       }
       return false;
     })();
+    const soleNode = sole !== undefined ? nodes[sole] : undefined;
+    const imageEditable =
+      soleNode !== undefined &&
+      soleNode.type === 'image' &&
+      soleNode.locked !== true &&
+      (soleNode.assetId !== undefined || (typeof soleNode.src === 'string' && soleNode.src.length > 0));
     return buildContextMenuEntries({
       hasSelection,
       canPaste,
@@ -7715,6 +7723,8 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
         store.getComponentForRoot(sole) === undefined,
       allowAddToAssets: addableToAssets,
       nodeEditAvailable: nodeEditable,
+      editImageAvailable: imageEditable,
+      editImageLabel: imageEditorCopy.menuEditImage,
     });
   };
 

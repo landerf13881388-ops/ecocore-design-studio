@@ -10,6 +10,7 @@ import { createPortal } from 'react-dom';
  */
 export type CanvasContextCommand =
   | 'node-edit'
+  | 'edit-image'
   | 'export'
   | 'cut'
   | 'copy'
@@ -81,6 +82,10 @@ export interface ContextMenuFlags {
    * set it; the entry is hidden entirely when it is not set.
    */
   readonly allowAddToAssets?: boolean;
+  /** Shows the standalone "Edit Image…" entry when a sole unlocked image is selected. */
+  readonly editImageAvailable?: boolean;
+  /** Optional localized label for the Edit Image entry. */
+  readonly editImageLabel?: string;
 }
 
 /**
@@ -93,6 +98,12 @@ export function buildContextMenuEntries(flags: ContextMenuFlags): ContextMenuEnt
   if (flags.nodeEditAvailable !== undefined) {
     entries.push(
       { id: 'node-edit', label: 'Node Edit', hint: 'Enter', disabled: !flags.nodeEditAvailable },
+      'separator',
+    );
+  }
+  if (flags.editImageAvailable === true) {
+    entries.push(
+      { id: 'edit-image', label: flags.editImageLabel ?? 'Edit Image…', disabled: !has },
       'separator',
     );
   }

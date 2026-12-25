@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { OpenTrace, OpenTraceStage } from './open-trace';
 import { createOpenTrace } from './open-trace';
 import { computeHistoryRestoredSelection } from './historySelection';
@@ -190,6 +190,10 @@ import { LayersPanel } from './LayersPanel';
 import { AssetsPanel } from './AssetsPanel';
 import type { InsertPresetId } from './insert-presets';
 import { useModesI18n } from './i18n-modes';
+import { computeDisplayDimensionsForCrop } from '../engine/image/image-editor';
+import type { ImageEditorApplyPayload } from './ImageEditorModal';
+
+const LazyImageEditorModal = lazy(() => import('./ImageEditorModal'));
 import { computeNextArtboardPosition, type FramePreset } from './frame-presets';
 import { TopBar } from './TopBar';
 import {
@@ -549,6 +553,12 @@ export function EditorShell({
   // The app-exit guard: raised when the OS close is vetoed on a dirty file.
   const [appCloseOpen, setAppCloseOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [imageEditorState, setImageEditorState] = useState<{
+    readonly nodeId: NodeId;
+    readonly name: string;
+    readonly blob: Blob;
+    readonly mime: string;
+  } | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -3816,6 +3826,39 @@ export function EditorShell({
           if (sole !== undefined) createComponent(sole);
           break;
         }
+        case 'edit-image': {
+          const sole = selection.length === 1 ? selection[0] : undefined;
+          if (sole === undefined) break;
+          const node = store.nodes[sole];
+          if (node === undefined || node.type !== 'image' || node.locked === true) break;
+          void (async () => {
+            try {
+              let blob: Blob | null = null;
+              let mime = node.assetMetadata?.mime ?? 'image/png';
+              if (node.assetId !== undefined && store.assetStore.has(node.assetId)) {
+                blob = await store.assetStore.getSource(node.assetId);
+                mime = blob?.type || mime;
+              } else if (typeof node.src === 'string' && node.src.length > 0) {
+                const res = await fetch(node.src);
+                blob = await res.blob();
+                mime = blob.type || mime;
+              }
+              if (blob === null) {
+                notify('Image source is unavailable', 'error');
+                return;
+              }
+              setImageEditorState({
+                nodeId: node.id,
+                name: node.name || 'Image',
+                blob,
+                mime,
+              });
+            } catch (err) {
+              notify(err instanceof Error ? err.message : 'Could not open image editor', 'error');
+            }
+          })();
+          break;
+        }
         case 'add-to-assets': {
           // v50: file the selection's images into the document library. The
           // selection's ROOTS are walked like every other command, so a sole
@@ -6943,6 +6986,50 @@ export function EditorShell({
           onClose={() => setExportOpen(false)}
           onNotify={notify}
         />
+      ) : null}
+      {imageEditorState !== null ? (
+        <Suspense fallback={null}>
+          <LazyImageEditorModal
+            open
+            imageName={imageEditorState.name}
+            sourceBlob={imageEditorState.blob}
+            sourceMime={imageEditorState.mime}
+            onNotify={notify}
+            onClose={() => setImageEditorState(null)}
+            onApply={async (payload: ImageEditorApplyPayload) => {
+              const target = store.nodes[imageEditorState.nodeId];
+              if (target === undefined || target.type !== 'image') return;
+              const registered = await store.assetStore.register(payload.blob, {
+                mime: payload.mime,
+                width: payload.width,
+                height: payload.height,
+              });
+              const nextSize = computeDisplayDimensionsForCrop(
+                target.size.width,
+                target.size.height,
+                payload.oldWidth || payload.width,
+                payload.oldHeight || payload.height,
+                payload.width,
+                payload.height,
+              );
+              store.update(
+                target.id,
+                {
+                  assetId: registered.assetId,
+                  assetMetadata: {
+                    mime: registered.mime,
+                    byteLength: registered.byteLength,
+                    width: registered.width,
+                    height: registered.height,
+                  },
+                  src: undefined,
+                  size: nextSize,
+                },
+                'Edit Image',
+              );
+            }}
+          />
+        </Suspense>
       ) : null}
       <CommandPalette
         open={paletteOpen}
