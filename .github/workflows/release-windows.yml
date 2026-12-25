@@ -128,7 +128,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', env.VITE_APP_VERSION) }}
           releaseName: 'EcoCore Design Studio v__VERSION__'
           releaseBody: ${{ steps.relnotes.outputs.body }}
           releaseDraft: true
@@ -143,7 +143,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', env.VITE_APP_VERSION) }}
           releaseName: 'EcoCore Design Studio v__VERSION__'
           releaseBody: ${{ steps.relnotes.outputs.body }}
           releaseDraft: true
@@ -151,6 +151,28 @@ jobs:
           includeUpdaterJson: false
           tauriScript: npx tauri
           args: --bundles nsis
+
+      - name: Sync release notes if empty or placeholder
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', env.VITE_APP_VERSION) }}
+          REL_BODY: ${{ steps.relnotes.outputs.body }}
+        run: |
+          if [ -z "$REL_TAG" ] || [ -z "$REL_BODY" ]; then
+            exit 0
+          fi
+          EXISTING=$(gh release view "$REL_TAG" --repo "${{ github.repository }}" --json body -q .body 2>/dev/null || echo "__MISSING__")
+          if [ "$EXISTING" = "__MISSING__" ]; then
+            exit 0
+          fi
+          TRIMMED=$(printf '%s' "$EXISTING" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          if [ -z "$TRIMMED" ] || [ "$TRIMMED" = "Windows installer from the latest successful build." ]; then
+            echo "Updating placeholder release notes for $REL_TAG"
+            gh release edit "$REL_TAG" --repo "${{ github.repository }}" --notes "$REL_BODY"
+          else
+            echo "Keeping existing custom release notes for $REL_TAG"
+          fi
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4

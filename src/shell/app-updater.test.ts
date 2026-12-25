@@ -2,12 +2,16 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_UPDATE_REPOSITORY,
   compareVersions,
+  createUpdateInstallCoordinator,
   normalizeReleaseNotes,
   parseReleaseNotesBlocks,
   readCurrentAppVersion,
   readUpdateRepository,
   selectAvailableUpdate,
   selectCurrentReleaseSummary,
+  type AvailableAppUpdate,
+  type UpdateDownloadEvent,
+  type UpdateInstallState,
 } from './app-updater';
 
 describe('app-updater', () => {
@@ -130,5 +134,72 @@ describe('app-updater', () => {
     const currentSummary = selectCurrentReleaseSummary(releases, '0.2.0');
     expect(currentSummary?.tagName).toBe('v0.2.0');
     expect(currentSummary?.releaseNotes).toContain('Faster image rendering');
+  });
+
+  it('deduplicates concurrent installs across surfaces and blocks double launches', async () => {
+    const sampleUpdate: AvailableAppUpdate = {
+      version: '0.2.0',
+      tagName: 'v0.2.0',
+      releaseUrl: 'https://github.com/acme/studio/releases/tag/v0.2.0',
+      installerUrl: 'https://github.com/acme/studio/releases/download/v0.2.0/EcoCore_0.2.0_x64-setup.exe',
+      installerFileName: 'EcoCore_0.2.0_x64-setup.exe',
+      publishedAt: '2026-12-25T08:00:00Z',
+      releaseNotes: '- Fixed duplicate downloads',
+    };
+
+    let invokeCount = 0;
+    const controls: {
+      emitEvent: ((event: UpdateDownloadEvent) => void) | null;
+      finishDownload: (() => void) | null;
+      failDownload: ((error: Error) => void) | null;
+    } = {
+      emitEvent: null,
+      finishDownload: null,
+      failDownload: null,
+    };
+
+    const coordinator = createUpdateInstallCoordinator((_update, onEvent) => {
+      invokeCount += 1;
+      controls.emitEvent = onEvent;
+      return new Promise<void>((resolve, reject) => {
+        controls.finishDownload = resolve;
+        controls.failDownload = reject;
+      });
+    });
+
+    const settingsEvents: UpdateInstallState[] = [];
+    const badgeEvents: UpdateInstallState[] = [];
+    const unsubSettings = coordinator.subscribe((s) => settingsEvents.push(s));
+    const unsubBadge = coordinator.subscribe((s) => badgeEvents.push(s));
+
+    // Clicking Settings AND UpdateBadge at the same time runs only ONE download.
+    const first = coordinator.startInstall(sampleUpdate);
+    const second = coordinator.startInstall(sampleUpdate);
+    expect(invokeCount).toBe(1);
+    expect(first).toBe(second);
+
+    controls.emitEvent?.({ kind: 'progress', downloaded: 50, total: 100 });
+    expect(settingsEvents[settingsEvents.length - 1]?.progressPct).toBe(50);
+    expect(badgeEvents[badgeEvents.length - 1]?.progressPct).toBe(50);
+
+    // Simulated failure allows a clean retry.
+    controls.failDownload?.(new Error('Network interrupted'));
+    await first;
+    expect(coordinator.getState().phase).toBe('error');
+    expect(coordinator.getState().errorMsg).toContain('Network interrupted');
+
+    const retry = coordinator.startInstall(sampleUpdate);
+    expect(invokeCount).toBe(2);
+    controls.emitEvent?.({ kind: 'launching' });
+    controls.finishDownload?.();
+    await retry;
+    expect(coordinator.getState().phase).toBe('launching');
+
+    // Once launched, clicking again must NOT download or launch a second installer.
+    await coordinator.startInstall(sampleUpdate);
+    expect(invokeCount).toBe(2);
+
+    unsubSettings();
+    unsubBadge();
   });
 });

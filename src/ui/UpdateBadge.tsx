@@ -12,24 +12,27 @@ import {
   UPDATE_AVAILABLE_EVENT,
   checkForAppUpdate,
   cleanupStaleUpdateFiles,
-  downloadAndInstallUpdate,
   getLastAvailableUpdate,
+  getUpdateInstallState,
   openExternalUpdateUrl,
+  startSharedUpdateInstall,
+  subscribeUpdateInstallState,
   type AvailableAppUpdate,
+  type UpdateInstallState,
 } from '../shell/app-updater';
-import { formatInvokeError, isTauriRuntime } from '../shell/native-project-file';
+import { isTauriRuntime } from '../shell/native-project-file';
 import { openWhatsNewDialog } from './WhatsNewDialog';
 
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
-type UpdatePhase = 'available' | 'downloading' | 'launching' | 'error';
-
 export function UpdateBadge() {
   const [update, setUpdate] = useState<AvailableAppUpdate | null>(() => getLastAvailableUpdate());
-  const [phase, setPhase] = useState<UpdatePhase>('available');
-  const [progressPct, setProgressPct] = useState<number | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [installState, setInstallState] = useState<UpdateInstallState>(() =>
+    getUpdateInstallState(),
+  );
   const [dismissedTag, setDismissedTag] = useState<string | null>(null);
+
+  useEffect(() => subscribeUpdateInstallState(setInstallState), []);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -40,9 +43,6 @@ export function UpdateBadge() {
         const found = await checkForAppUpdate();
         if (cancelled) return;
         setUpdate(found);
-        if (found !== null) {
-          setPhase((prev) => (prev === 'downloading' || prev === 'launching' ? prev : 'available'));
-        }
       } catch {
         // Silent: background update checks must never interrupt offline work.
       }
@@ -56,7 +56,6 @@ export function UpdateBadge() {
       }
       setUpdate(detail);
       setDismissedTag(null);
-      setPhase((prev) => (prev === 'downloading' || prev === 'launching' ? prev : 'available'));
     };
 
     window.addEventListener(UPDATE_AVAILABLE_EVENT, onManualUpdate);
@@ -72,32 +71,24 @@ export function UpdateBadge() {
     };
   }, []);
 
-  const startInstall = useCallback(async () => {
-    if (update === null || phase === 'downloading' || phase === 'launching') return;
-    setPhase('downloading');
-    setProgressPct(0);
-    setErrorMsg(null);
-    try {
-      await downloadAndInstallUpdate(update, (event) => {
-        if (event.kind === 'progress') {
-          if (event.total !== null && event.total > 0) {
-            setProgressPct(Math.min(100, Math.round((event.downloaded / event.total) * 100)));
-          } else {
-            setProgressPct(null);
-          }
-        } else if (event.kind === 'launching') {
-          setProgressPct(100);
-          setPhase('launching');
-        }
-      });
-      setPhase('launching');
-    } catch (error) {
-      setErrorMsg(formatInvokeError(error));
-      setPhase('error');
-    }
-  }, [phase, update]);
+  const activeUpdate = installState.update ?? update;
+  const startInstall = useCallback(() => {
+    if (activeUpdate === null) return;
+    setDismissedTag(null);
+    void startSharedUpdateInstall(activeUpdate);
+  }, [activeUpdate]);
 
-  if (update === null || dismissedTag === update.tagName) return null;
+  if (activeUpdate === null) return null;
+
+  const isSameInstall = installState.update?.tagName === activeUpdate.tagName;
+  const phase =
+    isSameInstall && installState.phase !== 'idle' ? installState.phase : 'available';
+
+  if (phase === 'available' && dismissedTag === activeUpdate.tagName) return null;
+  if (phase !== 'downloading' && dismissedTag === activeUpdate.tagName) return null;
+
+  const progressPct = isSameInstall ? installState.progressPct : null;
+  const errorMsg = isSameInstall ? installState.errorMsg : null;
 
   return (
     <div
@@ -110,23 +101,23 @@ export function UpdateBadge() {
         <div className="update-badge-row">
           <button
             type="button"
-            onClick={() => void startInstall()}
+            onClick={startInstall}
             className="update-badge-trigger"
           >
             <ArrowDownCircle size={15} className="update-badge-icon" aria-hidden="true" />
             <span>Update available</span>
-            <span className="update-badge-pill">v{update.version}</span>
+            <span className="update-badge-pill">v{activeUpdate.version}</span>
           </button>
           <div className="update-badge-actions">
             <button
               type="button"
               onClick={() =>
                 openWhatsNewDialog({
-                  version: update.version,
-                  releaseNotes: update.releaseNotes,
-                  publishedAt: update.publishedAt,
-                  releaseUrl: update.releaseUrl,
-                  update,
+                  version: activeUpdate.version,
+                  releaseNotes: activeUpdate.releaseNotes,
+                  publishedAt: activeUpdate.publishedAt,
+                  releaseUrl: activeUpdate.releaseUrl,
+                  update: activeUpdate,
                 })
               }
               aria-label="Open What's New"
@@ -139,7 +130,7 @@ export function UpdateBadge() {
             </button>
             <button
               type="button"
-              onClick={() => setDismissedTag(update.tagName)}
+              onClick={() => setDismissedTag(activeUpdate.tagName)}
               aria-label="Dismiss update notification"
               className="update-badge-close"
             >
@@ -154,7 +145,7 @@ export function UpdateBadge() {
           <div className="update-badge-progress-head">
             <span className="about-updates-inline">
               <Loader2 size={13} className="updater-spin update-badge-icon" aria-hidden="true" />
-              <span>Downloading v{update.version}…</span>
+              <span>Downloading v{activeUpdate.version}…</span>
             </span>
             {progressPct !== null && <span className="update-badge-pct">{progressPct}%</span>}
           </div>
@@ -175,7 +166,7 @@ export function UpdateBadge() {
           </span>
           <button
             type="button"
-            onClick={() => setDismissedTag(update.tagName)}
+            onClick={() => setDismissedTag(activeUpdate.tagName)}
             aria-label="Dismiss update notification"
             className="update-badge-close"
           >
@@ -192,7 +183,7 @@ export function UpdateBadge() {
             </span>
             <button
               type="button"
-              onClick={() => setDismissedTag(update.tagName)}
+              onClick={() => setDismissedTag(activeUpdate.tagName)}
               aria-label="Dismiss update notification"
               className="update-badge-close"
             >
@@ -202,7 +193,7 @@ export function UpdateBadge() {
           <div className="update-badge-actions">
             <button
               type="button"
-              onClick={() => void startInstall()}
+              onClick={startInstall}
               className="update-badge-action"
             >
               <RefreshCw size={11} aria-hidden="true" />
@@ -210,7 +201,7 @@ export function UpdateBadge() {
             </button>
             <button
               type="button"
-              onClick={() => void openExternalUpdateUrl(update.releaseUrl)}
+              onClick={() => void openExternalUpdateUrl(activeUpdate.releaseUrl)}
               className="update-badge-link"
             >
               <ExternalLink size={11} aria-hidden="true" />

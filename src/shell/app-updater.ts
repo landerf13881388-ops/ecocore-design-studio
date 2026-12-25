@@ -29,6 +29,15 @@ export type UpdateDownloadEvent =
   | { readonly kind: 'progress'; readonly downloaded: number; readonly total: number | null }
   | { readonly kind: 'launching' };
 
+export type UpdateInstallPhase = 'idle' | 'downloading' | 'launching' | 'error';
+
+export interface UpdateInstallState {
+  readonly phase: UpdateInstallPhase;
+  readonly update: AvailableAppUpdate | null;
+  readonly progressPct: number | null;
+  readonly errorMsg: string | null;
+}
+
 interface GitHubReleaseAsset {
   readonly name?: unknown;
   readonly browser_download_url?: unknown;
@@ -382,4 +391,138 @@ export async function cleanupStaleUpdateFiles(): Promise<number> {
   } catch {
     return 0;
   }
+}
+
+function formatUpdateError(error: unknown): string {
+  if (typeof error === 'string' && error.trim().length > 0) return error.trim();
+  if (error instanceof Error && error.message.trim().length > 0) return error.message.trim();
+  return 'Update download failed.';
+}
+
+export interface UpdateInstallCoordinator {
+  readonly getState: () => UpdateInstallState;
+  readonly subscribe: (listener: (state: UpdateInstallState) => void) => () => void;
+  readonly startInstall: (update: AvailableAppUpdate) => Promise<void>;
+  readonly resetError: () => void;
+}
+
+const IDLE_INSTALL_STATE: UpdateInstallState = {
+  phase: 'idle',
+  update: null,
+  progressPct: null,
+  errorMsg: null,
+};
+
+/**
+ * Single-flight coordinator ensuring only one installer download/launch can
+ * run at a time across every UI surface (Settings, UpdateBadge, What's New).
+ */
+export function createUpdateInstallCoordinator(
+  runDownload: (
+    update: AvailableAppUpdate,
+    onEvent: (event: UpdateDownloadEvent) => void,
+  ) => Promise<void>,
+): UpdateInstallCoordinator {
+  let state: UpdateInstallState = IDLE_INSTALL_STATE;
+  let activePromise: Promise<void> | null = null;
+  const listeners = new Set<(next: UpdateInstallState) => void>();
+
+  const setState = (next: UpdateInstallState): void => {
+    state = next;
+    for (const listener of listeners) {
+      listener(state);
+    }
+  };
+
+  return {
+    getState: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    startInstall: (update) => {
+      if (activePromise !== null) return activePromise;
+      if (state.phase === 'launching' && state.update?.tagName === update.tagName) {
+        return Promise.resolve();
+      }
+      broadcastAvailableUpdate(update);
+      setState({
+        phase: 'downloading',
+        update,
+        progressPct: 0,
+        errorMsg: null,
+      });
+
+      const task = (async () => {
+        try {
+          await runDownload(update, (event) => {
+            if (event.kind === 'progress') {
+              const progressPct =
+                event.total !== null && event.total > 0
+                  ? Math.min(100, Math.round((event.downloaded / event.total) * 100))
+                  : null;
+              setState({
+                phase: 'downloading',
+                update,
+                progressPct,
+                errorMsg: null,
+              });
+            } else if (event.kind === 'launching') {
+              setState({
+                phase: 'launching',
+                update,
+                progressPct: 100,
+                errorMsg: null,
+              });
+            }
+          });
+          setState({
+            phase: 'launching',
+            update,
+            progressPct: 100,
+            errorMsg: null,
+          });
+        } catch (error) {
+          setState({
+            phase: 'error',
+            update,
+            progressPct: null,
+            errorMsg: formatUpdateError(error),
+          });
+        } finally {
+          activePromise = null;
+        }
+      })();
+
+      activePromise = task;
+      return task;
+    },
+    resetError: () => {
+      if (state.phase === 'error') {
+        setState(IDLE_INSTALL_STATE);
+      }
+    },
+  };
+}
+
+const sharedInstallCoordinator = createUpdateInstallCoordinator(downloadAndInstallUpdate);
+
+export function getUpdateInstallState(): UpdateInstallState {
+  return sharedInstallCoordinator.getState();
+}
+
+export function subscribeUpdateInstallState(
+  listener: (state: UpdateInstallState) => void,
+): () => void {
+  return sharedInstallCoordinator.subscribe(listener);
+}
+
+export function startSharedUpdateInstall(update: AvailableAppUpdate): Promise<void> {
+  return sharedInstallCoordinator.startInstall(update);
+}
+
+export function resetSharedUpdateInstallError(): void {
+  sharedInstallCoordinator.resetError();
 }

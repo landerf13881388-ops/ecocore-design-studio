@@ -5,7 +5,7 @@ use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::ipc::Channel;
@@ -22,6 +22,15 @@ pub struct NativeHttpState {
   client: Mutex<Option<Client>>,
   streams: Arc<Mutex<HashMap<String, tauri::async_runtime::JoinHandle<()>>>>,
   next_stream_id: AtomicU64,
+  install_in_progress: Arc<AtomicBool>,
+}
+
+struct InstallLockGuard(Arc<AtomicBool>);
+
+impl Drop for InstallLockGuard {
+  fn drop(&mut self) {
+    self.0.store(false, Ordering::SeqCst);
+  }
 }
 
 impl NativeHttpState {
@@ -444,6 +453,15 @@ pub async fn native_download_and_launch_installer(
   file_name: String,
   on_event: Channel<NativeUpdateDownloadEvent>,
 ) -> Result<(), String> {
+  let lock_flag = Arc::clone(&state.install_in_progress);
+  if lock_flag
+    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+    .is_err()
+  {
+    return Err("An update download is already in progress.".to_owned());
+  }
+  let _install_guard = InstallLockGuard(lock_flag);
+
   let parsed = Url::parse(url.trim()).map_err(|error| format!("Invalid update URL: {error}"))?;
   if !is_allowed_update_url(&parsed) {
     return Err("Updates may only be downloaded over HTTPS from GitHub Releases.".to_owned());

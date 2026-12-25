@@ -10,17 +10,21 @@ import {
 } from 'lucide-react';
 import { PRODUCT_DISPLAY_NAME } from '../app/product';
 import {
+  UPDATE_AVAILABLE_EVENT,
   broadcastAvailableUpdate,
   checkForAppUpdate,
-  downloadAndInstallUpdate,
   formatReleaseDate,
   getLastAvailableUpdate,
   getLastReleaseSummary,
+  getUpdateInstallState,
   openExternalUpdateUrl,
   readCurrentAppVersion,
   readUpdateRepository,
+  startSharedUpdateInstall,
+  subscribeUpdateInstallState,
   type AvailableAppUpdate,
   type ReleaseSummary,
+  type UpdateInstallState,
 } from '../shell/app-updater';
 import { formatInvokeError, isTauriRuntime } from '../shell/native-project-file';
 import { ReleaseNotesView } from './ReleaseNotesView';
@@ -159,15 +163,54 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
   const [prefs, updatePrefs] = useStudioPreferences();
   const [shortcutFilter, setShortcutFilter] = useState('');
   const [updateState, setUpdateState] = useState<AboutUpdateState>({ kind: 'idle' });
+  const [installState, setInstallState] = useState<UpdateInstallState>(() =>
+    getUpdateInstallState(),
+  );
   const [currentRelease, setCurrentRelease] = useState<ReleaseSummary | null>(() =>
     getLastReleaseSummary(),
   );
+
+  useEffect(() => subscribeUpdateInstallState(setInstallState), []);
+
+  useEffect(() => {
+    const onUpdateBroadcast = (event: Event) => {
+      const detail = (event as CustomEvent<AvailableAppUpdate | null>).detail;
+      if (detail !== null && detail !== undefined) {
+        setUpdateState((prev) =>
+          prev.kind === 'checking' ? prev : { kind: 'available', update: detail },
+        );
+      }
+    };
+    window.addEventListener(UPDATE_AVAILABLE_EVENT, onUpdateBroadcast);
+    return () => window.removeEventListener(UPDATE_AVAILABLE_EVENT, onUpdateBroadcast);
+  }, []);
+
+  useEffect(() => {
+    if (installState.phase === 'downloading' && installState.update !== null) {
+      setUpdateState({
+        kind: 'downloading',
+        update: installState.update,
+        progressPct: installState.progressPct,
+      });
+    } else if (installState.phase === 'launching' && installState.update !== null) {
+      setUpdateState({ kind: 'launching', update: installState.update });
+    } else if (installState.phase === 'error' && installState.update !== null) {
+      setUpdateState({
+        kind: 'error',
+        message: installState.errorMsg ?? 'Update download failed.',
+        update: installState.update,
+      });
+    }
+  }, [installState]);
 
   const wasOpenRef = useRef(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   const handleCheckForUpdates = useCallback(async () => {
+    if (installState.phase === 'downloading' || installState.phase === 'launching') {
+      return;
+    }
     if (!isTauriRuntime()) {
       setUpdateState({ kind: 'web-only' });
       return;
@@ -189,26 +232,10 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
     } catch (error) {
       setUpdateState({ kind: 'error', message: formatInvokeError(error), update: null });
     }
-  }, [appVersion, updateRepository]);
+  }, [appVersion, installState.phase, updateRepository]);
 
-  const handleInstallUpdate = useCallback(async (update: AvailableAppUpdate) => {
-    setUpdateState({ kind: 'downloading', update, progressPct: 0 });
-    try {
-      await downloadAndInstallUpdate(update, (event) => {
-        if (event.kind === 'progress') {
-          const progressPct =
-            event.total !== null && event.total > 0
-              ? Math.min(100, Math.round((event.downloaded / event.total) * 100))
-              : null;
-          setUpdateState({ kind: 'downloading', update, progressPct });
-        } else if (event.kind === 'launching') {
-          setUpdateState({ kind: 'launching', update });
-        }
-      });
-      setUpdateState({ kind: 'launching', update });
-    } catch (error) {
-      setUpdateState({ kind: 'error', message: formatInvokeError(error), update });
-    }
+  const handleInstallUpdate = useCallback((update: AvailableAppUpdate) => {
+    void startSharedUpdateInstall(update);
   }, []);
 
   // Only initialize section & local snapshots when transitioning from closed -> open.
@@ -220,11 +247,26 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
       setWorkspaceBg(loadWorkspaceBackground());
       setShortcutFilter('');
       const cached = getLastAvailableUpdate();
+      const liveInstall = getUpdateInstallState();
       setCurrentRelease(getLastReleaseSummary());
-      setUpdateState((prev) => {
-        if (prev.kind === 'downloading' || prev.kind === 'launching') return prev;
-        return cached !== null ? { kind: 'available', update: cached } : { kind: 'idle' };
-      });
+      setInstallState(liveInstall);
+      if (liveInstall.phase === 'downloading' && liveInstall.update !== null) {
+        setUpdateState({
+          kind: 'downloading',
+          update: liveInstall.update,
+          progressPct: liveInstall.progressPct,
+        });
+      } else if (liveInstall.phase === 'launching' && liveInstall.update !== null) {
+        setUpdateState({ kind: 'launching', update: liveInstall.update });
+      } else if (liveInstall.phase === 'error' && liveInstall.update !== null) {
+        setUpdateState({
+          kind: 'error',
+          message: liveInstall.errorMsg ?? 'Update download failed.',
+          update: liveInstall.update,
+        });
+      } else {
+        setUpdateState(cached !== null ? { kind: 'available', update: cached } : { kind: 'idle' });
+      }
     }
     wasOpenRef.current = open;
   }, [open, initialSection]);
@@ -757,7 +799,11 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                       <button
                         type="button"
                         data-testid="settings-check-updates"
-                        disabled={updateState.kind === 'checking' || updateState.kind === 'downloading'}
+                        disabled={
+                          updateState.kind === 'checking' ||
+                          updateState.kind === 'downloading' ||
+                          updateState.kind === 'launching'
+                        }
                         onClick={() => void handleCheckForUpdates()}
                         className="about-updates-btn"
                       >

@@ -11,14 +11,17 @@ import {
 import { PRODUCT_DISPLAY_NAME } from '../app/product';
 import {
   checkForAppUpdate,
-  downloadAndInstallUpdate,
   formatReleaseDate,
   getLastAvailableUpdate,
   getLastReleaseSummary,
+  getUpdateInstallState,
   openExternalUpdateUrl,
   readCurrentAppVersion,
   readUpdateRepository,
+  startSharedUpdateInstall,
+  subscribeUpdateInstallState,
   type AvailableAppUpdate,
+  type UpdateInstallState,
 } from '../shell/app-updater';
 import { formatInvokeError, isTauriRuntime } from '../shell/native-project-file';
 import { ReleaseNotesView } from './ReleaseNotesView';
@@ -94,16 +97,16 @@ function buildCurrentVersionFallback(): WhatsNewPayload {
   };
 }
 
-type InstallPhase = 'idle' | 'downloading' | 'launching' | 'error';
-
 export function WhatsNewDialog() {
   const [open, setOpen] = useState(false);
   const [payload, setPayload] = useState<WhatsNewPayload | null>(null);
   const [loadingNotes, setLoadingNotes] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
-  const [installPhase, setInstallPhase] = useState<InstallPhase>('idle');
-  const [progressPct, setProgressPct] = useState<number | null>(null);
-  const [installError, setInstallError] = useState<string | null>(null);
+  const [installState, setInstallState] = useState<UpdateInstallState>(() =>
+    getUpdateInstallState(),
+  );
+
+  useEffect(() => subscribeUpdateInstallState(setInstallState), []);
 
   const loadLiveNotes = useCallback(async (currentPayload: WhatsNewPayload) => {
     if (!isTauriRuntime()) return;
@@ -143,9 +146,6 @@ export function WhatsNewDialog() {
       writeLastSeenVersion(currentVersion);
     }
     setOpen(false);
-    setInstallPhase('idle');
-    setProgressPct(null);
-    setInstallError(null);
   }, [payload]);
 
   useEffect(() => {
@@ -153,9 +153,6 @@ export function WhatsNewDialog() {
       const custom = event as CustomEvent<WhatsNewPayload | undefined>;
       const next = custom.detail ?? buildCurrentVersionFallback();
       setPayload(next);
-      setInstallPhase('idle');
-      setProgressPct(null);
-      setInstallError(null);
       setFetchError(null);
       setOpen(true);
       if (isTauriRuntime() && next.releaseNotes === null) {
@@ -178,9 +175,6 @@ export function WhatsNewDialog() {
     const timer = window.setTimeout(() => {
       const initial = buildCurrentVersionFallback();
       setPayload(initial);
-      setInstallPhase('idle');
-      setProgressPct(null);
-      setInstallError(null);
       setFetchError(null);
       setOpen(true);
       if (initial.releaseNotes === null) {
@@ -207,33 +201,21 @@ export function WhatsNewDialog() {
     };
   }, [dismiss, open]);
 
-  const startInstall = useCallback(async () => {
+  const startInstall = useCallback(() => {
     const update = payload?.update ?? null;
-    if (update === null || installPhase === 'downloading' || installPhase === 'launching') return;
-    setInstallPhase('downloading');
-    setProgressPct(0);
-    setInstallError(null);
-    try {
-      await downloadAndInstallUpdate(update, (event) => {
-        if (event.kind === 'progress') {
-          if (event.total !== null && event.total > 0) {
-            setProgressPct(Math.min(100, Math.round((event.downloaded / event.total) * 100)));
-          } else {
-            setProgressPct(null);
-          }
-        } else if (event.kind === 'launching') {
-          setProgressPct(100);
-          setInstallPhase('launching');
-        }
-      });
-      setInstallPhase('launching');
-    } catch (error) {
-      setInstallError(formatInvokeError(error));
-      setInstallPhase('error');
-    }
-  }, [installPhase, payload]);
+    if (update === null) return;
+    void startSharedUpdateInstall(update);
+  }, [payload]);
 
   if (!open || payload === null) return null;
+
+  const isSameInstall =
+    payload.update !== null &&
+    payload.update !== undefined &&
+    installState.update?.tagName === payload.update.tagName;
+  const installPhase = isSameInstall ? installState.phase : 'idle';
+  const progressPct = isSameInstall ? installState.progressPct : null;
+  const installError = isSameInstall ? installState.errorMsg : null;
 
   const currentVersion = readCurrentAppVersion();
   const isUpdatePreview = payload.update !== null && payload.update !== undefined;
@@ -375,7 +357,7 @@ export function WhatsNewDialog() {
                   type="button"
                   className="about-updates-btn is-primary"
                   disabled={installPhase === 'downloading' || installPhase === 'launching'}
-                  onClick={() => void startInstall()}
+                  onClick={startInstall}
                   data-testid="whats-new-install"
                 >
                   {installPhase === 'downloading' ? (
