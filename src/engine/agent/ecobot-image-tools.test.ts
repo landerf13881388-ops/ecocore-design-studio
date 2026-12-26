@@ -78,6 +78,8 @@ describe('EcoBot image editing tools', () => {
     expect(prompt).toContain('trimTransparent');
     expect(prompt).toContain('fit_and_center_in_artboard');
     expect(prompt).toContain('confirmModelDownload');
+    expect(prompt).toContain('Do NOT chain unrequested edits');
+    expect(prompt).not.toContain('fillRatio: 0.78');
   });
 
   it('lists all image layers with metadata and Smart Subject cache status', async () => {

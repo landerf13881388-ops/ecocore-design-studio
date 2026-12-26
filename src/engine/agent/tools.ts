@@ -4045,7 +4045,7 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
             trimTransparent: {
               type: 'boolean',
               description:
-                'When true, tightly crops the image to the exact bounding box of its non-transparent character/subject pixels. Ideal right after background removal.',
+                'When true, tightly crops the image to the exact bounding box of its non-transparent character/subject pixels. Use ONLY when the user explicitly asks to crop/trim tightly to the subject.',
             },
             trimPaddingPercent: {
               type: 'number',
