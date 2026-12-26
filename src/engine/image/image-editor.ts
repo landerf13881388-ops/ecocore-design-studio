@@ -1345,4 +1345,62 @@ export function computeAutoAdjustments(
   };
 }
 
+/** Approximate one-time download size (MB) for the local Smart Subject neural model. */
+export const SMART_BG_MODEL_SIZE_MB = 45;
+
+/**
+ * Computes a tight normalized crop rectangle around non-transparent pixels in an RGBA buffer.
+ * Returns null if the image is completely transparent below `alphaThreshold`.
+ */
+export function computeAlphaBoundingBox(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  alphaThreshold = 16,
+  paddingPercent = 2,
+): NormalizedRect | null {
+  if (width < 1 || height < 1 || data.length < width * height * 4) {
+    return null;
+  }
+  const thresh = clamp(Math.round(alphaThreshold), 1, 254);
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+
+  for (let y = 0; y < height; y += 1) {
+    const rowOffset = y * width * 4;
+    for (let x = 0; x < width; x += 1) {
+      if (data[rowOffset + x * 4 + 3]! >= thresh) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  if (maxX < minX || maxY < minY) {
+    return null;
+  }
+
+  const contentW = maxX - minX + 1;
+  const contentH = maxY - minY + 1;
+  const padPct = clamp(paddingPercent, 0, 20);
+  const padPx = Math.round((Math.max(contentW, contentH) * padPct) / 100);
+
+  const px0 = Math.max(0, minX - padPx);
+  const py0 = Math.max(0, minY - padPx);
+  const px1 = Math.min(width - 1, maxX + padPx);
+  const py1 = Math.min(height - 1, maxY + padPx);
+
+  return clampNormalizedRect({
+    x: px0 / width,
+    y: py0 / height,
+    width: (px1 - px0 + 1) / width,
+    height: (py1 - py0 + 1) / height,
+  });
+}
+
+
 

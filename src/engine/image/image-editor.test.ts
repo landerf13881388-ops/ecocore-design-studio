@@ -5,6 +5,7 @@ import {
   IMAGE_FILTER_PRESETS,
   applyPixelEdits,
   clampNormalizedRect,
+  computeAlphaBoundingBox,
   computeAutoAdjustments,
   computeCropRectForAspect,
   computeDisplayDimensionsForCrop,
@@ -290,5 +291,34 @@ describe('image-editor engine', () => {
     const adj = computeAutoAdjustments(studio, w, h);
     expect(adj.exposure).toBeGreaterThanOrEqual(-14);
     expect(Math.abs(adj.brightness)).toBeLessThanOrEqual(12);
+  });
+
+  it('computes a tight normalized alpha bounding box with optional padding', () => {
+    const w = 100;
+    const h = 100;
+    const buf = new Uint8ClampedArray(w * h * 4);
+    // Subject box: x=[30..69], y=[20..79] (40x60)
+    for (let y = 20; y < 80; y += 1) {
+      for (let x = 30; x < 70; x += 1) {
+        const i = (y * w + x) * 4;
+        buf[i] = 200;
+        buf[i + 1] = 100;
+        buf[i + 2] = 50;
+        buf[i + 3] = 255;
+      }
+    }
+    const tight = computeAlphaBoundingBox(buf, w, h, 16, 0);
+    expect(tight).toEqual({ x: 0.3, y: 0.2, width: 0.4, height: 0.6 });
+
+    const padded = computeAlphaBoundingBox(buf, w, h, 16, 5);
+    expect(padded).not.toBeNull();
+    expect(padded!.x).toBeLessThan(0.3);
+    expect(padded!.y).toBeLessThan(0.2);
+    expect(padded!.width).toBeGreaterThan(0.4);
+    expect(padded!.height).toBeGreaterThan(0.6);
+
+    // Fully transparent returns null
+    const empty = new Uint8ClampedArray(20 * 20 * 4);
+    expect(computeAlphaBoundingBox(empty, 20, 20)).toBeNull();
   });
 });

@@ -253,6 +253,7 @@ export interface EcoBotWorkspaceBridge {
     readonly flowPattern: 'calculator' | 'counter' | 'login' | 'form' | 'chat' | 'events' | 'none';
   } | null>;
   readonly editImageLayer?: (request: EcoBotImageEditRequest) => Promise<EcoBotImageEditResult>;
+  readonly isSmartBgModelCached?: () => boolean;
 }
 
 export interface EcoBotImageEditRequest {
@@ -262,6 +263,8 @@ export interface EcoBotImageEditRequest {
   readonly adjustmentOverrides?: Partial<ImageAdjustments>;
   readonly autoAdjust?: boolean;
   readonly useSmartBg?: boolean;
+  readonly trimTransparent?: boolean;
+  readonly trimPaddingPercent?: number;
   readonly aspectRatio?: CropAspectId;
   readonly outputFormat?: ImageOutputFormat;
 }
@@ -277,6 +280,7 @@ export interface EcoBotImageEditResult {
   readonly mime?: string;
   readonly format?: ImageOutputFormat;
   readonly byteLength?: number;
+  readonly trimmedToSubject?: boolean;
   readonly appliedAdjustments?: ImageAdjustments;
 }
 

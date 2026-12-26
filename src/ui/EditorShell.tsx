@@ -195,6 +195,7 @@ import { useModesI18n } from './i18n-modes';
 import {
   CROP_ASPECT_PRESETS,
   clampNormalizedRect,
+  computeAlphaBoundingBox,
   computeAutoAdjustments,
   computeCropRectForAspect,
   computeDisplayDimensionsForCrop,
@@ -2687,6 +2688,13 @@ export function EditorShell({
         handleResetCodeFile(path);
       },
       syncCodeToDesign: (options) => handleSyncCodeToDesignRef.current(options),
+      isSmartBgModelCached: () => {
+        try {
+          return typeof window !== 'undefined' && window.localStorage.getItem('studio.smart-bg-model-cached.v1') === '1';
+        } catch {
+          return false;
+        }
+      },
       editImageLayer: async (req: EcoBotImageEditRequest): Promise<EcoBotImageEditResult> => {
         const target = store.nodes[req.nodeId];
         if (target === undefined || target.type !== 'image') {
@@ -2806,6 +2814,87 @@ export function EditorShell({
           }
         }
 
+        let trimmedToSubject = false;
+        if (req.trimTransparent) {
+          const trimUrl = URL.createObjectURL(blob);
+          const orientedCanvas = document.createElement('canvas');
+          try {
+            const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+              const el = new Image();
+              el.onload = () => resolve(el);
+              el.onerror = () => reject(new Error('Failed to decode image for subject trim.'));
+              el.src = trimUrl;
+            });
+            const srcW = img.naturalWidth || img.width || oldWidth;
+            const srcH = img.naturalHeight || img.height || oldHeight;
+            const maxDim = Math.max(srcW, srcH, 1);
+            const scale = Math.min(1, 1536 / maxDim);
+            const pw = Math.max(1, Math.round(srcW * scale));
+            const ph = Math.max(1, Math.round(srcH * scale));
+            const oriented = drawOrientedImage(img, pw, ph, finalState, orientedCanvas);
+            const ctx = orientedCanvas.getContext('2d', { willReadFrequently: true });
+            if (ctx !== null) {
+              if (smartMaskBlob !== null) {
+                const maskUrl = URL.createObjectURL(smartMaskBlob);
+                try {
+                  const maskImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+                    const el = new Image();
+                    el.onload = () => resolve(el);
+                    el.onerror = () => reject(new Error('Failed to decode mask for trim.'));
+                    el.src = maskUrl;
+                  });
+                  const maskCanvas = document.createElement('canvas');
+                  try {
+                    drawOrientedImage(maskImg, pw, ph, finalState, maskCanvas);
+                    const maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
+                    if (maskCtx !== null) {
+                      const maskData = maskCtx.getImageData(0, 0, oriented.width, oriented.height);
+                      const bbox = computeAlphaBoundingBox(
+                        maskData.data,
+                        oriented.width,
+                        oriented.height,
+                        16,
+                        req.trimPaddingPercent ?? 2,
+                      );
+                      if (bbox !== null) {
+                        finalState = { ...finalState, crop: bbox };
+                        trimmedToSubject = true;
+                      }
+                    }
+                  } finally {
+                    maskCanvas.width = 0;
+                    maskCanvas.height = 0;
+                  }
+                } finally {
+                  URL.revokeObjectURL(maskUrl);
+                }
+              } else {
+                const imgData = ctx.getImageData(0, 0, oriented.width, oriented.height);
+                const bbox = computeAlphaBoundingBox(
+                  imgData.data,
+                  oriented.width,
+                  oriented.height,
+                  16,
+                  req.trimPaddingPercent ?? 2,
+                );
+                if (bbox !== null) {
+                  finalState = { ...finalState, crop: bbox };
+                  trimmedToSubject = true;
+                }
+              }
+            }
+          } catch (err) {
+            return {
+              ok: false,
+              error: err instanceof Error ? err.message : 'Failed to compute subject bounding box.',
+            };
+          } finally {
+            orientedCanvas.width = 0;
+            orientedCanvas.height = 0;
+            URL.revokeObjectURL(trimUrl);
+          }
+        }
+
         const fmt = resolveOutputFormat(mime, finalState, req.outputFormat);
         const quality = fmt.format === 'jpeg' ? 0.92 : 0.94;
         let rendered: { blob: Blob; width: number; height: number };
@@ -2861,6 +2950,7 @@ export function EditorShell({
           mime: registered.mime,
           format: fmt.format,
           byteLength: registered.byteLength,
+          trimmedToSubject,
           appliedAdjustments,
         };
       },

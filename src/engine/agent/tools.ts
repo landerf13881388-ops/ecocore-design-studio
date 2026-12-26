@@ -68,6 +68,7 @@ import {
   DEFAULT_IMAGE_EDIT_STATE,
   FULL_CROP,
   IMAGE_FILTER_PRESETS,
+  SMART_BG_MODEL_SIZE_MB,
   clamp,
   clampAdjustments,
   clampNormalizedRect,
@@ -3683,13 +3684,19 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
       },
       execute: (ctx, _args, callId) => {
         const images = listImageNodes(ctx.store);
+        const smartBgModelCached = ctx.bridge.isSmartBgModelCached?.() === true;
         return okResult(
           callId,
           'list_images',
           images.length === 0
             ? 'No image layers found in this project.'
-            : `Found ${images.length} image layer(s).`,
-          { count: images.length, images },
+            : `Found ${images.length} image layer(s). Smart Subject model is ${smartBgModelCached ? 'already cached locally' : `not downloaded yet (~${SMART_BG_MODEL_SIZE_MB} MB one-time download)`}.`,
+          {
+            count: images.length,
+            images,
+            smartBgModelCached,
+            smartBgModelSizeMB: SMART_BG_MODEL_SIZE_MB,
+          },
         );
       },
     },
@@ -3698,7 +3705,7 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
         name: 'remove_image_background',
         category: 'design',
         description:
-          'Removes the background from an image layer and outputs a transparent PNG (undoable). Use engine "color" (default, instant Lab Delta-E keying) for clean/solid backgrounds, or engine "smart" (local neural segmentation) for portraits, products, and complex/busy backgrounds.',
+          'Removes the background from an image layer and outputs a transparent PNG (undoable). Two engines exist: "smart" (local neural segmentation for portraits, characters, products, and complex backgrounds — requires a one-time ~45 MB model download cached offline) and "color" (instant Lab Delta-E keying, zero download, best only for clean/solid uniform backgrounds). If engine is omitted and the Smart Subject model is already cached, "smart" is used automatically. If the Smart Subject model is NOT cached yet, this tool pauses and returns needsUserChoice/needsDownloadConsent so you can clearly explain both options and ask the user before downloading or degrading quality.',
         mutatesDocument: true,
         runningLabelFa: 'در حال حذف پس‌زمینه تصویر…',
         runningLabelEn: 'Removing image background…',
@@ -3715,7 +3722,12 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
               type: 'string',
               enum: ['color', 'smart'],
               description:
-                '"color" for fast perceptual Lab keying on solid backgrounds, "smart" for local neural subject segmentation on complex backgrounds.',
+                'Explicit engine choice. Omit if the user did not specify one so the tool uses Smart Subject when cached or prompts for choice/download when not cached.',
+            },
+            confirmModelDownload: {
+              type: 'boolean',
+              description:
+                'Set to true ONLY after the user has explicitly agreed to download the one-time ~45 MB Smart Subject model.',
             },
             mode: {
               type: 'string',
@@ -3757,7 +3769,53 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
         if (!target.ok) return errResult(callId, 'remove_image_background', target.error);
 
         const rawEngine = asString(args.engine)?.toLowerCase();
-        const engine: BgRemovalEngine = rawEngine === 'smart' ? 'smart' : 'color';
+        const explicitEngine: BgRemovalEngine | undefined =
+          rawEngine === 'smart' ? 'smart' : rawEngine === 'color' ? 'color' : undefined;
+        const smartCached = ctx.bridge.isSmartBgModelCached?.() === true;
+        const confirmedDownload = asBool(args.confirmModelDownload) === true;
+
+        if (explicitEngine === undefined && !smartCached) {
+          const msg =
+            `Background removal has two options and the Smart Subject model (~${SMART_BG_MODEL_SIZE_MB} MB one-time download) is not downloaded yet. ` +
+            'Ask the user which option they prefer in their language before running: ' +
+            '(1) Color Key — instant with no download, best only for clean solid/uniform backgrounds (can damage complex photos or characters); ' +
+            `(2) Smart Subject — accurate local AI cutout for people, characters, products, and complex backgrounds, requires a one-time ~${SMART_BG_MODEL_SIZE_MB} MB download cached offline.`;
+          return {
+            callId,
+            name: 'remove_image_background',
+            ok: false,
+            summary: msg,
+            error: msg,
+            data: {
+              needsUserChoice: true,
+              needsDownloadConsent: true,
+              smartBgModelCached: false,
+              modelSizeMB: SMART_BG_MODEL_SIZE_MB,
+              availableEngines: ['color', 'smart'],
+            },
+          };
+        }
+
+        if (explicitEngine === 'smart' && !smartCached && !confirmedDownload) {
+          const msg =
+            `The Smart Subject model (~${SMART_BG_MODEL_SIZE_MB} MB one-time download, cached locally for offline use) is not downloaded yet. ` +
+            'Ask the user for confirmation before downloading, and re-run with engine: "smart" and confirmModelDownload: true once they agree (or engine: "color" if they prefer no download).';
+          return {
+            callId,
+            name: 'remove_image_background',
+            ok: false,
+            summary: msg,
+            error: msg,
+            data: {
+              needsDownloadConsent: true,
+              smartBgModelCached: false,
+              modelSizeMB: SMART_BG_MODEL_SIZE_MB,
+              availableEngines: ['color', 'smart'],
+            },
+          };
+        }
+
+        const engine: BgRemovalEngine = explicitEngine ?? 'smart';
         const rawMode = asString(args.mode)?.toLowerCase();
         const mode: BgRemovalMode = rawMode === 'global' ? 'global' : 'connected';
 
@@ -3964,6 +4022,15 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
                 height: { type: 'number' },
               },
             },
+            trimTransparent: {
+              type: 'boolean',
+              description:
+                'When true, tightly crops the image to the exact bounding box of its non-transparent character/subject pixels. Ideal right after background removal.',
+            },
+            trimPaddingPercent: {
+              type: 'number',
+              description: 'Optional breathing padding percentage around trimmed subject bounds (0..20, default 2).',
+            },
             rotate: {
               type: 'number',
               enum: [0, 90, 180, 270],
@@ -4009,6 +4076,8 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
         const straighten = clamp(asNumber(args.straighten) ?? 0, -45, 45);
         const flipH = asBool(args.flipH) === true;
         const flipV = asBool(args.flipV) === true;
+        const trimTransparent = asBool(args.trimTransparent) === true;
+        const trimPaddingPercent = clamp(asNumber(args.trimPaddingPercent) ?? 2, 0, 20);
         const explicitCrop = parseNormalizedRectArg(args.crop);
         const rawAspect = asString(args.aspectRatio);
         const aspectRatio: CropAspectId | undefined =
@@ -4035,11 +4104,12 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
           cutouts,
         };
 
-        const resolvedAspect = explicitCrop === undefined ? aspectRatio : undefined;
+        const resolvedAspect = !trimTransparent && explicitCrop === undefined ? aspectRatio : undefined;
         const result = await ctx.bridge.editImageLayer({
           nodeId: target.nodeId,
-          label: 'EcoBot: Crop / Transform Image',
+          label: trimTransparent ? 'EcoBot: Crop Tight to Subject' : 'EcoBot: Crop / Transform Image',
           state,
+          ...(trimTransparent ? { trimTransparent: true, trimPaddingPercent } : {}),
           ...(resolvedAspect !== undefined ? { aspectRatio: resolvedAspect } : {}),
           ...(outputFormat !== undefined ? { outputFormat } : {}),
         });
@@ -4051,7 +4121,7 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
         return okResult(
           callId,
           'crop_or_transform_image',
-          `Transformed "${nodeName}" from ${result.oldWidth}×${result.oldHeight} to ${result.width}×${result.height}.`,
+          `Transformed "${nodeName}" from ${result.oldWidth}×${result.oldHeight} to ${result.width}×${result.height}${result.trimmedToSubject ? ' (tight-cropped to subject bounds)' : ''}.`,
           {
             nodeId: target.nodeId,
             oldWidth: result.oldWidth,
@@ -4062,9 +4132,201 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
             straighten,
             flipH,
             flipV,
-            aspectRatio: explicitCrop === undefined ? aspectRatio : undefined,
+            trimmedToSubject: result.trimmedToSubject === true,
+            aspectRatio: resolvedAspect,
             cutoutCount: cutouts.length,
             format: result.format,
+          },
+        );
+      },
+    },
+    {
+      declaration: {
+        name: 'fit_and_center_in_artboard',
+        category: 'design',
+        description:
+          'Deterministically scales and aligns any layer (especially images) inside its owning artboard or a specified artboard using exact math (undoable). Always use this instead of guessing x/y coordinates when asked to center, enlarge, fit, or align a layer inside an artboard.',
+        mutatesDocument: true,
+        runningLabelFa: 'در حال تنظیم اندازه و چیدمان وسط آرت‌بورد…',
+        runningLabelEn: 'Fitting & aligning layer in artboard…',
+        parameters: {
+          type: 'object',
+          properties: {
+            nodeId: {
+              type: 'string',
+              description: 'Optional layer ID or exact name. Defaults to the selected layer or sole image layer.',
+            },
+            artboardId: {
+              type: 'string',
+              description: 'Optional target artboard/frame ID or exact name. Defaults to the node parent artboard or first artboard.',
+            },
+            fit: {
+              type: 'string',
+              enum: ['contain', 'cover', 'none'],
+              description: 'Scaling mode keeping aspect ratio: "contain" (default when fillRatio is set), "cover", or "none".',
+            },
+            fillRatio: {
+              type: 'number',
+              description: 'Target fraction of the artboard (0.1..1.0, e.g. 0.78 to make the subject prominently fill 78% of the artboard).',
+            },
+            alignX: {
+              type: 'string',
+              enum: ['left', 'center', 'right'],
+              description: 'Horizontal alignment inside the artboard (default "center").',
+            },
+            alignY: {
+              type: 'string',
+              enum: ['top', 'center', 'bottom'],
+              description: 'Vertical alignment inside the artboard (default "center").',
+            },
+            padding: {
+              type: 'number',
+              description: 'Edge margin in pixels when aligned to left/right/top/bottom (default 0).',
+            },
+          },
+        },
+      },
+      execute: (ctx, args, callId) => {
+        const rawRef = asString(args.nodeId);
+        let nodeId: NodeId | undefined;
+        if (rawRef !== undefined) {
+          nodeId = resolveSceneNodeId(ctx.store, rawRef);
+          if (nodeId === undefined) {
+            return errResult(callId, 'fit_and_center_in_artboard', `Layer "${rawRef}" was not found.`);
+          }
+        } else {
+          const selected = ctx.bridge.getSelectedNodeIds?.() ?? [];
+          nodeId = selected.find((id) => ctx.store.nodes[id] !== undefined);
+          if (nodeId === undefined) {
+            const imgs = listImageNodes(ctx.store);
+            if (imgs.length === 1) {
+              nodeId = imgs[0]!.id as NodeId;
+            }
+          }
+        }
+        if (nodeId === undefined) {
+          return errResult(
+            callId,
+            'fit_and_center_in_artboard',
+            'Specify nodeId (or select a layer) to fit and align inside an artboard.',
+          );
+        }
+        const node = ctx.store.nodes[nodeId];
+        if (node === undefined) {
+          return errResult(callId, 'fit_and_center_in_artboard', 'Target layer does not exist.');
+        }
+        if (node.locked === true) {
+          return errResult(callId, 'fit_and_center_in_artboard', `Layer "${node.name}" is locked.`);
+        }
+
+        // Resolve target artboard/container
+        let containerId: NodeId | undefined;
+        const artboardRef = asString(args.artboardId);
+        if (artboardRef !== undefined) {
+          containerId = resolveSceneNodeId(ctx.store, artboardRef, { preferContainer: true });
+          if (containerId === undefined) {
+            return errResult(callId, 'fit_and_center_in_artboard', `Artboard "${artboardRef}" was not found.`);
+          }
+        } else if (node.parent !== null && node.parent !== ctx.store.document.rootId) {
+          containerId = node.parent;
+        } else {
+          const root = ctx.store.nodes[ctx.store.document.rootId];
+          containerId = root?.children.find((cid) => {
+            const c = ctx.store.nodes[cid];
+            return c !== undefined && c.type === 'frame' && c.isArtboard;
+          }) ?? root?.children.find((cid) => ctx.store.nodes[cid]?.type === 'frame');
+        }
+
+        const container = containerId !== undefined ? ctx.store.nodes[containerId] : undefined;
+        if (container === undefined) {
+          return errResult(callId, 'fit_and_center_in_artboard', 'No artboard or parent frame found to align inside.');
+        }
+
+        const containerW = Math.max(1, container.size.width);
+        const containerH = Math.max(1, container.size.height);
+        const curW = Math.max(1, node.size.width);
+        const curH = Math.max(1, node.size.height);
+
+        const rawRatio = asNumber(args.fillRatio);
+        const rawFit = asString(args.fit)?.toLowerCase();
+        const fitMode: 'contain' | 'cover' | 'none' =
+          rawFit === 'contain' || rawFit === 'cover' || rawFit === 'none'
+            ? rawFit
+            : rawRatio !== undefined
+              ? 'contain'
+              : 'none';
+        const fillRatio = clamp(rawRatio ?? 0.8, 0.1, 1);
+        const padding = Math.max(0, asNumber(args.padding) ?? 0);
+
+        let nextW = curW;
+        let nextH = curH;
+        if (fitMode !== 'none') {
+          const availW = Math.max(1, (containerW - padding * 2) * fillRatio);
+          const availH = Math.max(1, (containerH - padding * 2) * fillRatio);
+          const scaleX = availW / curW;
+          const scaleY = availH / curH;
+          const scale = fitMode === 'cover' ? Math.max(scaleX, scaleY) : Math.min(scaleX, scaleY);
+          nextW = Math.max(1, Math.round(curW * scale));
+          nextH = Math.max(1, Math.round(curH * scale));
+        }
+
+        const rawAlignX = asString(args.alignX)?.toLowerCase();
+        const alignX: 'left' | 'center' | 'right' =
+          rawAlignX === 'left' || rawAlignX === 'right' ? rawAlignX : 'center';
+        const rawAlignY = asString(args.alignY)?.toLowerCase();
+        const alignY: 'top' | 'bottom' | 'center' =
+          rawAlignY === 'top' || rawAlignY === 'bottom' ? rawAlignY : 'center';
+
+        const localX =
+          alignX === 'left'
+            ? padding
+            : alignX === 'right'
+              ? containerW - nextW - padding
+              : (containerW - nextW) / 2;
+        const localY =
+          alignY === 'top'
+            ? padding
+            : alignY === 'bottom'
+              ? containerH - nextH - padding
+              : (containerH - nextH) / 2;
+
+        // Compute coordinates in the node's own parent space
+        const isDirectChild = node.parent === container.id;
+        const nextX = Math.round(isDirectChild ? localX : container.position.x + localX);
+        const nextY = Math.round(isDirectChild ? localY : container.position.y + localY);
+
+        const before = {
+          x: Math.round(node.position.x),
+          y: Math.round(node.position.y),
+          width: Math.round(curW),
+          height: Math.round(curH),
+        };
+
+        ctx.store.update(
+          node.id,
+          {
+            position: { x: nextX, y: nextY },
+            size: { width: nextW, height: nextH },
+          },
+          'EcoBot: Fit & Center in Artboard',
+        );
+
+        return okResult(
+          callId,
+          'fit_and_center_in_artboard',
+          `Positioned "${node.name}" inside "${container.name}" (${containerW}×${containerH}) at (${nextX}, ${nextY}) with size ${nextW}×${nextH} [${alignX}/${alignY}, fit: ${fitMode}].`,
+          {
+            nodeId: node.id,
+            artboardId: container.id,
+            artboardName: container.name,
+            artboardWidth: Math.round(containerW),
+            artboardHeight: Math.round(containerH),
+            fit: fitMode,
+            fillRatio: fitMode === 'none' ? null : fillRatio,
+            alignX,
+            alignY,
+            before,
+            after: { x: nextX, y: nextY, width: nextW, height: nextH },
           },
         );
       },
