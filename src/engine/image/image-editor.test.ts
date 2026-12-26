@@ -5,6 +5,7 @@ import {
   IMAGE_FILTER_PRESETS,
   applyPixelEdits,
   clampNormalizedRect,
+  computeAutoAdjustments,
   computeCropRectForAspect,
   computeDisplayDimensionsForCrop,
   computeOutputDimensions,
@@ -14,6 +15,25 @@ import {
   rotateLeft,
   rotateRight,
 } from './image-editor';
+
+function fillImage(
+  width: number,
+  height: number,
+  fn: (x: number, y: number) => readonly [number, number, number, number],
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const i = (y * width + x) * 4;
+      const [r, g, b, a] = fn(x, y);
+      out[i] = r;
+      out[i + 1] = g;
+      out[i + 2] = b;
+      out[i + 3] = a;
+    }
+  }
+  return out;
+}
 
 describe('image-editor engine', () => {
   it('detects default image edit state as unchanged', () => {
@@ -120,5 +140,93 @@ describe('image-editor engine', () => {
       }).format,
     ).toBe('png');
     expect(resolveOutputFormat('image/webp', DEFAULT_IMAGE_EDIT_STATE).format).toBe('webp');
+  });
+
+  it('auto-enhances underexposed and overexposed images safely', () => {
+    const dark = fillImage(16, 16, (x) => {
+      const v = 18 + Math.round((x / 15) * 38);
+      return [v, v, v, 255];
+    });
+    const darkAdj = computeAutoAdjustments(dark, 16, 16);
+    expect(darkAdj.exposure).toBeGreaterThan(15);
+    expect(darkAdj.shadows).toBeGreaterThan(0);
+    expect(darkAdj.saturation).toBe(0);
+
+    const bright = fillImage(16, 16, (x) => {
+      const v = 205 + Math.round((x / 15) * 49);
+      return [v, v, v, 255];
+    });
+    const brightAdj = computeAutoAdjustments(bright, 16, 16);
+    expect(brightAdj.exposure).toBeLessThan(-10);
+    expect(brightAdj.highlights).toBeLessThan(0);
+  });
+
+  it('boosts contrast on hazy low-dynamic-range images and keeps balanced scenes calm', () => {
+    const hazy = fillImage(16, 16, (x) => {
+      const v = 105 + Math.round((x / 15) * 36);
+      return [v, v, v, 255];
+    });
+    const hazyAdj = computeAutoAdjustments(hazy, 16, 16);
+    expect(hazyAdj.contrast).toBeGreaterThan(15);
+
+    const balanced = fillImage(16, 16, (x) => {
+      const v = 18 + Math.round((x / 15) * 214);
+      return [v, v, v, 255];
+    });
+    const balancedAdj = computeAutoAdjustments(balanced, 16, 16);
+    expect(Math.abs(balancedAdj.exposure)).toBeLessThanOrEqual(8);
+    expect(Math.abs(balancedAdj.contrast)).toBeLessThanOrEqual(5);
+    expect(balancedAdj.temperature).toBe(0);
+    expect(balancedAdj.tint).toBe(0);
+  });
+
+  it('corrects warm and green color casts conservatively', () => {
+    const warm = fillImage(16, 16, (x) => {
+      const base = 70 + Math.round((x / 15) * 110);
+      return [Math.min(255, base + 22), base + 4, Math.max(0, base - 22), 255];
+    });
+    const warmAdj = computeAutoAdjustments(warm, 16, 16);
+    expect(warmAdj.temperature).toBeLessThan(-8);
+
+    const greenCast = fillImage(16, 16, (x) => {
+      const base = 70 + Math.round((x / 15) * 110);
+      return [Math.max(0, base - 10), Math.min(255, base + 22), Math.max(0, base - 10), 255];
+    });
+    const greenAdj = computeAutoAdjustments(greenCast, 16, 16);
+    expect(greenAdj.tint).toBeGreaterThan(8);
+  });
+
+  it('lifts vibrance on muted scenes without pushing already vivid images', () => {
+    const muted = fillImage(16, 16, (x, y) => {
+      const base = 60 + Math.round((x / 15) * 120);
+      return y % 2 === 0 ? [base + 14, base + 4, base - 8, 255] : [base - 8, base + 12, base + 6, 255];
+    });
+    const mutedAdj = computeAutoAdjustments(muted, 16, 16);
+    expect(mutedAdj.vibrance).toBeGreaterThan(5);
+    expect(mutedAdj.saturation).toBe(0);
+
+    const vivid = fillImage(16, 16, (x, y) =>
+      (x + y) % 2 === 0 ? [255, 20, 40, 255] : [20, 220, 255, 255],
+    );
+    const vividAdj = computeAutoAdjustments(vivid, 16, 16);
+    expect(vividAdj.vibrance).toBeLessThanOrEqual(0);
+  });
+
+  it('ignores transparent background pixels during analysis', () => {
+    // 80% pure black transparent background + 20% bright subject
+    const cutout = fillImage(20, 20, (x, y) => {
+      if (x >= 8 && x < 12 && y >= 0 && y < 20) {
+        return [225, 225, 225, 255];
+      }
+      return [0, 0, 0, 0];
+    });
+    const adj = computeAutoAdjustments(cutout, 20, 20);
+    // Subject is bright, so exposure must NOT lift upward due to transparent black pixels
+    expect(adj.exposure).toBeLessThan(0);
+
+    const allTransparent = fillImage(8, 8, () => [0, 0, 0, 0]);
+    expect(computeAutoAdjustments(allTransparent, 8, 8)).toEqual(
+      DEFAULT_IMAGE_EDIT_STATE.adjustments,
+    );
   });
 });

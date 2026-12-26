@@ -813,3 +813,323 @@ export function resolveOutputFormat(
   const ext = format === 'jpeg' ? 'jpg' : format;
   return { format, mime, ext };
 }
+
+function histogramPercentile(
+  hist: Uint32Array,
+  total: number,
+  fraction: number,
+): number {
+  if (total <= 0) return 0;
+  const target = Math.max(0, Math.min(total - 1, Math.floor(total * fraction)));
+  let acc = 0;
+  for (let i = 0; i < 256; i += 1) {
+    acc += hist[i]!;
+    if (acc > target) return i;
+  }
+  return 255;
+}
+
+function cleanInt(value: number, min: number, max: number): number {
+  const rounded = Math.round(clamp(value, min, max));
+  return rounded === 0 ? 0 : rounded;
+}
+
+function simulateToneValue(
+  lum: number,
+  exposureMult: number,
+  shadowsAmt: number,
+  highlightsAmt: number,
+  brightnessOffset = 0,
+): number {
+  let v = lum * exposureMult + brightnessOffset;
+  const lum01 = clamp(v / 255, 0, 1);
+  if (shadowsAmt !== 0) {
+    v += shadowsAmt * 72 * (1 - lum01) * (1 - lum01);
+  }
+  if (highlightsAmt !== 0) {
+    v += highlightsAmt * 72 * lum01 * lum01;
+  }
+  return clamp(v, 0, 255);
+}
+
+/**
+ * Pure, DOM-free perceptual auto-enhancer calibrated to the exact equations in
+ * `applyPixelEdits`. Analyzes opaque pixels only (alpha >= 24) to estimate
+ * balanced exposure, highlight recovery, shadow lift, contrast, conservative
+ * white balance (neutral-median with Shades-of-Gray p=6 fallback), natural
+ * vibrance, and gentle clarity sharpening without over-processing.
+ */
+export function computeAutoAdjustments(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  alphaMask?: Uint8Array | null,
+): ImageAdjustments {
+  const pixelCount = width * height;
+  if (pixelCount <= 0 || data.length < pixelCount * 4) {
+    return DEFAULT_ADJUSTMENTS;
+  }
+
+  const MAX_SAMPLES = 25000;
+  const stride = Math.max(1, Math.floor(pixelCount / MAX_SAMPLES));
+
+  const lumHist = new Uint32Array(256);
+  const neutralRHist = new Uint32Array(256);
+  const neutralGHist = new Uint32Array(256);
+  const neutralBHist = new Uint32Array(256);
+  const satHist = new Uint32Array(101);
+
+  let validCount = 0;
+  let clipLowCount = 0;
+  let clipHighCount = 0;
+  let neutralCount = 0;
+  let satCount = 0;
+  let satSum = 0;
+
+  // Shades-of-Gray (Minkowski p = 6) fallback accumulators
+  let sogR = 0;
+  let sogG = 0;
+  let sogB = 0;
+  let sogCount = 0;
+
+  for (let p = 0; p < pixelCount; p += stride) {
+    const i = p * 4;
+    const alpha =
+      alphaMask !== undefined && alphaMask !== null && p < alphaMask.length
+        ? alphaMask[p]!
+        : data[i + 3]!;
+    if (alpha < 24) continue;
+
+    const r = data[i]!;
+    const g = data[i + 1]!;
+    const b = data[i + 2]!;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const lumBin = lum < 0 ? 0 : lum > 255 ? 255 : Math.round(lum);
+    lumHist[lumBin]! += 1;
+    validCount += 1;
+
+    if (lum <= 6) clipLowCount += 1;
+    if (lum >= 249) clipHighCount += 1;
+
+    const maxC = Math.max(r, g, b);
+    const minC = Math.min(r, g, b);
+    const chroma = maxC > 1 ? (maxC - minC) / maxC : 0;
+
+    if (lum >= 24 && lum <= 240) {
+      const sat01 = (maxC - minC) / 255;
+      satSum += sat01;
+      satHist[Math.round(clamp(sat01 * 100, 0, 100))]! += 1;
+      satCount += 1;
+    }
+
+    if (lum >= 32 && lum <= 235 && chroma < 0.28) {
+      neutralRHist[r]! += 1;
+      neutralGHist[g]! += 1;
+      neutralBHist[b]! += 1;
+      neutralCount += 1;
+    }
+
+    if (lum >= 24 && lum <= 244) {
+      const rn = r / 255;
+      const gn = g / 255;
+      const bn = b / 255;
+      const r2 = rn * rn;
+      const g2 = gn * gn;
+      const b2 = bn * bn;
+      sogR += r2 * r2 * r2;
+      sogG += g2 * g2 * g2;
+      sogB += b2 * b2 * b2;
+      sogCount += 1;
+    }
+  }
+
+  if (validCount < 16) {
+    return DEFAULT_ADJUSTMENTS;
+  }
+
+  const p05 = histogramPercentile(lumHist, validCount, 0.05);
+  const p15 = histogramPercentile(lumHist, validCount, 0.15);
+  const p50 = histogramPercentile(lumHist, validCount, 0.5);
+  const p85 = histogramPercentile(lumHist, validCount, 0.85);
+  const p95 = histogramPercentile(lumHist, validCount, 0.95);
+  const p99 = histogramPercentile(lumHist, validCount, 0.99);
+  const clipLow = clipLowCount / validCount;
+  const clipHigh = clipHighCount / validCount;
+
+  // 1. Auto White Balance (conservative neutral-median, Shades-of-Gray fallback)
+  let temperature = 0;
+  let tint = 0;
+  let refR = 0;
+  let refG = 0;
+  let refB = 0;
+  let wbDamp = 0;
+
+  if (neutralCount >= Math.max(12, Math.floor(validCount * 0.04))) {
+    refR = histogramPercentile(neutralRHist, neutralCount, 0.5);
+    refG = histogramPercentile(neutralGHist, neutralCount, 0.5);
+    refB = histogramPercentile(neutralBHist, neutralCount, 0.5);
+    wbDamp = 0.48;
+  } else if (sogCount >= 16) {
+    refR = Math.pow(sogR / sogCount, 1 / 6) * 255;
+    refG = Math.pow(sogG / sogCount, 1 / 6) * 255;
+    refB = Math.pow(sogB / sogCount, 1 / 6) * 255;
+    wbDamp = 0.34;
+  }
+
+  if (wbDamp > 0) {
+    const rbCast = refR - refB;
+    if (Math.abs(rbCast) >= 5) {
+      // applyPixelEdits shifts (R - B) by +0.84 * temperature
+      temperature = cleanInt((-rbCast / 0.84) * wbDamp, -28, 28);
+    }
+    const gCast = refG - 0.5 * (refR + refB);
+    if (Math.abs(gCast) >= 3.5) {
+      // applyPixelEdits shifts (G - 0.5*(R+B)) by -0.48 * tint
+      tint = cleanInt((gCast / 0.48) * (wbDamp * 0.92), -22, 22);
+    }
+  }
+
+  // 2. Exposure (damped + p95/p99 highlight-safe so HDR scenes use shadow lift instead of clipping)
+  const currentMid = 0.65 * p50 + 0.35 * (0.5 * (p15 + p85));
+  const targetMid = 124;
+  let rawExp = 60 * Math.log2(targetMid / Math.max(12, currentMid)) * 0.62;
+  if (Math.abs(rawExp) < 3.5) rawExp = 0;
+  let exposure = clamp(rawExp, -38, 42);
+
+  if (exposure > 0 && p95 > 40) {
+    const guardLum = p99 > 205 ? 0.55 * p95 + 0.45 * p99 : p95;
+    const maxSafeMult = Math.max(1, 244 / guardLum);
+    const maxSafeExp = 60 * Math.log2(maxSafeMult);
+    exposure = Math.min(exposure, Math.max(0, maxSafeExp + 6));
+  }
+  exposure = cleanInt(exposure, -38, 42);
+  const expMult = Math.pow(2, exposure / 60);
+
+  const exp05 = clamp(p05 * expMult, 0, 255);
+  const exp15 = clamp(p15 * expMult, 0, 255);
+  const exp50 = clamp(p50 * expMult, 0, 255);
+  const exp95 = clamp(p95 * expMult, 0, 255);
+  const exp99 = clamp(p99 * expMult, 0, 255);
+
+  // 3. Highlights recovery (protects both broad p95 & specular p99 highlights) & gentle lift
+  let highlights = 0;
+  if (exp95 > 232 || clipHigh > 0.015) {
+    const over = Math.max(0, exp95 - 224) / 31;
+    highlights = cleanInt(-(over * 40 + clipHigh * 90), -58, 0);
+  } else if (exp99 > 238) {
+    const overSpec = (exp99 - 232) / 23;
+    highlights = cleanInt(-overSpec * 28, -32, 0);
+  } else if (exp95 < 200 && exp99 < 224 && exp50 > 65) {
+    highlights = cleanInt(((208 - exp95) / 55) * 20, 0, 20);
+  }
+
+  // 4. Shadows lift & rich black anchor
+  let shadows = 0;
+  if (exp05 < 26 || exp15 < 58 || clipLow > 0.02) {
+    const d05 = Math.max(0, 32 - exp05) / 32;
+    const d15 = Math.max(0, 64 - exp15) / 64;
+    shadows = cleanInt(d05 * 28 + d15 * 26 + clipLow * 65, 0, 52);
+  } else if (exp05 > 48 && exp15 > 82 && exp50 < 185) {
+    shadows = cleanInt(-((exp05 - 40) / 40) * 14, -14, 0);
+  }
+
+  const sAmt = shadows / 100;
+  const hAmt = highlights / 100;
+  const sim05 = simulateToneValue(p05, expMult, sAmt, hAmt);
+  const sim50 = simulateToneValue(p50, expMult, sAmt, hAmt);
+  const sim95 = simulateToneValue(p95, expMult, sAmt, hAmt);
+
+  // 5. Fine residual brightness trim
+  let brightness = 0;
+  const resErr = targetMid - sim50;
+  if (Math.abs(resErr) > 7) {
+    let brOff = clamp(resErr * 0.42, -16, 18);
+    if (sim95 + brOff > 246) brOff = Math.min(brOff, Math.max(0, 246 - sim95));
+    if (sim05 + brOff < 6) brOff = Math.max(brOff, Math.min(0, 6 - sim05));
+    brightness = cleanInt((brOff / 90) * 100, -18, 20);
+  }
+  const brOffFinal = (brightness / 100) * 90;
+  const final05 = simulateToneValue(p05, expMult, sAmt, hAmt, brOffFinal);
+  const final95 = simulateToneValue(p95, expMult, sAmt, hAmt, brOffFinal);
+
+  // 6. Adaptive Contrast from effective dynamic range
+  let contrast = 0;
+  const spread = final95 - final05;
+  if (spread < 182) {
+    const c = ((192 - spread) / 192) * 44;
+    contrast = Math.abs(c) < 3 ? 0 : cleanInt(c, 0, 38);
+  } else if (spread > 238 && (clipLow > 0.025 || clipHigh > 0.025)) {
+    contrast = cleanInt(-((spread - 234) / 25) * 14, -14, 0);
+  }
+
+  // 7. Natural Vibrance (leaves saturation at 0 so vivid tones & skin never clip)
+  let vibrance = 0;
+  if (satCount >= 16) {
+    const meanSat = satSum / satCount;
+    const p90Sat = histogramPercentile(satHist, satCount, 0.9) / 100;
+    if (p90Sat >= 0.04) {
+      if (meanSat < 0.34 && p90Sat < 0.72) {
+        const v = ((0.36 - meanSat) / 0.36) * 28 + Math.max(0, 0.65 - p90Sat) * 14;
+        vibrance = v < 3 ? 0 : cleanInt(v, 0, 28);
+      } else if (meanSat > 0.56 || p90Sat > 0.86) {
+        const v = -Math.max((meanSat - 0.56) * 22, (p90Sat - 0.86) * 35);
+        vibrance = Math.abs(v) < 3 ? 0 : cleanInt(v, -8, 0);
+      }
+    }
+  }
+
+  // 8. Gentle Clarity Sharpness via Laplacian edge energy
+  let sharpness = 0;
+  if (width >= 8 && height >= 8) {
+    const innerW = width - 2;
+    const innerH = height - 2;
+    const step = Math.max(1, Math.floor(Math.sqrt((innerW * innerH) / 6400)));
+    let lapSum = 0;
+    let lapCount = 0;
+    for (let y = 1; y < height - 1; y += step) {
+      for (let x = 1; x < width - 1; x += step) {
+        const idx = y * width + x;
+        const a =
+          alphaMask !== undefined && alphaMask !== null && idx < alphaMask.length
+            ? alphaMask[idx]!
+            : data[idx * 4 + 3]!;
+        if (a < 24) continue;
+        const ci = idx * 4;
+        const li = ci - 4;
+        const ri = ci + 4;
+        const ui = ci - width * 4;
+        const di = ci + width * 4;
+        const lc = 0.2126 * data[ci]! + 0.7152 * data[ci + 1]! + 0.0722 * data[ci + 2]!;
+        const ll = 0.2126 * data[li]! + 0.7152 * data[li + 1]! + 0.0722 * data[li + 2]!;
+        const lr = 0.2126 * data[ri]! + 0.7152 * data[ri + 1]! + 0.0722 * data[ri + 2]!;
+        const lu = 0.2126 * data[ui]! + 0.7152 * data[ui + 1]! + 0.0722 * data[ui + 2]!;
+        const ld = 0.2126 * data[di]! + 0.7152 * data[di + 1]! + 0.0722 * data[di + 2]!;
+        lapSum += Math.abs(4 * lc - ll - lr - lu - ld);
+        lapCount += 1;
+      }
+    }
+    if (lapCount >= 32) {
+      const avgLap = lapSum / lapCount;
+      if (avgLap >= 1.5 && avgLap < 20) {
+        sharpness = cleanInt((20 - avgLap) * 0.9, 0, 18);
+      }
+    }
+  }
+
+  return {
+    exposure,
+    brightness,
+    contrast,
+    highlights,
+    shadows,
+    saturation: 0,
+    vibrance,
+    temperature,
+    tint,
+    sharpness,
+    blur: 0,
+    vignette: 0,
+    fade: 0,
+  };
+}
+

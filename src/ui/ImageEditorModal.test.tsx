@@ -17,6 +17,13 @@ beforeAll(() => {
     rotate: () => {},
     scale: () => {},
     setTransform: () => {},
+    beginPath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    closePath: () => {},
+    stroke: () => {},
+    fill: () => {},
+    fillRect: () => {},
     getImageData: (_x: number, _y: number, w: number, h: number) => ({
       data: new Uint8ClampedArray(Math.max(1, w * h * 4)),
       width: w,
@@ -92,6 +99,15 @@ describe('Image Editor integration', () => {
       expect(copy.bgSmartConsentCancel.trim().length).toBeGreaterThan(0);
       expect(copy.bgSmartCancelRun.trim().length).toBeGreaterThan(0);
       expect(copy.loadingImageHint.trim().length).toBeGreaterThan(0);
+      expect(copy.zoomIn.trim().length).toBeGreaterThan(0);
+      expect(copy.zoomOut.trim().length).toBeGreaterThan(0);
+      expect(copy.zoomResetHint.trim().length).toBeGreaterThan(0);
+      expect(copy.autoEnhanceBtn.trim().length).toBeGreaterThan(0);
+      expect(copy.autoEnhanceHint.trim().length).toBeGreaterThan(0);
+      expect(copy.autoEnhancedNotice.trim().length).toBeGreaterThan(0);
+      expect(copy.formatOptions.png.desc.trim().length).toBeGreaterThan(0);
+      expect(copy.formatOptions.webp.desc.trim().length).toBeGreaterThan(0);
+      expect(copy.formatOptions.jpeg.disabledHint.trim().length).toBeGreaterThan(0);
     }
   });
 
@@ -282,6 +298,170 @@ describe('Image Editor integration', () => {
       globalThis.createImageBitmap = origCreateBitmap;
       HTMLCanvasElement.prototype.toBlob = origToBlob;
       globalThis.Image = origImage;
+    }
+  });
+
+  it('supports zoom controls/shortcuts, Auto Enhance, and custom format dropdown without native select', async () => {
+    const origImage = globalThis.Image;
+    const origImageData = globalThis.ImageData;
+    const origRaf = globalThis.requestAnimationFrame;
+
+    globalThis.Image = class {
+      naturalWidth = 400;
+      naturalHeight = 300;
+      width = 400;
+      height = 300;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      removeAttribute() {}
+      set src(_v: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    } as unknown as typeof Image;
+
+    if (typeof globalThis.ImageData === 'undefined') {
+      globalThis.ImageData = class {
+        data: Uint8ClampedArray;
+        width: number;
+        height: number;
+        constructor(data: Uint8ClampedArray, width: number, height: number) {
+          this.data = data;
+          this.width = width;
+          this.height = height;
+        }
+      } as unknown as typeof ImageData;
+    }
+
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    }) as typeof requestAnimationFrame;
+
+    const onClose = vi.fn();
+    const onNotify = vi.fn();
+    try {
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      const blob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' });
+      await act(async () => {
+        root?.render(
+          <ImageEditorModal
+            open
+            imageName="studio.png"
+            sourceBlob={blob}
+            sourceMime="image/png"
+            onApply={vi.fn()}
+            onClose={onClose}
+            onNotify={onNotify}
+          />,
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const dialog = document.body.querySelector('[data-testid="image-editor-modal"]');
+      expect(dialog).not.toBeNull();
+      // Zero native <select> elements inside the modal
+      expect(dialog?.querySelector('select')).toBeNull();
+
+      // Zoom UI & shortcuts
+      const fitBtn = dialog?.querySelector('[data-testid="zoom-fit-btn"]') as HTMLButtonElement | null;
+      const readout = dialog?.querySelector('[data-testid="zoom-readout"]') as HTMLButtonElement | null;
+      const zoomInBtn = dialog?.querySelector('[data-testid="zoom-in-btn"]') as HTMLButtonElement | null;
+      const zoomOutBtn = dialog?.querySelector('[data-testid="zoom-out-btn"]') as HTMLButtonElement | null;
+      expect(fitBtn?.getAttribute('aria-pressed')).toBe('true');
+      expect(readout?.textContent).toBe('100%');
+      await act(async () => {
+        zoomInBtn?.click();
+      });
+      expect(fitBtn?.getAttribute('aria-pressed')).toBe('false');
+      expect(readout?.textContent).toBe('125%');
+      await act(async () => {
+        zoomOutBtn?.click();
+      });
+      expect(readout?.textContent).toBe('100%');
+      await act(async () => {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', { code: 'Equal', key: '=', ctrlKey: true, bubbles: true, cancelable: true }),
+        );
+      });
+      expect(readout?.textContent).toBe('125%');
+      await act(async () => {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', { code: 'Minus', key: '-', ctrlKey: true, bubbles: true, cancelable: true }),
+        );
+      });
+      expect(readout?.textContent).toBe('100%');
+      await act(async () => {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', { code: 'Digit0', key: '0', ctrlKey: true, bubbles: true, cancelable: true }),
+        );
+      });
+      expect(fitBtn?.getAttribute('aria-pressed')).toBe('true');
+      await act(async () => {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', { code: 'Digit1', key: '1', ctrlKey: true, bubbles: true, cancelable: true }),
+        );
+      });
+      expect(fitBtn?.getAttribute('aria-pressed')).toBe('false');
+      expect(readout?.textContent).toBe('100%');
+
+      // Auto Enhance button commits lighting update and notifies user
+      const autoBtn = dialog?.querySelector('[data-testid="image-editor-auto-btn"]') as HTMLButtonElement | null;
+      expect(autoBtn).not.toBeNull();
+      expect(autoBtn?.disabled).toBe(false);
+      await act(async () => {
+        autoBtn?.click();
+      });
+      expect(onNotify).toHaveBeenCalledWith('Auto lighting applied', 'success');
+
+      // Custom format dropdown opens, Escape closes ONLY the menu, selecting WebP updates trigger
+      const trigger = dialog?.querySelector('[data-testid="format-dropdown-trigger"]') as HTMLButtonElement | null;
+      expect(trigger?.textContent).toContain('PNG');
+      await act(async () => {
+        trigger?.click();
+      });
+      expect(dialog?.querySelector('[data-testid="format-dropdown-menu"]')).not.toBeNull();
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+      expect(dialog?.querySelector('[data-testid="format-dropdown-menu"]')).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+
+      await act(async () => {
+        trigger?.click();
+      });
+      const webpOpt = dialog?.querySelector('[data-testid="format-option-webp"]') as HTMLButtonElement | null;
+      await act(async () => {
+        webpOpt?.click();
+      });
+      expect(dialog?.querySelector('[data-testid="format-dropdown-menu"]')).toBeNull();
+      expect(trigger?.textContent).toContain('WebP');
+
+      // Enabling Color Key transparency disables JPEG in custom menu
+      const tabs = [...(dialog?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])];
+      await act(async () => {
+        tabs[3]?.click();
+      });
+      await act(async () => {
+        (dialog?.querySelector('[data-testid="bg-engine-color"]') as HTMLButtonElement | null)?.click();
+      });
+      await act(async () => {
+        (dialog?.querySelector('[data-testid="bg-remove-toggle"]') as HTMLButtonElement | null)?.click();
+      });
+      await act(async () => {
+        trigger?.click();
+      });
+      const jpegOpt = dialog?.querySelector('[data-testid="format-option-jpeg"]') as HTMLButtonElement | null;
+      expect(jpegOpt?.disabled).toBe(true);
+    } finally {
+      globalThis.Image = origImage;
+      globalThis.ImageData = origImageData;
+      globalThis.requestAnimationFrame = origRaf;
     }
   });
 });

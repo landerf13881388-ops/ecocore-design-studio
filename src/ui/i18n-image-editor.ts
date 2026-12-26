@@ -22,6 +22,22 @@ export interface ImageEditorCopy {
   readonly formatLabel: string;
   readonly zoomFit: string;
   readonly zoom100: string;
+  readonly zoomIn: string;
+  readonly zoomOut: string;
+  readonly zoomResetHint: string;
+  readonly autoEnhanceBtn: string;
+  readonly autoEnhanceHint: string;
+  readonly autoEnhancedNotice: string;
+  readonly formatOptions: {
+    readonly png: { readonly label: string; readonly badge: string; readonly desc: string };
+    readonly webp: { readonly label: string; readonly badge: string; readonly desc: string };
+    readonly jpeg: {
+      readonly label: string;
+      readonly badge: string;
+      readonly desc: string;
+      readonly disabledHint: string;
+    };
+  };
   readonly filterIntensity: string;
   readonly transformTitle: string;
   readonly rotateLeft: string;
@@ -135,6 +151,22 @@ const EN: ImageEditorCopy = {
   formatLabel: 'Format',
   zoomFit: 'Fit',
   zoom100: '100%',
+  zoomIn: 'Zoom in (Ctrl++)',
+  zoomOut: 'Zoom out (Ctrl+-)',
+  zoomResetHint: 'Click to toggle Fit / 100% (Ctrl+0 / Ctrl+1)',
+  autoEnhanceBtn: 'Auto',
+  autoEnhanceHint: 'Analyze lighting, white balance & tone for natural enhancement',
+  autoEnhancedNotice: 'Auto lighting applied',
+  formatOptions: {
+    png: { label: 'PNG', badge: 'Lossless', desc: 'Crisp quality & transparency' },
+    webp: { label: 'WebP', badge: 'Modern', desc: 'Smaller file with alpha' },
+    jpeg: {
+      label: 'JPEG',
+      badge: 'Compact',
+      desc: 'Best for photos without transparency',
+      disabledHint: 'Disabled while transparency is active',
+    },
+  },
   filterIntensity: 'Intensity',
   transformTitle: 'Transform',
   rotateLeft: 'Rotate Left',
@@ -269,6 +301,22 @@ const FA: ImageEditorCopy = {
   formatLabel: 'فرمت',
   zoomFit: 'هم‌اندازه',
   zoom100: '۱۰۰٪',
+  zoomIn: 'بزرگ‌نمایی (Ctrl++)',
+  zoomOut: 'کوچک‌نمایی (Ctrl+-)',
+  zoomResetHint: 'برای جابه‌جایی بین هم‌اندازه و ۱۰۰٪ کلیک کنید (Ctrl+0 / Ctrl+1)',
+  autoEnhanceBtn: 'خودکار',
+  autoEnhanceHint: 'تحلیل هوشمند نورپردازی، تراز سفیدی و کنتراست برای بهترین نتیجه طبیعی',
+  autoEnhancedNotice: 'نورپردازی خودکار اعمال شد',
+  formatOptions: {
+    png: { label: 'PNG', badge: 'بدون افت', desc: 'کیفیت عالی با پشتیبانی شفافیت' },
+    webp: { label: 'WebP', badge: 'مدرن', desc: 'حجم کمتر با حفظ شفافیت' },
+    jpeg: {
+      label: 'JPEG',
+      badge: 'فشرده',
+      desc: 'مناسب عکس‌های بدون پس‌زمینه شفاف',
+      disabledHint: 'در زمان فعال بودن شفافیت غیرفعال است',
+    },
+  },
   filterIntensity: 'شدت فیلتر',
   transformTitle: 'تبدیل',
   rotateLeft: 'چرخش به چپ',
@@ -403,6 +451,22 @@ const AR: ImageEditorCopy = {
   formatLabel: 'الصيغة',
   zoomFit: 'ملاءمة',
   zoom100: '100%',
+  zoomIn: 'تكبير (Ctrl++)',
+  zoomOut: 'تصغير (Ctrl+-)',
+  zoomResetHint: 'انقر للتبديل بين الملاءمة و100% (Ctrl+0 / Ctrl+1)',
+  autoEnhanceBtn: 'تلقائي',
+  autoEnhanceHint: 'تحليل الإضاءة وتوازن اللون الأبيض والتباين لتحسين طبيعي متوازن',
+  autoEnhancedNotice: 'تم تطبيق الإضاءة التلقائية',
+  formatOptions: {
+    png: { label: 'PNG', badge: 'بدون فقدان', desc: 'جودة عالية مع دعم الشفافية' },
+    webp: { label: 'WebP', badge: 'حديث', desc: 'حجم أصغر مع شفافية' },
+    jpeg: {
+      label: 'JPEG',
+      badge: 'مضغوط',
+      desc: 'الأفضل للصور بدون شفافية',
+      disabledHint: 'غير متاح أثناء وجود شفافية',
+    },
+  },
   filterIntensity: 'الشدة',
   transformTitle: 'تحويل',
   rotateLeft: 'تدوير يساراً',
@@ -537,6 +601,22 @@ const ZH: ImageEditorCopy = {
   formatLabel: '格式',
   zoomFit: '适应',
   zoom100: '100%',
+  zoomIn: '放大 (Ctrl++)',
+  zoomOut: '缩小 (Ctrl+-)',
+  zoomResetHint: '点击切换适应 / 100% (Ctrl+0 / Ctrl+1)',
+  autoEnhanceBtn: '自动',
+  autoEnhanceHint: '智能分析光影、白平衡与对比度，呈现自然通透效果',
+  autoEnhancedNotice: '已应用自动光影优化',
+  formatOptions: {
+    png: { label: 'PNG', badge: '无损', desc: '高清画质并支持透明通道' },
+    webp: { label: 'WebP', badge: '轻量', desc: '体积更小并保留透明' },
+    jpeg: {
+      label: 'JPEG',
+      badge: '紧凑',
+      desc: '适合无透明区域的照片',
+      disabledHint: '包含透明区域时不可用',
+    },
+  },
   filterIntensity: '强度',
   transformTitle: '变换',
   rotateLeft: '向左旋转',
@@ -671,6 +751,22 @@ const KO: ImageEditorCopy = {
   formatLabel: '형식',
   zoomFit: '맞춤',
   zoom100: '100%',
+  zoomIn: '확대 (Ctrl++)',
+  zoomOut: '축소 (Ctrl+-)',
+  zoomResetHint: '클릭하여 맞춤 / 100% 전환 (Ctrl+0 / Ctrl+1)',
+  autoEnhanceBtn: '자동',
+  autoEnhanceHint: '조명·화이트밸런스·톤을 분석해 자연스럽게 보정합니다',
+  autoEnhancedNotice: '자동 조명이 적용됨',
+  formatOptions: {
+    png: { label: 'PNG', badge: '무손실', desc: '선명한 화질 및 투명 배경 지원' },
+    webp: { label: 'WebP', badge: '최적화', desc: '투명도 유지 및 작은 용량' },
+    jpeg: {
+      label: 'JPEG',
+      badge: '압축',
+      desc: '투명도가 없는 사진에 적합',
+      disabledHint: '투명 영역이 있을 때는 사용할 수 없음',
+    },
+  },
   filterIntensity: '강도',
   transformTitle: '변형',
   rotateLeft: '왼쪽 회전',
@@ -805,6 +901,22 @@ const RU: ImageEditorCopy = {
   formatLabel: 'Формат',
   zoomFit: 'Вписать',
   zoom100: '100%',
+  zoomIn: 'Увеличить (Ctrl++)',
+  zoomOut: 'Уменьшить (Ctrl+-)',
+  zoomResetHint: 'Нажмите для переключения Вписать / 100% (Ctrl+0 / Ctrl+1)',
+  autoEnhanceBtn: 'Авто',
+  autoEnhanceHint: 'Анализ света, баланса белого и контраста для естественного улучшения',
+  autoEnhancedNotice: 'Применено автоосвещение',
+  formatOptions: {
+    png: { label: 'PNG', badge: 'Без потерь', desc: 'Чёткое качество и прозрачность' },
+    webp: { label: 'WebP', badge: 'Современный', desc: 'Меньший размер с альфа-каналом' },
+    jpeg: {
+      label: 'JPEG',
+      badge: 'Сжатый',
+      desc: 'Лучше для фото без прозрачности',
+      disabledHint: 'Недоступен при наличии прозрачности',
+    },
+  },
   filterIntensity: 'Сила',
   transformTitle: 'Преобразование',
   rotateLeft: 'Повернуть влево',

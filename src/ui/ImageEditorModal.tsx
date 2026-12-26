@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   Brush,
   Check,
+  ChevronDown,
   Crop,
   Download,
   Eraser,
@@ -10,7 +11,9 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   Layers,
+  Minus,
   Pipette,
+  Plus,
   Redo2,
   RotateCcw,
   RotateCw,
@@ -34,6 +37,7 @@ import {
   clamp,
   clampNormalizedRect,
   compositeAlphaAndDefringe,
+  computeAutoAdjustments,
   computeAutoBgMatte,
   computeCropRectForAspect,
   computeImageHistogram,
@@ -96,6 +100,11 @@ export interface ImageEditorModalProps {
 type EditorTab = 'adjust' | 'filters' | 'crop' | 'bg' | 'erase';
 type CropHandle = 'move' | 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 type BgTool = 'none' | 'pick' | 'keep' | 'erase';
+
+const ZOOM_PRESETS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4] as const;
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 4;
+const FORMAT_ORDER: readonly ImageOutputFormat[] = ['png', 'webp', 'jpeg'];
 
 interface SliderDef {
   readonly key: keyof ImageAdjustments;
@@ -371,10 +380,12 @@ export function ImageEditorModal({
   const [smartError, setSmartError] = useState<string | null>(null);
   const [smartConsentOpen, setSmartConsentOpen] = useState(false);
 
-  const [zoomMode, setZoomMode] = useState<'fit' | '100'>('fit');
+  const [zoomScale, setZoomScale] = useState<number | 'fit'>('fit');
   const [outputFormat, setOutputFormat] = useState<ImageOutputFormat>(() =>
     sourceMime === 'image/webp' ? 'webp' : 'png',
   );
+  const [formatMenuOpen, setFormatMenuOpen] = useState(false);
+  const [formatFocusIdx, setFormatFocusIdx] = useState(0);
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -411,6 +422,9 @@ export function ImageEditorModal({
   const scratchRef = useRef<Uint8ClampedArray | null>(null);
 
   const stageAreaRef = useRef<HTMLDivElement | null>(null);
+  const formatDropdownRef = useRef<HTMLDivElement | null>(null);
+  const formatMenuOpenRef = useRef(formatMenuOpen);
+  formatMenuOpenRef.current = formatMenuOpen;
   const smartMaskImgRef = useRef<HTMLImageElement | null>(null);
   const smartMaskOrientedRef = useRef<HTMLCanvasElement | null>(null);
   const smartMaskCropRef = useRef<HTMLCanvasElement | null>(null);
@@ -586,7 +600,8 @@ export function ImageEditorModal({
     setSmartPercent(0);
     setSmartError(null);
     setSmartConsentOpen(false);
-    setZoomMode('fit');
+    setZoomScale('fit');
+    setFormatMenuOpen(false);
     setOutputFormat(sourceMime === 'image/webp' ? 'webp' : 'png');
     setRendering(false);
     setLoadError(null);
@@ -959,6 +974,95 @@ export function ImageEditorModal({
     smartMaskVersion,
   ]);
 
+  const orientedOrig = useMemo(
+    () => computeOrientedDimensions(origSize.width, origSize.height, editState.rotate),
+    [origSize.width, origSize.height, editState.rotate],
+  );
+
+  const outputDims = useMemo(
+    () => computeOutputDimensions(origSize.width, origSize.height, editState.rotate, editState.crop),
+    [origSize.width, origSize.height, editState.rotate, editState.crop],
+  );
+
+  const resolveCurrentNumericZoom = useCallback((): number => {
+    if (zoomScale !== 'fit') return zoomScale;
+    const preview = previewCanvasRef.current;
+    if (preview !== null && outputDims.width > 0) {
+      const rect = preview.getBoundingClientRect();
+      if (rect.width > 1) {
+        return clamp(rect.width / outputDims.width, MIN_ZOOM, MAX_ZOOM);
+      }
+    }
+    return 1;
+  }, [zoomScale, outputDims.width]);
+
+  const handleZoomStep = useCallback(
+    (direction: 1 | -1) => {
+      const current = resolveCurrentNumericZoom();
+      if (direction === 1) {
+        const next = ZOOM_PRESETS.find((p) => p > current + 0.02) ?? MAX_ZOOM;
+        setZoomScale(next);
+      } else {
+        let prevPreset: number = MIN_ZOOM;
+        for (let i = ZOOM_PRESETS.length - 1; i >= 0; i -= 1) {
+          if (ZOOM_PRESETS[i]! < current - 0.02) {
+            prevPreset = ZOOM_PRESETS[i]!;
+            break;
+          }
+        }
+        setZoomScale(prevPreset);
+      }
+    },
+    [resolveCurrentNumericZoom],
+  );
+
+  const handleZoomToggle = useCallback(() => {
+    setZoomScale((prev) => (prev === 'fit' ? 1 : 'fit'));
+  }, []);
+
+  // Close custom format dropdown on outside pointer click
+  useEffect(() => {
+    if (!formatMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const root = formatDropdownRef.current;
+      if (root !== null && !root.contains(event.target as Node)) {
+        setFormatMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  }, [formatMenuOpen]);
+
+  // Ctrl/Cmd + mouse wheel smooth zoom on stage
+  useEffect(() => {
+    if (!open || loading || loadError !== null) return;
+    const stageEl = stageAreaRef.current;
+    if (stageEl === null) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
+      setZoomScale((prev) => {
+        const base =
+          prev === 'fit'
+            ? (() => {
+                const preview = previewCanvasRef.current;
+                if (preview !== null && outputDims.width > 0) {
+                  const rect = preview.getBoundingClientRect();
+                  if (rect.width > 1) return clamp(rect.width / outputDims.width, MIN_ZOOM, MAX_ZOOM);
+                }
+                return 1;
+              })()
+            : prev;
+        const next = Math.round(clamp(base * factor, MIN_ZOOM, MAX_ZOOM) * 20) / 20;
+        return next;
+      });
+    };
+    stageEl.addEventListener('wheel', onWheel, { passive: false });
+    return () => stageEl.removeEventListener('wheel', onWheel);
+  }, [open, loading, loadError, outputDims.width]);
+
   // Keyboard shortcuts (uses physical event.code so Persian/Arabic/non-Latin layouts work identically)
   useEffect(() => {
     if (!open) return;
@@ -966,6 +1070,10 @@ export function ImageEditorModal({
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
+        if (formatMenuOpenRef.current) {
+          setFormatMenuOpen(false);
+          return;
+        }
         if (smartAbortRef.current !== null) {
           smartAbortRef.current.abort();
           smartAbortRef.current = null;
@@ -995,6 +1103,44 @@ export function ImageEditorModal({
         handleRedo();
         return;
       }
+      if (mod && !event.altKey) {
+        const isZoomIn =
+          event.code === 'Equal' ||
+          event.code === 'NumpadAdd' ||
+          event.key === '+' ||
+          event.key === '=';
+        const isZoomOut =
+          event.code === 'Minus' ||
+          event.code === 'NumpadSubtract' ||
+          event.key === '-' ||
+          event.key === '_';
+        const isZoomFit = event.code === 'Digit0' || event.code === 'Numpad0';
+        const isZoom100 = event.code === 'Digit1' || event.code === 'Numpad1';
+        if (isZoomIn) {
+          event.preventDefault();
+          event.stopPropagation();
+          handleZoomStep(1);
+          return;
+        }
+        if (isZoomOut) {
+          event.preventDefault();
+          event.stopPropagation();
+          handleZoomStep(-1);
+          return;
+        }
+        if (isZoomFit) {
+          event.preventDefault();
+          event.stopPropagation();
+          setZoomScale('fit');
+          return;
+        }
+        if (isZoom100) {
+          event.preventDefault();
+          event.stopPropagation();
+          setZoomScale(1);
+          return;
+        }
+      }
       if (event.key === '\\') {
         setHoldingOriginal(true);
       }
@@ -1010,17 +1156,7 @@ export function ImageEditorModal({
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp, true);
     };
-  }, [open, rendering, onClose, handleUndo, handleRedo]);
-
-  const orientedOrig = useMemo(
-    () => computeOrientedDimensions(origSize.width, origSize.height, editState.rotate),
-    [origSize.width, origSize.height, editState.rotate],
-  );
-
-  const outputDims = useMemo(
-    () => computeOutputDimensions(origSize.width, origSize.height, editState.rotate, editState.crop),
-    [origSize.width, origSize.height, editState.rotate, editState.crop],
-  );
+  }, [open, rendering, onClose, handleUndo, handleRedo, handleZoomStep]);
 
   const isDirty = !isDefaultImageEditState(editState);
 
@@ -1180,6 +1316,57 @@ export function ImageEditorModal({
     },
     [editState, commitState],
   );
+
+  const handleAutoEnhance = useCallback(() => {
+    const base = basePixelsRef.current;
+    const sw = canvasDisplaySize.width;
+    const sh = canvasDisplaySize.height;
+    if (base === null || sw < 1 || sh < 1) return;
+
+    const prev = editStateRef.current;
+    const curBg = getBgState(prev);
+    let alphaMask: Uint8Array | null = null;
+
+    if (
+      (curBg.enabled || curBg.strokes.length > 0) &&
+      workingAlphaRef.current !== null &&
+      workingAlphaRef.current.length === sw * sh
+    ) {
+      alphaMask = workingAlphaRef.current;
+    }
+
+    if (prev.cutouts.length > 0) {
+      const masked = new Uint8Array(sw * sh);
+      if (alphaMask !== null) {
+        masked.set(alphaMask);
+      } else {
+        for (let i = 0; i < sw * sh; i += 1) {
+          masked[i] = base[i * 4 + 3]!;
+        }
+      }
+      for (const cut of prev.cutouts) {
+        const safe = clampNormalizedRect(cut, 0.002);
+        const x0 = Math.max(0, Math.floor(safe.x * sw));
+        const y0 = Math.max(0, Math.floor(safe.y * sh));
+        const x1 = Math.min(sw, Math.ceil((safe.x + safe.width) * sw));
+        const y1 = Math.min(sh, Math.ceil((safe.y + safe.height) * sh));
+        for (let y = y0; y < y1; y += 1) {
+          const row = y * sw;
+          for (let x = x0; x < x1; x += 1) {
+            masked[row + x] = 0;
+          }
+        }
+      }
+      alphaMask = masked;
+    }
+
+    const autoAdj = computeAutoAdjustments(base, sw, sh, alphaMask);
+    commitState({
+      ...prev,
+      adjustments: autoAdj,
+    });
+    onNotify?.(ie.autoEnhancedNotice, 'success');
+  }, [canvasDisplaySize.width, canvasDisplaySize.height, commitState, onNotify, ie.autoEnhancedNotice]);
 
   const handleSelectAspect = useCallback(
     (nextAspect: CropAspectId) => {
@@ -1774,43 +1961,47 @@ export function ImageEditorModal({
 
         <div className="img-editor-body">
           <div className="img-editor-stage" ref={stageAreaRef} dir="ltr">
-            {loading ? (
-              <div className="img-editor-loader" data-testid="image-editor-loader" dir={dir} role="status" aria-live="polite">
-                <div className="img-editor-loader-frame" aria-hidden="true">
-                  <span className="img-editor-loader-corner is-tl" />
-                  <span className="img-editor-loader-corner is-tr" />
-                  <span className="img-editor-loader-corner is-bl" />
-                  <span className="img-editor-loader-corner is-br" />
-                  <div className="img-editor-loader-sheen" />
-                  <div className="img-editor-loader-badge">
-                    <Sparkles size={18} />
+            <div className="img-editor-stage-scroll">
+              {loading ? (
+                <div className="img-editor-loader" data-testid="image-editor-loader" dir={dir} role="status" aria-live="polite" style={{ margin: 'auto' }}>
+                  <div className="img-editor-loader-frame" aria-hidden="true">
+                    <span className="img-editor-loader-corner is-tl" />
+                    <span className="img-editor-loader-corner is-tr" />
+                    <span className="img-editor-loader-corner is-bl" />
+                    <span className="img-editor-loader-corner is-br" />
+                    <div className="img-editor-loader-sheen" />
+                    <div className="img-editor-loader-badge">
+                      <Sparkles size={18} />
+                    </div>
+                  </div>
+                  <div className="img-editor-loader-copy">
+                    <span className="img-editor-loader-title">{ie.loadingImage}</span>
+                    <span className="img-editor-loader-hint">{ie.loadingImageHint}</span>
+                  </div>
+                  <div className="img-editor-loader-bar" aria-hidden="true">
+                    <span className="img-editor-loader-bar-fill" />
                   </div>
                 </div>
-                <div className="img-editor-loader-copy">
-                  <span className="img-editor-loader-title">{ie.loadingImage}</span>
-                  <span className="img-editor-loader-hint">{ie.loadingImageHint}</span>
-                </div>
-                <div className="img-editor-loader-bar" aria-hidden="true">
-                  <span className="img-editor-loader-bar-fill" />
-                </div>
-              </div>
-            ) : loadError !== null ? (
-              <div className="img-editor-status is-error">{loadError}</div>
-            ) : (
-              <div
-                className={`img-editor-canvas-frame${zoomMode === '100' ? ' is-zoom-100' : ''}`}
-              >
-                <div className={`img-editor-canvas-inner ${backdropClass}`}>
-                  <canvas
-                    ref={previewCanvasRef}
-                    className="img-editor-canvas"
-                    data-testid="image-editor-canvas"
-                    style={
-                      zoomMode === '100' && canvasDisplaySize.width > 0
-                        ? { width: outputDims.width, height: outputDims.height }
-                        : undefined
-                    }
-                  />
+              ) : loadError !== null ? (
+                <div className="img-editor-status is-error" style={{ margin: 'auto' }}>{loadError}</div>
+              ) : (
+                <div
+                  className={`img-editor-canvas-frame${zoomScale !== 'fit' ? ' is-zoomed' : ''}`}
+                >
+                  <div className={`img-editor-canvas-inner ${backdropClass}`}>
+                    <canvas
+                      ref={previewCanvasRef}
+                      className="img-editor-canvas"
+                      data-testid="image-editor-canvas"
+                      style={
+                        zoomScale !== 'fit' && outputDims.width > 0
+                          ? {
+                              width: Math.max(1, Math.round(outputDims.width * zoomScale)),
+                              height: Math.max(1, Math.round(outputDims.height * zoomScale)),
+                            }
+                          : undefined
+                      }
+                    />
 
                   {showSplitOverlay && (
                     <div
@@ -1923,28 +2114,59 @@ export function ImageEditorModal({
                       )}
                     </div>
                   )}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
 
             {!loading && loadError === null && (
               <div className="img-editor-stage-bar">
                 <div className="img-editor-seg">
                   <button
                     type="button"
-                    className={zoomMode === 'fit' ? 'is-active' : ''}
-                    aria-pressed={zoomMode === 'fit'}
-                    onClick={() => setZoomMode('fit')}
+                    data-testid="zoom-fit-btn"
+                    className={zoomScale === 'fit' ? 'is-active' : ''}
+                    aria-pressed={zoomScale === 'fit'}
+                    onClick={() => setZoomScale('fit')}
+                    title={`${ie.zoomFit} (Ctrl+0)`}
                   >
                     {ie.zoomFit}
                   </button>
+                </div>
+
+                <div className="img-editor-zoom-group" role="group" aria-label="Zoom">
                   <button
                     type="button"
-                    className={zoomMode === '100' ? 'is-active' : ''}
-                    aria-pressed={zoomMode === '100'}
-                    onClick={() => setZoomMode('100')}
+                    className="img-editor-zoom-btn"
+                    data-testid="zoom-out-btn"
+                    onClick={() => handleZoomStep(-1)}
+                    disabled={zoomScale !== 'fit' && zoomScale <= MIN_ZOOM + 0.001}
+                    aria-label={ie.zoomOut}
+                    title={ie.zoomOut}
                   >
-                    {ie.zoom100}
+                    <Minus size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`img-editor-zoom-readout${zoomScale === 'fit' ? ' is-fit' : ''}`}
+                    data-testid="zoom-readout"
+                    onClick={handleZoomToggle}
+                    title={ie.zoomResetHint}
+                  >
+                    {zoomScale === 'fit'
+                      ? `${Math.round(resolveCurrentNumericZoom() * 100)}%`
+                      : `${Math.round(zoomScale * 100)}%`}
+                  </button>
+                  <button
+                    type="button"
+                    className="img-editor-zoom-btn"
+                    data-testid="zoom-in-btn"
+                    onClick={() => handleZoomStep(1)}
+                    disabled={zoomScale !== 'fit' && zoomScale >= MAX_ZOOM - 0.001}
+                    aria-label={ie.zoomIn}
+                    title={ie.zoomIn}
+                  >
+                    <Plus size={14} />
                   </button>
                 </div>
 
@@ -1981,18 +2203,113 @@ export function ImageEditorModal({
                 <span className="img-editor-dock-sep" aria-hidden="true" />
                 <div className="img-editor-format-row">
                   <span className="img-editor-format-label">{ie.formatLabel}</span>
-                  <select
-                    value={outputFormat}
-                    onChange={(e) => setOutputFormat(e.target.value as ImageOutputFormat)}
-                    aria-label={ie.formatLabel}
-                    className="img-editor-select"
-                  >
-                    <option value="png">PNG</option>
-                    <option value="webp">WebP</option>
-                    <option value="jpeg" disabled={hasTransparency}>
-                      JPEG
-                    </option>
-                  </select>
+                  <div className="img-editor-format-dropdown" ref={formatDropdownRef}>
+                    <button
+                      type="button"
+                      className={`img-editor-format-trigger${formatMenuOpen ? ' is-open' : ''}`}
+                      data-testid="format-dropdown-trigger"
+                      aria-haspopup="listbox"
+                      aria-expanded={formatMenuOpen}
+                      aria-label={ie.formatLabel}
+                      onClick={() => {
+                        setFormatMenuOpen((prev) => {
+                          const next = !prev;
+                          if (next) {
+                            setFormatFocusIdx(Math.max(0, FORMAT_ORDER.indexOf(outputFormat)));
+                          }
+                          return next;
+                        });
+                      }}
+                      onKeyDown={(event) => {
+                        const enabledFormats = FORMAT_ORDER.filter(
+                          (f) => !(f === 'jpeg' && hasTransparency),
+                        );
+                        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          if (!formatMenuOpen) {
+                            setFormatFocusIdx(Math.max(0, FORMAT_ORDER.indexOf(outputFormat)));
+                            setFormatMenuOpen(true);
+                            return;
+                          }
+                          const dirStep = event.key === 'ArrowDown' ? 1 : -1;
+                          let nextIdx = formatFocusIdx;
+                          for (let step = 0; step < FORMAT_ORDER.length; step += 1) {
+                            nextIdx = (nextIdx + dirStep + FORMAT_ORDER.length) % FORMAT_ORDER.length;
+                            const candidate = FORMAT_ORDER[nextIdx]!;
+                            if (enabledFormats.includes(candidate)) {
+                              setFormatFocusIdx(nextIdx);
+                              break;
+                            }
+                          }
+                        } else if (
+                          formatMenuOpen &&
+                          (event.key === 'Enter' || event.key === ' ')
+                        ) {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          const chosen = FORMAT_ORDER[formatFocusIdx];
+                          if (chosen !== undefined && !(chosen === 'jpeg' && hasTransparency)) {
+                            setOutputFormat(chosen);
+                            setFormatMenuOpen(false);
+                          }
+                        }
+                      }}
+                    >
+                      <span>{ie.formatOptions[outputFormat].label}</span>
+                      <ChevronDown size={13} className="img-editor-format-chevron" />
+                    </button>
+
+                    {formatMenuOpen && (
+                      <div
+                        className="img-editor-format-menu"
+                        role="listbox"
+                        dir={dir}
+                        aria-label={ie.formatLabel}
+                        data-testid="format-dropdown-menu"
+                      >
+                        {FORMAT_ORDER.map((fmt, idx) => {
+                          const meta = ie.formatOptions[fmt];
+                          const disabled = fmt === 'jpeg' && hasTransparency;
+                          const active = outputFormat === fmt;
+                          const focused = formatFocusIdx === idx;
+                          return (
+                            <button
+                              key={fmt}
+                              type="button"
+                              role="option"
+                              aria-selected={active}
+                              aria-disabled={disabled}
+                              disabled={disabled}
+                              data-testid={`format-option-${fmt}`}
+                              className={`img-editor-format-option${active ? ' is-active' : ''}${focused ? ' is-focused' : ''}${disabled ? ' is-disabled' : ''}`}
+                              onMouseEnter={() => {
+                                if (!disabled) setFormatFocusIdx(idx);
+                              }}
+                              onClick={() => {
+                                if (disabled) return;
+                                setOutputFormat(fmt);
+                                setFormatMenuOpen(false);
+                              }}
+                            >
+                              <div className="img-editor-format-opt-text">
+                                <div className="img-editor-format-opt-head">
+                                  <span className="img-editor-format-opt-label">{meta.label}</span>
+                                  <span className="img-editor-format-opt-badge">{meta.badge}</span>
+                                </div>
+                                <span className="img-editor-format-opt-desc">
+                                  {fmt === 'jpeg' && disabled
+                                    ? ie.formatOptions.jpeg.disabledHint
+                                    : meta.desc}
+                                </span>
+                              </div>
+                              {active && <Check size={14} className="img-editor-format-check" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             )}
@@ -2005,15 +2322,28 @@ export function ImageEditorModal({
                   <div className="img-editor-histogram-card">
                     <div className="img-editor-hist-head">
                       <span className="img-editor-group-title">{ie.histogramLabel}</span>
-                      <button
-                        type="button"
-                        className="img-editor-link-btn"
-                        onClick={() =>
-                          commitState({ ...editState, adjustments: DEFAULT_ADJUSTMENTS })
-                        }
-                      >
-                        {ie.resetSectionBtn}
-                      </button>
+                      <div className="img-editor-hist-actions">
+                        <button
+                          type="button"
+                          className="img-editor-auto-btn"
+                          data-testid="image-editor-auto-btn"
+                          onClick={handleAutoEnhance}
+                          disabled={loading || loadError !== null || rendering}
+                          title={ie.autoEnhanceHint}
+                        >
+                          <Sparkles size={12} />
+                          <span>{ie.autoEnhanceBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="img-editor-link-btn"
+                          onClick={() =>
+                            commitState({ ...editState, adjustments: DEFAULT_ADJUSTMENTS })
+                          }
+                        >
+                          {ie.resetSectionBtn}
+                        </button>
+                      </div>
                     </div>
                     <canvas
                       ref={histogramCanvasRef}

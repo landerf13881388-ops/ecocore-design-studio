@@ -25149,10 +25149,17 @@ button.ef-preview-source-tag:hover {
   min-width: 0;
   min-height: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 28px 32px 72px;
+  flex-direction: column;
   background: radial-gradient(circle at 50% 42%, var(--surface-2) 0%, var(--bg) 72%);
+  overflow: hidden;
+}
+
+.img-editor-stage-scroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  padding: 28px 32px 78px;
   overflow: auto;
 }
 
@@ -25325,11 +25332,13 @@ button.ef-preview-source-tag:hover {
   display: flex;
   align-items: center;
   justify-content: center;
+  margin: auto;
+  flex-shrink: 0;
   max-width: 100%;
   max-height: 100%;
 }
 
-.img-editor-canvas-frame.is-zoom-100 {
+.img-editor-canvas-frame.is-zoomed {
   max-width: none;
   max-height: none;
 }
@@ -25368,7 +25377,7 @@ button.ef-preview-source-tag:hover {
   user-select: none;
 }
 
-.img-editor-canvas-frame.is-zoom-100 .img-editor-canvas {
+.img-editor-canvas-frame.is-zoomed .img-editor-canvas {
   max-width: none;
   max-height: none;
 }
@@ -25576,6 +25585,67 @@ button.ef-preview-source-tag:hover {
   border: 1px solid var(--line-strong);
   border-radius: 10px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  z-index: 12;
+}
+
+.img-editor-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--control-bg);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+
+.img-editor-zoom-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--text-2);
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.img-editor-zoom-btn:hover:not(:disabled) {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.img-editor-zoom-btn:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
+.img-editor-zoom-readout {
+  min-width: 46px;
+  height: 24px;
+  padding: 0 6px;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+  text-align: center;
+  transition: background 120ms ease;
+}
+
+.img-editor-zoom-readout:hover {
+  background: var(--surface-3);
+}
+
+.img-editor-zoom-readout.is-fit {
+  color: var(--text-2);
 }
 
 .img-editor-dock-sep {
@@ -25654,16 +25724,136 @@ button.ef-preview-source-tag:hover {
   color: var(--text-3);
 }
 
-.img-editor-select {
+.img-editor-format-dropdown {
+  position: relative;
+}
+
+.img-editor-format-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   height: 26px;
-  padding: 0 8px;
+  padding: 0 8px 0 10px;
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 600;
+  letter-spacing: 0.01em;
   color: var(--text);
   background: var(--control-bg);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: 6px;
   cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.img-editor-format-trigger:hover,
+.img-editor-format-trigger.is-open {
+  background: var(--surface-3);
+  border-color: var(--brand);
+}
+
+.img-editor-format-chevron {
+  color: var(--text-3);
+  transition: transform 140ms ease, color 120ms ease;
+}
+
+.img-editor-format-trigger.is-open .img-editor-format-chevron {
+  transform: rotate(180deg);
+  color: var(--accent-text);
+}
+
+.img-editor-format-menu {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  inset-inline-end: 0;
+  width: 232px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.56);
+  z-index: 40;
+}
+
+.img-editor-format-option {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  text-align: start;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease;
+}
+
+.img-editor-format-option:hover:not(:disabled),
+.img-editor-format-option.is-focused:not(:disabled) {
+  background: var(--surface-3);
+}
+
+.img-editor-format-option.is-active {
+  background: var(--brand-soft);
+  border-color: rgba(124, 58, 237, 0.36);
+}
+
+.img-editor-format-option.is-disabled,
+.img-editor-format-option:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.img-editor-format-opt-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.img-editor-format-opt-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.img-editor-format-opt-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.img-editor-format-opt-badge {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--control-bg);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+}
+
+.img-editor-format-option.is-active .img-editor-format-opt-badge {
+  background: var(--surface-2);
+  border-color: rgba(124, 58, 237, 0.35);
+  color: var(--accent-text);
+}
+
+.img-editor-format-opt-desc {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--text-3);
+}
+
+.img-editor-format-check {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--accent-text);
 }
 
 /* Inspector Drawer */
@@ -25745,6 +25935,41 @@ button.ef-preview-source-tag:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+}
+
+.img-editor-hist-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.img-editor-auto-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-text);
+  background: var(--brand-soft);
+  border: 1px solid rgba(124, 58, 237, 0.42);
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.img-editor-auto-btn:hover:not(:disabled) {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #ffffff;
+}
+
+.img-editor-auto-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .img-editor-histogram {
