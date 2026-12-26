@@ -86,6 +86,19 @@ function createAbortError(): Error {
 
 let workerSeq = 1;
 
+const SMART_WORKER_TIMEOUT_MS = 90_000;
+
+function isWorkerEnvironmentError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('htmlelement') ||
+    lower.includes('document is not defined') ||
+    lower.includes('window is not defined') ||
+    lower.includes('offscreencanvas') ||
+    lower.includes('importscripts')
+  );
+}
+
 /**
  * Runs local semantic background removal off the main thread and returns a PNG Blob
  * containing the segmented alpha mask (matching the photo's aspect ratio).
@@ -111,7 +124,9 @@ export async function runSmartBackgroundRemoval(
   const preparedBlob = await downscaleBlobForInference(sourceBlob, INFERENCE_MAX_EDGE);
   if (signal?.aborted) throw createAbortError();
 
-  if (typeof Worker !== 'undefined') {
+  let fallbackToMainThread = typeof Worker === 'undefined';
+
+  if (!fallbackToMainThread) {
     const id = (workerSeq += 1);
     let worker: Worker | null = null;
     try {
@@ -119,55 +134,90 @@ export async function runSmartBackgroundRemoval(
         type: 'module',
       });
     } catch {
-      worker = null;
+      fallbackToMainThread = true;
     }
 
     if (worker !== null) {
       const activeWorker = worker;
-      const resultBlob = await new Promise<Blob>((resolve, reject) => {
-        let settled = false;
-        const finish = (fn: () => void) => {
-          if (settled) return;
-          settled = true;
-          signal?.removeEventListener('abort', onAbort);
-          activeWorker.terminate();
-          fn();
-        };
-        const onAbort = () => finish(() => reject(createAbortError()));
-        signal?.addEventListener('abort', onAbort, { once: true });
+      try {
+        const resultBlob = await new Promise<Blob>((resolve, reject) => {
+          let settled = false;
+          let timeoutId: ReturnType<typeof setTimeout> | null = null;
+          const finish = (fn: () => void) => {
+            if (settled) return;
+            settled = true;
+            if (timeoutId !== null) {
+              clearTimeout(timeoutId);
+              timeoutId = null;
+            }
+            signal?.removeEventListener('abort', onAbort);
+            activeWorker.onmessage = null;
+            activeWorker.onerror = null;
+            activeWorker.terminate();
+            fn();
+          };
+          const onAbort = () => finish(() => reject(createAbortError()));
+          signal?.addEventListener('abort', onAbort, { once: true });
+          timeoutId = setTimeout(
+            () => finish(() => reject(new Error('Smart background removal timed out.'))),
+            SMART_WORKER_TIMEOUT_MS,
+          );
 
-        activeWorker.onmessage = (
-          event: MessageEvent<
-            | { id: number; type: 'progress'; phase: 'loading' | 'processing'; percent: number }
-            | { id: number; type: 'done'; maskBlob: Blob }
-            | { id: number; type: 'error'; message: string }
-          >,
-        ) => {
-          const msg = event.data;
-          if (msg.id !== id) return;
-          if (msg.type === 'progress') {
-            onProgress?.({ phase: msg.phase, percent: msg.percent });
-          } else if (msg.type === 'done') {
-            finish(() => resolve(msg.maskBlob));
-          } else {
-            finish(() => reject(new Error(msg.message)));
+          activeWorker.onmessage = (
+            event: MessageEvent<
+              | { id: number; type: 'progress'; phase: 'loading' | 'processing'; percent: number }
+              | { id: number; type: 'done'; maskBlob: Blob }
+              | { id: number; type: 'error'; message: string }
+            >,
+          ) => {
+            const msg = event.data;
+            if (msg.id !== id) return;
+            if (msg.type === 'progress') {
+              onProgress?.({ phase: msg.phase, percent: msg.percent });
+            } else if (msg.type === 'done') {
+              if (msg.maskBlob && msg.maskBlob.size > 0) {
+                finish(() => resolve(msg.maskBlob));
+              } else {
+                finish(() => reject(new Error('Smart background removal produced an empty mask.')));
+              }
+            } else {
+              finish(() => reject(new Error(msg.message)));
+            }
+          };
+
+          activeWorker.onerror = (ev) => {
+            finish(() => reject(new Error(ev.message || 'Smart background worker failed.')));
+          };
+
+          try {
+            activeWorker.postMessage({ id, blob: preparedBlob });
+          } catch (err) {
+            finish(() =>
+              reject(err instanceof Error ? err : new Error('Failed to start smart background worker.')),
+            );
           }
-        };
+        });
 
-        activeWorker.onerror = (ev) => {
-          finish(() => reject(new Error(ev.message || 'Smart background worker failed.')));
-        };
-
-        activeWorker.postMessage({ id, blob: preparedBlob });
-      });
-
-      markSmartBgModelCached();
-      return resultBlob;
+        markSmartBgModelCached();
+        return resultBlob;
+      } catch (err) {
+        if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          throw createAbortError();
+        }
+        const msg = err instanceof Error ? err.message : '';
+        if (isWorkerEnvironmentError(msg)) {
+          fallbackToMainThread = true;
+        } else {
+          throw err;
+        }
+      }
     }
   }
 
-  // Fallback for environments without Web Worker support
+  if (signal?.aborted) throw createAbortError();
+  // Fallback when Web Worker is unavailable or blocked by dev runtime globals (e.g. Vite @vite/client).
   const mod = await import('@imgly/background-removal');
+  if (signal?.aborted) throw createAbortError();
   const removeBackground = mod.removeBackground ?? mod.default;
   if (typeof removeBackground !== 'function') {
     throw new Error('Smart background removal engine could not be initialized.');
@@ -180,6 +230,7 @@ export async function runSmartBackgroundRemoval(
       quality: 1,
     },
     progress: (key: string, current: number, total: number) => {
+      if (signal?.aborted) return;
       const ratio = total > 0 ? Math.min(1, Math.max(0, current / total)) : 0;
       const isCompute = key.toLowerCase().includes('compute') || key.toLowerCase().includes('infer');
       onProgress?.({
@@ -189,6 +240,10 @@ export async function runSmartBackgroundRemoval(
     },
   });
 
+  if (signal?.aborted) throw createAbortError();
+  if (!resultBlob || resultBlob.size === 0) {
+    throw new Error('Smart background removal produced an empty mask.');
+  }
   markSmartBgModelCached();
   return resultBlob;
 }

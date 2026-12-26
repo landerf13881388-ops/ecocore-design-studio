@@ -215,6 +215,25 @@ function safeDownloadName(name: string, ext: string): string {
   return `${base}-edited.${ext}`;
 }
 
+function trySetPointerCapture(el: HTMLElement, pointerId: number): void {
+  try {
+    el.setPointerCapture?.(pointerId);
+  } catch {
+    // Ignore synthetic/detached pointer capture errors on WebView2 or touch devices.
+  }
+}
+
+function tryReleasePointerCapture(el: HTMLElement | null, pointerId: number): void {
+  if (el === null) return;
+  try {
+    if (el.hasPointerCapture?.(pointerId)) {
+      el.releasePointerCapture?.(pointerId);
+    }
+  } catch {
+    // Ignore release errors if pointer is already released or element detached.
+  }
+}
+
 function drawHistogramCanvas(
   canvas: HTMLCanvasElement,
   data: Uint8ClampedArray,
@@ -397,6 +416,8 @@ export function ImageEditorModal({
   const smartMaskCropRef = useRef<HTMLCanvasElement | null>(null);
   const smartRunIdRef = useRef(0);
   const smartAbortRef = useRef<AbortController | null>(null);
+  const renderAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef<boolean>(true);
   const rafRef = useRef<number | null>(null);
   const thumbTimerRef = useRef<number | null>(null);
   const stateBeforeDragRef = useRef<ImageEditState | null>(null);
@@ -427,6 +448,17 @@ export function ImageEditorModal({
     points: NormalizedPoint[];
   } | null>(null);
   const skipNextRenderRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      renderAbortRef.current?.abort();
+      renderAbortRef.current = null;
+      smartAbortRef.current?.abort();
+      smartAbortRef.current = null;
+    };
+  }, []);
 
   const isCroppingView = tab === 'crop' && !cutMode;
   const bg = getBgState(editState);
@@ -556,9 +588,17 @@ export function ImageEditorModal({
     setSmartConsentOpen(false);
     setZoomMode('fit');
     setOutputFormat(sourceMime === 'image/webp' ? 'webp' : 'png');
+    setRendering(false);
     setLoadError(null);
     setLoading(true);
     setThumbs({});
+    cropDragRef.current = null;
+    cutDragRef.current = null;
+    splitDragRef.current = false;
+    brushStrokeRef.current = null;
+    skipNextRenderRef.current = false;
+    renderAbortRef.current?.abort();
+    renderAbortRef.current = null;
     resetAllBuffers();
 
     if (sourceBlob === null) {
@@ -668,6 +708,13 @@ export function ImageEditorModal({
       }
       smartAbortRef.current?.abort();
       smartAbortRef.current = null;
+      renderAbortRef.current?.abort();
+      renderAbortRef.current = null;
+      cropDragRef.current = null;
+      cutDragRef.current = null;
+      splitDragRef.current = false;
+      brushStrokeRef.current = null;
+      skipNextRenderRef.current = false;
       smartRunIdRef.current += 1;
       smartMaskImgRef.current = null;
       resetAllBuffers();
@@ -919,6 +966,14 @@ export function ImageEditorModal({
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
+        if (smartAbortRef.current !== null) {
+          smartAbortRef.current.abort();
+          smartAbortRef.current = null;
+          smartRunIdRef.current += 1;
+          setSmartStatus('idle');
+          setSmartPercent(0);
+          return;
+        }
         if (!rendering) onClose();
         return;
       }
@@ -928,6 +983,7 @@ export function ImageEditorModal({
       if (mod && isZ) {
         event.preventDefault();
         event.stopPropagation();
+        skipNextRenderRef.current = false;
         if (event.shiftKey) handleRedo();
         else handleUndo();
         return;
@@ -935,6 +991,7 @@ export function ImageEditorModal({
       if (mod && isY) {
         event.preventDefault();
         event.stopPropagation();
+        skipNextRenderRef.current = false;
         handleRedo();
         return;
       }
@@ -1042,7 +1099,7 @@ export function ImageEditorModal({
         setSmartPercent(100);
         updateBg({ enabled: true, engine: 'smart' }, true);
       } catch (err) {
-        if (smartRunIdRef.current !== runId) return;
+        if (!mountedRef.current || smartRunIdRef.current !== runId) return;
         if (err instanceof Error && err.name === 'AbortError') {
           setSmartStatus('idle');
           setSmartPercent(0);
@@ -1146,7 +1203,7 @@ export function ImageEditorModal({
     if (preview === null) return;
     const rect = preview.getBoundingClientRect();
     if (rect.width < 1 || rect.height < 1) return;
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    trySetPointerCapture(event.currentTarget as HTMLElement, event.pointerId);
     cropDragRef.current = {
       handle,
       startX: event.clientX,
@@ -1212,7 +1269,8 @@ export function ImageEditorModal({
     }));
   };
 
-  const onCropPointerUp = () => {
+  const onCropPointerUp = (event: React.PointerEvent<HTMLElement>) => {
+    tryReleasePointerCapture(event.currentTarget as HTMLElement, event.pointerId);
     if (cropDragRef.current === null) return;
     cropDragRef.current = null;
     pushSnapshotIfChanged(editStateRef.current);
@@ -1226,7 +1284,7 @@ export function ImageEditorModal({
     const rect = preview.getBoundingClientRect();
     if (rect.width < 1 || rect.height < 1) return;
     event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    trySetPointerCapture(event.currentTarget, event.pointerId);
     const nx = clamp((event.clientX - rect.left) / rect.width, 0, 1);
     const ny = clamp((event.clientY - rect.top) / rect.height, 0, 1);
     cutDragRef.current = { startX: nx, startY: ny, rect };
@@ -1246,7 +1304,8 @@ export function ImageEditorModal({
     });
   };
 
-  const onCutPointerUp = () => {
+  const onCutPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    tryReleasePointerCapture(event.currentTarget, event.pointerId);
     const drag = cutDragRef.current;
     cutDragRef.current = null;
     if (drag === null) return;
@@ -1341,7 +1400,7 @@ export function ImageEditorModal({
       return;
     }
 
-    event.currentTarget.setPointerCapture(event.pointerId);
+    trySetPointerCapture(event.currentTarget, event.pointerId);
     const kind: 'keep' | 'erase' = activeOverlayTool === 'keep' ? 'keep' : 'erase';
     const pt: NormalizedPoint = { x: nx, y: ny };
     brushStrokeRef.current = { kind, radius: bgBrushRadius, points: [pt] };
@@ -1369,7 +1428,8 @@ export function ImageEditorModal({
     paintLiveSegment(active.kind, active.radius, last, pt);
   };
 
-  const onOverlayPointerUp = () => {
+  const onOverlayPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    tryReleasePointerCapture(event.currentTarget, event.pointerId);
     const active = brushStrokeRef.current;
     brushStrokeRef.current = null;
     if (active === null || active.points.length === 0) return;
@@ -1385,8 +1445,10 @@ export function ImageEditorModal({
       ...prev,
       bgRemoval: { ...curBg, strokes: [...curBg.strokes, stroke] },
     };
-    // Canvas already shows the exact painted pixels — skip full re-render for instant commit!
-    skipNextRenderRef.current = true;
+    if (!statesEqual(prev, next)) {
+      // Canvas already shows the exact painted pixels — skip one render only when state changes.
+      skipNextRenderRef.current = true;
+    }
     commitState(next);
   };
 
@@ -1394,7 +1456,7 @@ export function ImageEditorModal({
   const onSplitPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    trySetPointerCapture(event.currentTarget, event.pointerId);
     splitDragRef.current = true;
   };
 
@@ -1407,25 +1469,32 @@ export function ImageEditorModal({
     setComparePos(clamp((event.clientX - rect.left) / rect.width, 0.02, 0.98));
   };
 
-  const onSplitPointerUp = () => {
+  const onSplitPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    tryReleasePointerCapture(event.currentTarget, event.pointerId);
     splitDragRef.current = false;
   };
 
   const handleApply = async () => {
     if (sourceBlob === null || rendering) return;
+    cancelSmartRun();
+    renderAbortRef.current?.abort();
+    const controller = new AbortController();
+    renderAbortRef.current = controller;
     setRendering(true);
     try {
-      const fmt = resolveOutputFormat(sourceMime, editState, outputFormat);
-      const curBg = getBgState(editState);
+      const fmt = resolveOutputFormat(sourceMime, editStateRef.current, outputFormat);
+      const curBg = getBgState(editStateRef.current);
       const activeSmartMask =
         curBg.enabled && (curBg.engine ?? 'color') === 'smart' ? smartMaskBlob : null;
       const result = await renderEditedImageBlob(
         sourceBlob,
-        editState,
+        editStateRef.current,
         fmt.mime,
         fmt.format === 'jpeg' ? 0.92 : 0.94,
         activeSmartMask,
+        controller.signal,
       );
+      if (controller.signal.aborted || !mountedRef.current) return;
       await onApply({
         blob: result.blob,
         mime: fmt.mime,
@@ -1434,29 +1503,43 @@ export function ImageEditorModal({
         oldWidth: origSize.width,
         oldHeight: origSize.height,
       });
+      if (!mountedRef.current) return;
       onNotify?.(ie.appliedNotice, 'success');
       onClose();
     } catch (err) {
-      onNotify?.(err instanceof Error ? err.message : ie.loadError, 'error');
+      if (err instanceof Error && err.name === 'AbortError') return;
+      if (mountedRef.current) {
+        onNotify?.(err instanceof Error ? err.message : ie.loadError, 'error');
+      }
     } finally {
-      setRendering(false);
+      if (renderAbortRef.current === controller) {
+        renderAbortRef.current = null;
+      }
+      if (mountedRef.current) {
+        setRendering(false);
+      }
     }
   };
 
   const handleExportPng = async () => {
     if (sourceBlob === null || rendering) return;
+    renderAbortRef.current?.abort();
+    const controller = new AbortController();
+    renderAbortRef.current = controller;
     setRendering(true);
     try {
-      const curBg = getBgState(editState);
+      const curBg = getBgState(editStateRef.current);
       const activeSmartMask =
         curBg.enabled && (curBg.engine ?? 'color') === 'smart' ? smartMaskBlob : null;
       const result = await renderEditedImageBlob(
         sourceBlob,
-        editState,
+        editStateRef.current,
         'image/png',
         1,
         activeSmartMask,
+        controller.signal,
       );
+      if (controller.signal.aborted || !mountedRef.current) return;
       const url = URL.createObjectURL(result.blob);
       const a = document.createElement('a');
       a.href = url;
@@ -1467,9 +1550,17 @@ export function ImageEditorModal({
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       onNotify?.(ie.exportedNotice, 'success');
     } catch (err) {
-      onNotify?.(err instanceof Error ? err.message : ie.loadError, 'error');
+      if (err instanceof Error && err.name === 'AbortError') return;
+      if (mountedRef.current) {
+        onNotify?.(err instanceof Error ? err.message : ie.loadError, 'error');
+      }
     } finally {
-      setRendering(false);
+      if (renderAbortRef.current === controller) {
+        renderAbortRef.current = null;
+      }
+      if (mountedRef.current) {
+        setRendering(false);
+      }
     }
   };
 

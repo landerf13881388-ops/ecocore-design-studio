@@ -6996,7 +6996,12 @@ export function EditorShell({
             sourceBlob={imageEditorState.blob}
             sourceMime={imageEditorState.mime}
             onNotify={notify}
-            onClose={() => setImageEditorState(null)}
+            onClose={() => {
+              setImageEditorState(null);
+              if (document.activeElement instanceof HTMLElement) {
+                document.activeElement.blur();
+              }
+            }}
             onApply={async (payload: ImageEditorApplyPayload) => {
               const target = store.nodes[imageEditorState.nodeId];
               if (target === undefined || target.type !== 'image') return;
@@ -7023,11 +7028,12 @@ export function EditorShell({
                     width: registered.width,
                     height: registered.height,
                   },
-                  src: undefined,
+                  ...(target.src !== undefined ? { src: undefined } : {}),
                   size: nextSize,
                 },
                 'Edit Image',
               );
+              setSelection([target.id]);
             }}
           />
         </Suspense>

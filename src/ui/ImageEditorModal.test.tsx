@@ -215,5 +215,73 @@ describe('Image Editor integration', () => {
     });
     expect(dialog?.querySelector('[data-testid="brush-erase-btn"]')).not.toBeNull();
     expect(dialog?.querySelector('[data-testid="brush-keep-btn"]')).not.toBeNull();
+
+    // Closing and reopening modal keeps controls interactive and unlocked
+    const closeBtn = dialog?.querySelector('[aria-label="Close editor"]') as HTMLButtonElement | null;
+    expect(closeBtn?.disabled).toBe(false);
+    await act(async () => {
+      closeBtn?.click();
+    });
+  });
+
+  it('recovers cleanly when render worker throws or returns empty output', async () => {
+    const { renderEditedImageBlob } = await import('./image-editor-render');
+    const { DEFAULT_IMAGE_EDIT_STATE } = await import('../engine/image/image-editor');
+
+    const origWorker = globalThis.Worker;
+    const origOffscreen = globalThis.OffscreenCanvas;
+    const origCreateBitmap = globalThis.createImageBitmap;
+    const origToBlob = HTMLCanvasElement.prototype.toBlob;
+    const origImage = globalThis.Image;
+
+    let terminated = false;
+    class FailingWorker {
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: ((ev: ErrorEvent) => void) | null = null;
+      postMessage() {
+        queueMicrotask(() => {
+          this.onmessage?.({ data: { id: 1, ok: false, error: 'worker failed' } } as MessageEvent);
+        });
+      }
+      terminate() {
+        terminated = true;
+      }
+    }
+
+    globalThis.Worker = FailingWorker as unknown as typeof Worker;
+    globalThis.OffscreenCanvas = class {} as unknown as typeof OffscreenCanvas;
+    globalThis.createImageBitmap = vi.fn() as unknown as typeof createImageBitmap;
+    globalThis.Image = class {
+      naturalWidth = 10;
+      naturalHeight = 10;
+      width = 10;
+      height = 10;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_v: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    } as unknown as typeof Image;
+    HTMLCanvasElement.prototype.toBlob = function (cb) {
+      cb(new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'image/png' }));
+    };
+
+    try {
+      const result = await renderEditedImageBlob(
+        new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }),
+        DEFAULT_IMAGE_EDIT_STATE,
+        'image/png',
+      );
+      expect(terminated).toBe(true);
+      expect(result.blob.size).toBeGreaterThan(0);
+      expect(result.width).toBe(10);
+      expect(result.height).toBe(10);
+    } finally {
+      globalThis.Worker = origWorker;
+      globalThis.OffscreenCanvas = origOffscreen;
+      globalThis.createImageBitmap = origCreateBitmap;
+      HTMLCanvasElement.prototype.toBlob = origToBlob;
+      globalThis.Image = origImage;
+    }
   });
 });
