@@ -891,11 +891,37 @@ export function getCachedEcoBotModels(
   return modelCache.get(getEcoBotConnectionCacheKey(connection)) ?? null;
 }
 
+function createLinkedAbortSignal(
+  outerSignal: AbortSignal | undefined,
+  timeoutMs: number,
+): { readonly signal: AbortSignal; readonly cleanup: () => void } {
+  const controller = new AbortController();
+  const onOuterAbort = () => controller.abort();
+  if (outerSignal !== undefined) {
+    if (outerSignal.aborted) {
+      controller.abort();
+    } else {
+      outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (outerSignal !== undefined) {
+        outerSignal.removeEventListener('abort', onOuterAbort);
+      }
+    },
+  };
+}
+
 export async function fetchEcoBotProviderModelsDirect(params: {
   readonly provider: EcoBotProviderId;
   readonly apiKey?: string;
   readonly customBaseUrl?: string;
   readonly forceRefresh?: boolean;
+  readonly signal?: AbortSignal;
 }): Promise<EcoBotFetchedModelsResult> {
   const trimmedKey = (params.apiKey ?? '').trim();
   const baseUrl = (params.customBaseUrl ?? '').trim();
@@ -935,48 +961,59 @@ export async function fetchEcoBotProviderModelsDirect(params: {
       return result;
     }
 
-    const response = await fetch(resolveEcoBotApiUrl('/api/ecobot/models'), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        ...(trimmedKey.length > 0 ? { 'X-EcoBot-Api-Key': trimmedKey } : {}),
-      },
-      body: JSON.stringify({
-        provider: params.provider,
-        ...(baseUrl.length > 0 ? { customBaseUrl: baseUrl } : {}),
-        ...(params.forceRefresh === true ? { forceRefresh: true } : {}),
-      }),
-    });
-    if (!response.ok) {
-      return {
-        ok: false,
-        models: [],
-        fetchedAt: Date.now(),
-        error: `Server responded with status ${response.status}`,
+    const linked = createLinkedAbortSignal(params.signal, 10_000);
+    try {
+      const response = await fetch(resolveEcoBotApiUrl('/api/ecobot/models'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...(trimmedKey.length > 0 ? { 'X-EcoBot-Api-Key': trimmedKey } : {}),
+        },
+        body: JSON.stringify({
+          provider: params.provider,
+          ...(baseUrl.length > 0 ? { customBaseUrl: baseUrl } : {}),
+          ...(params.forceRefresh === true ? { forceRefresh: true } : {}),
+        }),
+        signal: linked.signal,
+      });
+      if (!response.ok) {
+        return {
+          ok: false,
+          models: [],
+          fetchedAt: Date.now(),
+          error: `Server responded with status ${response.status}`,
+        };
+      }
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        models?: EcoBotModelOption[];
+        error?: string;
       };
+      const result: EcoBotFetchedModelsResult = {
+        ok: payload.ok === true,
+        models: Array.isArray(payload.models) ? payload.models : [],
+        fetchedAt: Date.now(),
+        ...(typeof payload.error === 'string' ? { error: payload.error } : {}),
+      };
+      if (result.ok) {
+        modelCache.set(directCacheKey, result);
+      }
+      return result;
+    } finally {
+      linked.cleanup();
     }
-    const payload = (await response.json()) as {
-      ok?: boolean;
-      models?: EcoBotModelOption[];
-      error?: string;
-    };
-    const result: EcoBotFetchedModelsResult = {
-      ok: payload.ok === true,
-      models: Array.isArray(payload.models) ? payload.models : [],
-      fetchedAt: Date.now(),
-      ...(typeof payload.error === 'string' ? { error: payload.error } : {}),
-    };
-    if (result.ok) {
-      modelCache.set(directCacheKey, result);
-    }
-    return result;
   } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
     return {
       ok: false,
       models: [],
       fetchedAt: Date.now(),
-      error: err instanceof Error ? err.message : 'Unable to fetch models.',
+      error: isAbort
+        ? 'Model lookup timed out.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to fetch models.',
     };
   }
 }
@@ -984,6 +1021,7 @@ export async function fetchEcoBotProviderModelsDirect(params: {
 export async function fetchEcoBotConnectionModels(
   connection: EcoBotProviderConnection,
   forceRefresh = false,
+  signal?: AbortSignal,
 ): Promise<EcoBotFetchedModelsResult> {
   const cacheKey = getEcoBotConnectionCacheKey(connection);
   if (!forceRefresh) {
@@ -998,6 +1036,7 @@ export async function fetchEcoBotConnectionModels(
     apiKey,
     ...(connection.customBaseUrl ? { customBaseUrl: connection.customBaseUrl } : {}),
     forceRefresh,
+    ...(signal !== undefined ? { signal } : {}),
   });
   if (result.ok) {
     modelCache.set(cacheKey, result);
@@ -1014,11 +1053,12 @@ export async function checkEcoBotServerHealth(
       configured: true,
     };
   }
+  const linked = createLinkedAbortSignal(signal, 5_000);
   try {
     const response = await fetch(resolveEcoBotApiUrl('/api/ecobot/health'), {
       method: 'GET',
       headers: { Accept: 'application/json' },
-      ...(signal !== undefined ? { signal } : {}),
+      signal: linked.signal,
     });
     if (!response.ok) {
       return {
@@ -1046,11 +1086,18 @@ export async function checkEcoBotServerHealth(
       ...(payload.providers !== undefined ? { providers: payload.providers } : {}),
     };
   } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
     return {
       ok: false,
       configured: false,
-      error: err instanceof Error ? err.message : 'Unable to reach EcoBot server proxy.',
+      error: isAbort
+        ? 'EcoBot server health check timed out.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to reach EcoBot server proxy.',
     };
+  } finally {
+    linked.cleanup();
   }
 }
 

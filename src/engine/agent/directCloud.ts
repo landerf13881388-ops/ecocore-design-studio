@@ -838,7 +838,7 @@ export async function fetchDirectCloudModels(params: {
           Accept: 'application/json',
           'x-goog-api-key': apiKey,
         },
-        timeoutMs: 30_000,
+        timeoutMs: 10_000,
       });
       if (!resp.ok) {
         return {
@@ -875,7 +875,7 @@ export async function fetchDirectCloudModels(params: {
           'x-api-key': apiKey,
           'anthropic-version': ANTHROPIC_VERSION,
         },
-        timeoutMs: 30_000,
+        timeoutMs: 10_000,
       });
       if (!resp.ok) {
         return {
@@ -911,7 +911,7 @@ export async function fetchDirectCloudModels(params: {
         Accept: 'application/json',
         ...(apiKey.length > 0 ? { Authorization: `Bearer ${apiKey}` } : {}),
       },
-      timeoutMs: 30_000,
+        timeoutMs: 10_000,
     });
     if (!resp.ok) {
       return {

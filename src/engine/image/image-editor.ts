@@ -1,3 +1,31 @@
+import {
+  DEFAULT_BG_REMOVAL_STATE,
+  applyBackgroundRemoval,
+  type BgRemovalState,
+} from './bg-remover';
+
+export {
+  DEFAULT_BG_REMOVAL_STATE,
+  applyBackgroundRemoval,
+  applyBrushStrokes,
+  compositeAlphaAndDefringe,
+  computeAutoBgMatte,
+  computeImageHistogram,
+  computeLabBuffer,
+  createBgWorkspaceBuffers,
+  paintBrushSegmentIntoAlpha,
+  refineExternalBgMatte,
+  type BgBrushStroke,
+  type BgPreviewBackdrop,
+  type BgRemovalEngine,
+  type BgRemovalMode,
+  type BgRemovalState,
+  type BgWorkspaceBuffers,
+  type ImageHistogram,
+  type NormalizedPoint,
+  type PixelDirtyRect,
+} from './bg-remover';
+
 /**
  * Pure, DOM-free image editing state, geometry, filter presets, and pixel pipeline.
  * Runs identically in Node tests, Web Workers, and the browser main thread.
@@ -75,6 +103,8 @@ export interface ImageEditState {
   readonly crop: NormalizedRect;
   /** Transparent cutout rectangles in the cropped image space [0..1]. */
   readonly cutouts: readonly NormalizedRect[];
+  /** Zero-model perceptual background removal configuration. */
+  readonly bgRemoval?: BgRemovalState;
 }
 
 export interface ImageFilterPreset {
@@ -120,6 +150,7 @@ export const DEFAULT_IMAGE_EDIT_STATE: ImageEditState = {
   flipV: false,
   crop: FULL_CROP,
   cutouts: [],
+  bgRemoval: DEFAULT_BG_REMOVAL_STATE,
 };
 
 export const CROP_ASPECT_PRESETS: ReadonlyArray<{
@@ -251,6 +282,7 @@ export function isDefaultImageEditState(state: ImageEditState): boolean {
   if (state.flipH || state.flipV) return false;
   if (!isFullCrop(state.crop)) return false;
   if (state.cutouts.length > 0) return false;
+  if (state.bgRemoval?.enabled || (state.bgRemoval?.strokes.length ?? 0) > 0) return false;
   const a = state.adjustments;
   return (
     a.exposure === 0 &&
@@ -420,10 +452,14 @@ function applyBoxBlur(
   width: number,
   height: number,
   radius: number,
+  scratch?: Uint8ClampedArray,
 ): void {
   const r = Math.floor(radius);
   if (r < 1 || width < 2 || height < 2) return;
-  const temp = new Uint8ClampedArray(data.length);
+  const temp =
+    scratch !== undefined && scratch.length === data.length
+      ? scratch
+      : new Uint8ClampedArray(data.length);
   const div = r * 2 + 1;
 
   // Horizontal pass
@@ -496,9 +532,14 @@ function applySharpness(
   width: number,
   height: number,
   amount01: number,
+  scratch?: Uint8ClampedArray,
 ): void {
   if (amount01 <= 0.001 || width < 3 || height < 3) return;
-  const copy = new Uint8ClampedArray(data);
+  const copy =
+    scratch !== undefined && scratch.length === data.length
+      ? scratch
+      : new Uint8ClampedArray(data.length);
+  copy.set(data);
   const strength = amount01 * 1.4;
   for (let y = 1; y < height - 1; y += 1) {
     for (let x = 1; x < width - 1; x += 1) {
@@ -528,8 +569,31 @@ export function applyPixelEdits(
   width: number,
   height: number,
   state: ImageEditState,
-  options?: { readonly applyCutouts?: boolean },
+  options?: {
+    readonly applyCutouts?: boolean;
+    readonly applyBgRemoval?: boolean;
+    readonly scratch?: Uint8ClampedArray;
+    readonly externalBgAlpha?: Uint8Array;
+  },
 ): void {
+  const hasBgRemoval =
+    options?.applyBgRemoval !== false &&
+    (state.bgRemoval?.enabled === true || (state.bgRemoval?.strokes.length ?? 0) > 0);
+
+  // Run background removal / manual Erase-Keep strokes BEFORE tone/color/sharpness
+  // so ΔE clustering matches true photo pixels even with artistic filters applied.
+  if (hasBgRemoval && state.bgRemoval !== undefined) {
+    applyBackgroundRemoval(
+      data,
+      width,
+      height,
+      state.bgRemoval,
+      undefined,
+      false,
+      options?.externalBgAlpha,
+    );
+  }
+
   const { adj, grayscale, sepia, shadowTint, highlightTint, tintMix } =
     resolveEffectiveAdjustments(state);
 
@@ -553,7 +617,7 @@ export function applyPixelEdits(
   if (hasBlur) {
     const scaleFactor = Math.max(1, Math.max(width, height) / 800);
     const radius = clamp(Math.round((adj.blur / 100) * 10 * scaleFactor), 1, 24);
-    applyBoxBlur(data, width, height, radius);
+    applyBoxBlur(data, width, height, radius, options?.scratch);
   }
 
   if (hasToneOrColor) {
@@ -702,7 +766,7 @@ export function applyPixelEdits(
   }
 
   if (adj.sharpness > 0.5) {
-    applySharpness(data, width, height, adj.sharpness / 100);
+    applySharpness(data, width, height, adj.sharpness / 100, options?.scratch);
   }
 
   if (options?.applyCutouts !== false && state.cutouts.length > 0) {
@@ -731,7 +795,13 @@ export function resolveOutputFormat(
   let format: ImageOutputFormat;
   if (requested !== undefined) {
     format = requested;
-  } else if (state.cutouts.length > 0 || originalMime === 'image/png' || originalMime === 'image/svg+xml') {
+  } else if (
+    state.bgRemoval?.enabled ||
+    (state.bgRemoval?.strokes.length ?? 0) > 0 ||
+    state.cutouts.length > 0 ||
+    originalMime === 'image/png' ||
+    originalMime === 'image/svg+xml'
+  ) {
     format = 'png';
   } else if (originalMime === 'image/webp') {
     format = 'webp';

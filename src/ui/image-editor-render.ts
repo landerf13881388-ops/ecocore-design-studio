@@ -65,7 +65,7 @@ export function drawOrientedImage(
 export function renderFilterThumbnail(
   proxyCanvas: HTMLCanvasElement,
   filterId: ImageFilterId,
-  thumbSize = 96,
+  thumbSize = 72,
 ): string {
   const srcW = proxyCanvas.width;
   const srcH = proxyCanvas.height;
@@ -105,6 +105,7 @@ async function renderBlobMainThread(
   state: ImageEditState,
   mime: string,
   quality: number,
+  smartMaskBlob?: Blob | null,
 ): Promise<RenderedImageResult> {
   const url = URL.createObjectURL(sourceBlob);
   try {
@@ -135,8 +136,63 @@ async function renderBlobMainThread(
     orientedCanvas.width = 0;
     orientedCanvas.height = 0;
 
+    let externalBgAlpha: Uint8Array | undefined;
+    if (
+      smartMaskBlob != null &&
+      state.bgRemoval?.enabled &&
+      state.bgRemoval.engine === 'smart'
+    ) {
+      const mUrl = URL.createObjectURL(smartMaskBlob);
+      try {
+        const maskImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Failed to decode mask image'));
+          el.src = mUrl;
+        });
+        const maskOriented = document.createElement('canvas');
+        drawOrientedImage(maskImg, maskImg.naturalWidth || srcW, maskImg.naturalHeight || srcH, state, maskOriented);
+        const maskOut = document.createElement('canvas');
+        maskOut.width = out.width;
+        maskOut.height = out.height;
+        const mctx = maskOut.getContext('2d', { willReadFrequently: true });
+        if (mctx !== null) {
+          mctx.drawImage(
+            maskOriented,
+            Math.round(crop.x * maskOriented.width),
+            Math.round(crop.y * maskOriented.height),
+            Math.max(1, Math.round(crop.width * maskOriented.width)),
+            Math.max(1, Math.round(crop.height * maskOriented.height)),
+            0,
+            0,
+            out.width,
+            out.height,
+          );
+          const mData = mctx.getImageData(0, 0, out.width, out.height).data;
+          externalBgAlpha = new Uint8Array(out.width * out.height);
+          for (let p = 0; p < externalBgAlpha.length; p += 1) {
+            externalBgAlpha[p] = mData[p * 4 + 3]!;
+          }
+        }
+        maskOriented.width = 0;
+        maskOriented.height = 0;
+        maskOut.width = 0;
+        maskOut.height = 0;
+      } finally {
+        URL.revokeObjectURL(mUrl);
+      }
+    }
+
     const imgData = ctx.getImageData(0, 0, out.width, out.height);
-    applyPixelEdits(imgData.data, out.width, out.height, state, { applyCutouts: true });
+    applyPixelEdits(
+      imgData.data,
+      out.width,
+      out.height,
+      state,
+      externalBgAlpha !== undefined
+        ? { applyCutouts: true, externalBgAlpha }
+        : { applyCutouts: true },
+    );
     ctx.putImageData(imgData, 0, 0);
 
     const blob = await new Promise<Blob>((resolve, reject) => {
@@ -168,6 +224,7 @@ export async function renderEditedImageBlob(
   state: ImageEditState,
   mime: string,
   quality = 0.92,
+  smartMaskBlob?: Blob | null,
 ): Promise<RenderedImageResult> {
   const canUseWorker =
     typeof Worker === 'function' &&
@@ -175,7 +232,7 @@ export async function renderEditedImageBlob(
     typeof createImageBitmap === 'function';
 
   if (!canUseWorker) {
-    return renderBlobMainThread(sourceBlob, state, mime, quality);
+    return renderBlobMainThread(sourceBlob, state, mime, quality, smartMaskBlob);
   }
 
   let worker: Worker | null = null;
@@ -184,7 +241,7 @@ export async function renderEditedImageBlob(
       type: 'module',
     });
   } catch {
-    return renderBlobMainThread(sourceBlob, state, mime, quality);
+    return renderBlobMainThread(sourceBlob, state, mime, quality, smartMaskBlob);
   }
 
   return new Promise<RenderedImageResult>((resolve, reject) => {
@@ -207,19 +264,26 @@ export async function renderEditedImageBlob(
           height: event.data.height ?? 1,
         });
       } else {
-        void renderBlobMainThread(sourceBlob, state, mime, quality).then(resolve, reject);
+        void renderBlobMainThread(sourceBlob, state, mime, quality, smartMaskBlob).then(
+          resolve,
+          reject,
+        );
       }
     };
     worker!.onerror = () => {
       if (settled) return;
       settled = true;
       finish();
-      void renderBlobMainThread(sourceBlob, state, mime, quality).then(resolve, reject);
+      void renderBlobMainThread(sourceBlob, state, mime, quality, smartMaskBlob).then(
+        resolve,
+        reject,
+      );
     };
     const message: ImageEditorWorkerRequest = {
       id: reqId,
       kind: 'render-blob',
       sourceBlob,
+      smartMaskBlob: smartMaskBlob ?? null,
       state,
       mime,
       quality,

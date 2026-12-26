@@ -1183,6 +1183,13 @@ function GroupedModelPicker({
   const [keyVersion, setKeyVersion] = useState(0);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const connectionsRef = useRef(connections);
+  connectionsRef.current = connections;
+  const serverHealthRef = useRef(serverHealth);
+  serverHealthRef.current = serverHealth;
+  const activeFetchAbortRef = useRef<AbortController | null>(null);
+  const inFlightKeysRef = useRef<Set<string>>(new Set());
+  const fetchGenRef = useRef(0);
 
   useEffect(() => subscribeEcoBotKeys(() => setKeyVersion((v) => v + 1)), []);
 
@@ -1193,60 +1200,143 @@ function GroupedModelPicker({
   const activePreset = getEcoBotProviderPreset(activeConnection.provider);
 
   const loadModelsForConnections = useCallback(
-    async (forceRefresh = false, healthOverride?: EcoBotServerHealth | null) => {
-      const effectiveHealth = healthOverride !== undefined ? healthOverride : serverHealth;
-      const nextLoading: Record<string, boolean> = {};
-      for (const conn of connections) {
+    async (
+      forceRefresh = false,
+      healthOverride?: EcoBotServerHealth | null,
+      signal?: AbortSignal,
+    ) => {
+      const effectiveHealth =
+        healthOverride !== undefined ? healthOverride : serverHealthRef.current;
+      const currentConnections = connectionsRef.current;
+      const gen = fetchGenRef.current;
+
+      if (forceRefresh) {
+        inFlightKeysRef.current.clear();
+      }
+
+      const cachedUpdates: Record<string, readonly EcoBotModelOption[]> = {};
+      const targets: { readonly conn: EcoBotProviderConnection; readonly cacheKey: string }[] = [];
+
+      for (const conn of currentConnections) {
         const cacheKey = getEcoBotConnectionCacheKey(conn);
         const cached = !forceRefresh ? getCachedEcoBotModels(conn) : null;
-        if (cached !== null && cached.ok) {
-          setRemoteModelsMap((prev) => ({ ...prev, [cacheKey]: cached.models }));
+        if (cached !== null && cached.ok && cached.models.length > 0) {
+          cachedUpdates[cacheKey] = cached.models;
+          continue;
+        }
+        if (inFlightKeysRef.current.has(cacheKey)) {
           continue;
         }
         const canFetchModels =
           readEcoBotConnectionApiKey(conn.id, conn.provider).length > 0 ||
           conn.provider === 'openrouter' ||
-          conn.provider === 'gemini' ||
           effectiveHealth?.providers?.[conn.provider]?.configured === true ||
           isDirectLocalProvider(conn.provider, conn.customBaseUrl);
         if (!canFetchModels) continue;
-        nextLoading[cacheKey] = true;
+        targets.push({ conn, cacheKey });
       }
-      if (Object.keys(nextLoading).length === 0) return;
-      setLoadingMap((prev) => ({ ...prev, ...nextLoading }));
 
-      await Promise.all(
-        connections.map(async (conn) => {
-          const cacheKey = getEcoBotConnectionCacheKey(conn);
-          if (!nextLoading[cacheKey]) return;
-          const result = await fetchEcoBotConnectionModels(conn, forceRefresh);
-          setLoadingMap((prev) => ({ ...prev, [cacheKey]: false }));
-          if (result.ok && result.models.length > 0) {
-            setRemoteModelsMap((prev) => ({ ...prev, [cacheKey]: result.models }));
-            setErrorMap((prev) => {
-              if (!(cacheKey in prev)) return prev;
-              const next = { ...prev };
-              delete next[cacheKey];
-              return next;
-            });
-          } else if (!result.ok && result.error) {
-            setErrorMap((prev) => ({ ...prev, [cacheKey]: result.error! }));
+      if (Object.keys(cachedUpdates).length > 0) {
+        setRemoteModelsMap((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const [k, v] of Object.entries(cachedUpdates)) {
+            if (prev[k] !== v) {
+              next[k] = v;
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+
+      if (targets.length === 0) return;
+
+      const loadingPatch: Record<string, boolean> = {};
+      for (const t of targets) {
+        inFlightKeysRef.current.add(t.cacheKey);
+        loadingPatch[t.cacheKey] = true;
+      }
+      setLoadingMap((prev) => ({ ...prev, ...loadingPatch }));
+
+      await Promise.allSettled(
+        targets.map(async ({ conn, cacheKey }) => {
+          try {
+            const result = await fetchEcoBotConnectionModels(conn, forceRefresh, signal);
+            if (signal?.aborted || fetchGenRef.current !== gen) return;
+            if (result.ok && result.models.length > 0) {
+              setRemoteModelsMap((prev) =>
+                prev[cacheKey] === result.models ? prev : { ...prev, [cacheKey]: result.models },
+              );
+              setErrorMap((prev) => {
+                if (!(cacheKey in prev)) return prev;
+                const next = { ...prev };
+                delete next[cacheKey];
+                return next;
+              });
+            } else if (!result.ok && result.error) {
+              setErrorMap((prev) =>
+                prev[cacheKey] === result.error ? prev : { ...prev, [cacheKey]: result.error! },
+              );
+            }
+          } catch (err) {
+            if (signal?.aborted || fetchGenRef.current !== gen) return;
+            const msg = err instanceof Error ? err.message : 'Unable to fetch models.';
+            setErrorMap((prev) => (prev[cacheKey] === msg ? prev : { ...prev, [cacheKey]: msg }));
+          } finally {
+            inFlightKeysRef.current.delete(cacheKey);
+            if (fetchGenRef.current === gen) {
+              setLoadingMap((prev) =>
+                prev[cacheKey] === false ? prev : { ...prev, [cacheKey]: false },
+              );
+            }
           }
         }),
       );
     },
-    [connections, keyVersion, serverHealth],
+    [],
   );
 
+  const handleManualRefresh = useCallback(() => {
+    activeFetchAbortRef.current?.abort();
+    fetchGenRef.current += 1;
+    const controller = new AbortController();
+    activeFetchAbortRef.current = controller;
+    void loadModelsForConnections(true, undefined, controller.signal);
+  }, [loadModelsForConnections]);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      activeFetchAbortRef.current?.abort();
+      activeFetchAbortRef.current = null;
+      fetchGenRef.current += 1;
+      inFlightKeysRef.current.clear();
+      setLoadingMap((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      return;
+    }
+
     searchRef.current?.focus();
     const controller = new AbortController();
-    void loadModelsForConnections(false);
+    activeFetchAbortRef.current = controller;
+    fetchGenRef.current += 1;
+    inFlightKeysRef.current.clear();
+
+    void loadModelsForConnections(false, undefined, controller.signal);
     void checkEcoBotServerHealth(controller.signal).then((h) => {
       if (controller.signal.aborted) return;
-      setServerHealth(h);
-      void loadModelsForConnections(false, h);
+      setServerHealth((prev) => {
+        if (
+          prev !== null &&
+          prev.ok === h.ok &&
+          prev.configured === h.configured &&
+          JSON.stringify(prev.providers ?? null) === JSON.stringify(h.providers ?? null)
+        ) {
+          return prev;
+        }
+        return h;
+      });
+      serverHealthRef.current = h;
+      void loadModelsForConnections(false, h, controller.signal);
     });
 
     const onPointerDown = (event: PointerEvent) => {
@@ -1264,10 +1354,15 @@ function GroupedModelPicker({
     document.addEventListener('keydown', onKeyDown, true);
     return () => {
       controller.abort();
+      if (activeFetchAbortRef.current === controller) {
+        activeFetchAbortRef.current = null;
+      }
+      fetchGenRef.current += 1;
+      inFlightKeysRef.current.clear();
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [open, loadModelsForConnections]);
+  }, [open, keyVersion, loadModelsForConnections]);
 
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const query = search.trim().toLowerCase();
@@ -1390,7 +1485,7 @@ function GroupedModelPicker({
               title="Refresh available models"
               aria-label="Refresh available models"
               data-testid="ecobot-model-refresh-btn"
-              onClick={() => void loadModelsForConnections(true)}
+              onClick={handleManualRefresh}
             >
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <path

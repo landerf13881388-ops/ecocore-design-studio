@@ -80,10 +80,23 @@ describe('Image Editor integration', () => {
       expect(copy.labels.exposure.trim().length).toBeGreaterThan(0);
       expect(copy.filters.cinematic.trim().length).toBeGreaterThan(0);
       expect(copy.cutoutsCount(3).length).toBeGreaterThan(0);
+      expect(copy.bgEngineSmart.trim().length).toBeGreaterThan(0);
+      expect(copy.bgEngineColor.trim().length).toBeGreaterThan(0);
+      expect(copy.bgSmartHint.trim().length).toBeGreaterThan(0);
+      expect(copy.bgSmartError.trim().length).toBeGreaterThan(0);
+      expect(copy.bgSmartDownloading(42)).toContain('42');
+      expect(copy.bgSmartProcessing(88)).toContain('88');
+      expect(copy.bgSmartConsentTitle.trim().length).toBeGreaterThan(0);
+      expect(copy.bgSmartConsentBody.trim().length).toBeGreaterThan(0);
+      expect(copy.bgSmartConsentConfirm.trim().length).toBeGreaterThan(0);
+      expect(copy.bgSmartConsentCancel.trim().length).toBeGreaterThan(0);
+      expect(copy.bgSmartCancelRun.trim().length).toBeGreaterThan(0);
+      expect(copy.loadingImageHint.trim().length).toBeGreaterThan(0);
     }
   });
 
-  it('renders ImageEditorModal tabs and switches between Adjust, Filters, and Crop & Cut', async () => {
+  it('renders ImageEditorModal loader, Smart/Color Key consent flow, and layout-independent Ctrl+Z', async () => {
+    window.localStorage.removeItem('studio.smart-bg-model-cached.v1');
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -105,9 +118,11 @@ describe('Image Editor integration', () => {
     const dialog = document.body.querySelector('[data-testid="image-editor-modal"]');
     expect(dialog).not.toBeNull();
     expect(dialog?.textContent).toContain('hero-photo.png');
+    // Modern skeleton loader renders immediately while image decodes
+    expect(dialog?.querySelector('[data-testid="image-editor-loader"]')).not.toBeNull();
 
     const tabs = [...(dialog?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])];
-    expect(tabs.length).toBe(3);
+    expect(tabs.length).toBe(5);
 
     await act(async () => {
       tabs[1]?.click();
@@ -120,7 +135,85 @@ describe('Image Editor integration', () => {
     });
     expect(dialog?.textContent).toContain('-90°');
     expect(dialog?.textContent).toContain('+90°');
-    expect(dialog?.querySelector('[title="Rotate Left"]')).not.toBeNull();
+    const rotateLeftBtn = dialog?.querySelector('[title="Rotate Left"]') as HTMLButtonElement | null;
+    expect(rotateLeftBtn).not.toBeNull();
     expect(dialog?.textContent).toContain('Enable Cut tool');
+
+    // Verify Ctrl+Z / Ctrl+Shift+Z work with Persian keyboard layout (key: 'ظ', code: 'KeyZ')
+    const undoBtn = dialog?.querySelector('[title^="Undo"]') as HTMLButtonElement | null;
+    const redoBtn = dialog?.querySelector('[title^="Redo"]') as HTMLButtonElement | null;
+    expect(undoBtn?.disabled).toBe(true);
+    await act(async () => {
+      rotateLeftBtn?.click();
+    });
+    expect(undoBtn?.disabled).toBe(false);
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'ظ',
+          code: 'KeyZ',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(undoBtn?.disabled).toBe(true);
+    expect(redoBtn?.disabled).toBe(false);
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'ظ',
+          code: 'KeyZ',
+          ctrlKey: true,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(undoBtn?.disabled).toBe(false);
+
+    await act(async () => {
+      tabs[3]?.click();
+    });
+    // Both Smart Subject and Color Key engine buttons appear in BG Remove tab
+    const smartBtn = dialog?.querySelector('[data-testid="bg-engine-smart"]') as HTMLButtonElement | null;
+    const colorBtn = dialog?.querySelector('[data-testid="bg-engine-color"]') as HTMLButtonElement | null;
+    const bgToggle = dialog?.querySelector('[data-testid="bg-remove-toggle"]') as HTMLButtonElement | null;
+    expect(smartBtn).not.toBeNull();
+    expect(colorBtn).not.toBeNull();
+    expect(bgToggle).not.toBeNull();
+    expect(smartBtn?.getAttribute('aria-pressed')).toBe('true');
+
+    // Clicking Remove Background in Smart mode before first download shows the ~45 MB consent card
+    await act(async () => {
+      bgToggle?.click();
+    });
+    const consentCard = dialog?.querySelector('[data-testid="bg-smart-consent"]');
+    expect(consentCard).not.toBeNull();
+    expect(consentCard?.textContent).toContain('45 MB');
+
+    // Choosing "Use Color Key" switches seamlessly and enables Color Key removal
+    const useColorBtn = dialog?.querySelector('[data-testid="bg-smart-use-color"]') as HTMLButtonElement | null;
+    await act(async () => {
+      useColorBtn?.click();
+    });
+    expect(dialog?.textContent).toContain('Tolerance');
+    expect(dialog?.textContent).toContain('Pick BG');
+    expect(bgToggle?.textContent).toContain('Restore Background');
+
+    // Switching from active Color Key back to Smart Subject shows consent card cleanly (never hangs!)
+    await act(async () => {
+      smartBtn?.click();
+    });
+    expect(dialog?.querySelector('[data-testid="bg-smart-consent"]')).not.toBeNull();
+
+    // Dedicated standalone Erase & Keep brush tab works independently
+    await act(async () => {
+      tabs[4]?.click();
+    });
+    expect(dialog?.querySelector('[data-testid="brush-erase-btn"]')).not.toBeNull();
+    expect(dialog?.querySelector('[data-testid="brush-keep-btn"]')).not.toBeNull();
   });
 });

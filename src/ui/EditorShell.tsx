@@ -5009,8 +5009,8 @@ export function EditorShell({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      // Prototype Present player owns all keyboard input (Esc, R, Back) while open.
-      if (playerOpen) return;
+      // Prototype Present player and Image Editor modal own all keyboard input while open.
+      if (playerOpen || imageEditorState !== null) return;
       const target = event.target;
       const meta = event.metaKey || event.ctrlKey;
       // Ctrl/Cmd+Alt+Enter launches the interactive Prototype player (Figma-standard).
@@ -5541,6 +5541,7 @@ export function EditorShell({
     paletteOpen,
     shortcutsOpen,
     playerOpen,
+    imageEditorState,
     openPrototypePlayer,
     inspectorTab,
     selectedInteractionId,
