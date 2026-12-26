@@ -109,7 +109,12 @@ const STARTER_PROMPTS: readonly { readonly title: string; readonly prompt: strin
 export type EcoBotVisorPose = 'rest' | 'design' | 'ecomotion' | 'ecoflow' | 'code';
 
 function isVisorActiveMood(mood: EcoBotState): boolean {
-  return mood === 'thinking' || mood === 'inspecting' || mood === 'working';
+  return (
+    mood === 'thinking' ||
+    mood === 'downloading' ||
+    mood === 'inspecting' ||
+    mood === 'working'
+  );
 }
 
 function mapActivityCategoryToPose(
@@ -210,6 +215,18 @@ function MiniEcoBotVisor({
               <rect x="7.4" y="4.9" width="3.4" height="6" rx="1.5" className="ecobot-mini-eye-fill" />
               <rect x="17.2" y="6.8" width="3.4" height="3.4" rx="1.4" className="ecobot-mini-eye-fill" />
             </>
+          ) : mood === 'downloading' ? (
+            <g className="ecobot-mini-scene is-downloading">
+              <path
+                d="M14 3.4V9.6M11 7.1L14 10.1L17 7.1"
+                className="ecobot-mini-eye-stroke ecobot-download-arrow"
+                strokeWidth="1.65"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <rect x="7.5" y="11.9" width="13" height="1.8" rx="0.9" className="ecobot-mini-detail-fill" />
+              <rect x="7.5" y="11.9" width="6.5" height="1.8" rx="0.9" className="ecobot-mini-eye-fill ecobot-download-bar" />
+            </g>
           ) : pose === 'ecomotion' ? (
             <g className="ecobot-mini-scene is-ecomotion">
               <path
@@ -506,6 +523,18 @@ function PeekingEcoBotEyes({
           <g className="ecobot-peeking-eyes-group is-error">
             <rect x="15" y="6.2" width="6.4" height="10.8" rx="3" className="ecobot-peeking-eye-fill" />
             <rect x="38.6" y="9.8" width="6.4" height="5.6" rx="2.6" className="ecobot-peeking-eye-fill" />
+          </g>
+        ) : mood === 'downloading' ? (
+          <g className="ecobot-peeking-scene is-downloading">
+            <path
+              d="M30 4.8V14.4M24.8 10.2L30 15.2L35.2 10.2"
+              className="ecobot-peeking-eye-stroke ecobot-download-arrow"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <rect x="16" y="17.8" width="28" height="2.4" rx="1.2" className="ecobot-download-track" />
+            <rect x="16" y="17.8" width="14" height="2.4" rx="1.2" className="ecobot-peeking-eye-fill ecobot-download-bar" />
           </g>
         ) : pose === 'design' ? (
           <g className="ecobot-peeking-scene is-design">

@@ -31,6 +31,8 @@ export function getDefaultStatusText(state: EcoBotState, _lang: 'fa' | 'en' = 'e
       return 'Listening...';
     case 'thinking':
       return 'Thinking...';
+    case 'downloading':
+      return 'Downloading...';
     case 'working':
       return 'Working...';
     case 'inspecting':

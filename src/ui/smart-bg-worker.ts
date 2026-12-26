@@ -49,10 +49,16 @@ self.onmessage = async (event: MessageEvent<SmartBgWorkerRequest>) => {
 
     post({ id, type: 'done', maskBlob });
   } catch (err) {
+    const message =
+      err instanceof Error
+        ? err.message || err.name
+        : typeof err === 'string' && err.trim().length > 0
+          ? err.trim()
+          : 'Smart background removal failed.';
     post({
       id,
       type: 'error',
-      message: err instanceof Error ? err.message : 'Smart background removal failed.',
+      message,
     });
   }
 };

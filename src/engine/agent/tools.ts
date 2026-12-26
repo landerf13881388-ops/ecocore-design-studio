@@ -86,6 +86,7 @@ import type {
   EcoBotJsonSchema,
   EcoBotToolCall,
   EcoBotToolDeclaration,
+  EcoBotToolProgress,
   EcoBotToolResult,
   EcoBotWorkspaceBridge,
   EcoBotWorkspaceTab,
@@ -94,6 +95,8 @@ import type {
 export interface EcoBotToolContext {
   readonly store: DocumentStore;
   readonly bridge: EcoBotWorkspaceBridge;
+  readonly signal?: AbortSignal;
+  readonly reportProgress?: (progress: EcoBotToolProgress) => void;
 }
 
 export interface EcoBotRegisteredTool {
@@ -3709,7 +3712,7 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
         mutatesDocument: true,
         runningLabelFa: 'در حال حذف پس‌زمینه تصویر…',
         runningLabelEn: 'Removing image background…',
-        timeoutMs: 120_000,
+        timeoutMs: 240_000,
         parameters: {
           type: 'object',
           properties: {
@@ -3841,6 +3844,23 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
           state,
           useSmartBg: engine === 'smart',
           outputFormat: 'png',
+          ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+          ...(ctx.reportProgress !== undefined
+            ? {
+                onProgress: (p) => {
+                  const pct = Math.max(0, Math.min(100, Math.round(p.percent)));
+                  ctx.reportProgress?.({
+                    phase: p.phase,
+                    percent: pct,
+                    label:
+                      p.label ??
+                      (p.phase === 'loading'
+                        ? `Downloading Smart Subject model… ${pct}%`
+                        : `Segmenting subject… ${pct}%`),
+                  });
+                },
+              }
+            : {}),
         });
 
         if (!result.ok) {

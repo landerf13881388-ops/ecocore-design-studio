@@ -33,11 +33,48 @@ export function markSmartBgModelCached(): void {
   }
 }
 
+async function rasterizeSvgBlob(sourceBlob: Blob, maxEdge: number): Promise<Blob> {
+  if (typeof document === 'undefined' || typeof Image === 'undefined') return sourceBlob;
+  const url = URL.createObjectURL(sourceBlob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Failed to decode SVG image for background removal.'));
+      el.src = url;
+    });
+    const natW = Math.max(1, img.naturalWidth || img.width || maxEdge);
+    const natH = Math.max(1, img.naturalHeight || img.height || maxEdge);
+    const scale = Math.min(1, maxEdge / Math.max(natW, natH));
+    const tw = Math.max(1, Math.round(natW * scale));
+    const th = Math.max(1, Math.round(natH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = tw;
+    canvas.height = th;
+    const ctx = canvas.getContext('2d');
+    if (ctx === null) return sourceBlob;
+    ctx.drawImage(img, 0, 0, tw, th);
+    const png = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/png'),
+    );
+    canvas.width = 0;
+    canvas.height = 0;
+    return png ?? sourceBlob;
+  } catch {
+    return sourceBlob;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 /**
  * Downscales oversized images to at most `maxEdge` px preserving aspect ratio.
  * ISNet runs internally at 1024x1024, so larger inputs only burn CPU/memory with no quality gain.
  */
 async function downscaleBlobForInference(sourceBlob: Blob, maxEdge: number): Promise<Blob> {
+  if (sourceBlob.type === 'image/svg+xml') {
+    return rasterizeSvgBlob(sourceBlob, maxEdge);
+  }
   if (typeof createImageBitmap !== 'function') return sourceBlob;
   let bitmap: ImageBitmap | null = null;
   try {
@@ -86,16 +123,29 @@ function createAbortError(): Error {
 
 let workerSeq = 1;
 
-const SMART_WORKER_TIMEOUT_MS = 90_000;
+/** Reset whenever the worker emits progress so healthy downloads on slower links never abort mid-stream. */
+const SMART_WORKER_STALL_TIMEOUT_MS = 60_000;
+/** Hard safety cap for a single Smart Subject worker run. */
+const SMART_WORKER_MAX_TIMEOUT_MS = 240_000;
 
 function isWorkerEnvironmentError(message: string): boolean {
   const lower = message.toLowerCase();
   return (
+    lower.length === 0 ||
     lower.includes('htmlelement') ||
     lower.includes('document is not defined') ||
     lower.includes('window is not defined') ||
     lower.includes('offscreencanvas') ||
-    lower.includes('importscripts')
+    lower.includes('importscripts') ||
+    lower.includes('dynamically imported module') ||
+    lower.includes('module script') ||
+    lower.includes('sharedarraybuffer') ||
+    lower.includes('wasm') ||
+    lower.includes('cross-origin') ||
+    lower.includes('securityerror') ||
+    lower.includes('failed to construct') ||
+    lower.includes('smart background worker failed') ||
+    lower.includes('unable to deserialize')
   );
 }
 
@@ -142,25 +192,63 @@ export async function runSmartBackgroundRemoval(
       try {
         const resultBlob = await new Promise<Blob>((resolve, reject) => {
           let settled = false;
-          let timeoutId: ReturnType<typeof setTimeout> | null = null;
+          let stallTimeoutId: ReturnType<typeof setTimeout> | null = null;
+          let maxTimeoutId: ReturnType<typeof setTimeout> | null = null;
+
+          const clearTimers = () => {
+            if (stallTimeoutId !== null) {
+              clearTimeout(stallTimeoutId);
+              stallTimeoutId = null;
+            }
+            if (maxTimeoutId !== null) {
+              clearTimeout(maxTimeoutId);
+              maxTimeoutId = null;
+            }
+          };
+
           const finish = (fn: () => void) => {
             if (settled) return;
             settled = true;
-            if (timeoutId !== null) {
-              clearTimeout(timeoutId);
-              timeoutId = null;
-            }
+            clearTimers();
             signal?.removeEventListener('abort', onAbort);
             activeWorker.onmessage = null;
             activeWorker.onerror = null;
+            activeWorker.onmessageerror = null;
             activeWorker.terminate();
             fn();
           };
+
+          const armStallTimer = () => {
+            if (settled) return;
+            if (stallTimeoutId !== null) {
+              clearTimeout(stallTimeoutId);
+            }
+            stallTimeoutId = setTimeout(
+              () =>
+                finish(() =>
+                  reject(
+                    new Error(
+                      `Smart background removal stalled with no progress for ${Math.round(SMART_WORKER_STALL_TIMEOUT_MS / 1000)}s.`,
+                    ),
+                  ),
+                ),
+              SMART_WORKER_STALL_TIMEOUT_MS,
+            );
+          };
+
           const onAbort = () => finish(() => reject(createAbortError()));
           signal?.addEventListener('abort', onAbort, { once: true });
-          timeoutId = setTimeout(
-            () => finish(() => reject(new Error('Smart background removal timed out.'))),
-            SMART_WORKER_TIMEOUT_MS,
+          armStallTimer();
+          maxTimeoutId = setTimeout(
+            () =>
+              finish(() =>
+                reject(
+                  new Error(
+                    `Smart background removal timed out after ${Math.round(SMART_WORKER_MAX_TIMEOUT_MS / 1000)}s.`,
+                  ),
+                ),
+              ),
+            SMART_WORKER_MAX_TIMEOUT_MS,
           );
 
           activeWorker.onmessage = (
@@ -171,8 +259,9 @@ export async function runSmartBackgroundRemoval(
             >,
           ) => {
             const msg = event.data;
-            if (msg.id !== id) return;
+            if (!msg || msg.id !== id) return;
             if (msg.type === 'progress') {
+              armStallTimer();
               onProgress?.({ phase: msg.phase, percent: msg.percent });
             } else if (msg.type === 'done') {
               if (msg.maskBlob && msg.maskBlob.size > 0) {
@@ -183,6 +272,10 @@ export async function runSmartBackgroundRemoval(
             } else {
               finish(() => reject(new Error(msg.message)));
             }
+          };
+
+          activeWorker.onmessageerror = () => {
+            finish(() => reject(new Error('Unable to deserialize message from smart background worker.')));
           };
 
           activeWorker.onerror = (ev) => {
@@ -215,7 +308,7 @@ export async function runSmartBackgroundRemoval(
   }
 
   if (signal?.aborted) throw createAbortError();
-  // Fallback when Web Worker is unavailable or blocked by dev runtime globals (e.g. Vite @vite/client).
+  // Fallback when Web Worker is unavailable or blocked by runtime/module/WASM globals.
   const mod = await import('@imgly/background-removal');
   if (signal?.aborted) throw createAbortError();
   const removeBackground = mod.removeBackground ?? mod.default;

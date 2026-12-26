@@ -15,10 +15,17 @@ export type EcoBotState =
   | 'idle'
   | 'listening'
   | 'thinking'
+  | 'downloading'
   | 'working'
   | 'inspecting'
   | 'done'
   | 'error';
+
+export interface EcoBotToolProgress {
+  readonly phase: 'loading' | 'processing';
+  readonly percent: number;
+  readonly label?: string;
+}
 
 export type EcoBotWorkspaceTab = 'design' | 'ecomotion' | 'ecoflow' | 'code';
 
@@ -267,6 +274,8 @@ export interface EcoBotImageEditRequest {
   readonly trimPaddingPercent?: number;
   readonly aspectRatio?: CropAspectId;
   readonly outputFormat?: ImageOutputFormat;
+  readonly signal?: AbortSignal;
+  readonly onProgress?: (progress: EcoBotToolProgress) => void;
 }
 
 export interface EcoBotImageEditResult {

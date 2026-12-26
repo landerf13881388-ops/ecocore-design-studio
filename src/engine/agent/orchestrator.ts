@@ -31,6 +31,7 @@ import type {
   EcoBotModelProvider,
   EcoBotProviderId,
   EcoBotToolCall,
+  EcoBotToolProgress,
   EcoBotToolResult,
   EcoBotWorkspaceBridge,
 } from './types';
@@ -903,10 +904,13 @@ export class EcoBotOrchestrator {
     const executeToolWithGuards = async (
       registered: EcoBotRegisteredTool,
       call: EcoBotToolCall,
+      activityId: string,
     ): Promise<EcoBotToolResult | 'aborted'> => {
       if (run.finalized || controller.signal.aborted) return 'aborted';
       let timer: ReturnType<typeof setTimeout> | null = null;
+      let maxTimer: ReturnType<typeof setTimeout> | null = null;
       let resolveAbort: (() => void) | null = null;
+      let settled = false;
       const abortPromise = new Promise<'aborted'>((resolve) => {
         if (run.finalized || controller.signal.aborted) {
           resolve('aborted');
@@ -917,28 +921,73 @@ export class EcoBotOrchestrator {
       const onToolAbort = () => resolveAbort?.();
       controller.signal.addEventListener('abort', onToolAbort, { once: true });
 
+      const toolTimeoutMs = registered.declaration.timeoutMs ?? TOOL_EXECUTION_TIMEOUT_MS;
+      let lastProgressKey = '';
+      let resolveTimeout: ((res: EcoBotToolResult) => void) | null = null;
+      const timeoutPromise = new Promise<EcoBotToolResult>((resolve) => {
+        resolveTimeout = resolve;
+      });
+      const fireTimeout = (ms: number) => {
+        if (settled) return;
+        settled = true;
+        resolveTimeout?.({
+          callId: call.id,
+          name: call.name,
+          ok: false,
+          summary: `Tool "${call.name}" timed out after ${Math.round(ms / 1000)}s.`,
+          error: `Tool "${call.name}" timed out.`,
+        });
+      };
+      const armStallTimer = () => {
+        if (settled) return;
+        if (timer !== null) clearTimeout(timer);
+        timer = setTimeout(() => fireTimeout(toolTimeoutMs), toolTimeoutMs);
+      };
+      armStallTimer();
+      // Allow actively-progressing tools (like model downloads) to keep running up to 2x timeoutMs capped at 300s.
+      const hardCapMs = Math.max(toolTimeoutMs, Math.min(300_000, toolTimeoutMs * 2));
+      maxTimer = setTimeout(() => fireTimeout(hardCapMs), hardCapMs);
+
+      const reportProgress = (progress: EcoBotToolProgress) => {
+        if (settled || run.finalized || controller.signal.aborted) return;
+        armStallTimer();
+        const pct = Math.max(0, Math.min(100, Math.round(progress.percent)));
+        const nextMood = progress.phase === 'loading' ? 'downloading' : 'working';
+        const statusMsg =
+          progress.label !== undefined && progress.label.trim().length > 0
+            ? progress.label.trim()
+            : progress.phase === 'loading'
+              ? `Downloading model… ${pct}%`
+              : `Processing… ${pct}%`;
+        const dedupeKey = `${nextMood}:${pct}:${statusMsg}`;
+        if (dedupeKey === lastProgressKey) return;
+        lastProgressKey = dedupeKey;
+        this.stateStore.setMood(nextMood, statusMsg, displayPrompt);
+        this.stateStore.updateActivity(activityId, (prev) => ({
+          ...prev,
+          label: statusMsg,
+          detail: `${pct}%`,
+        }));
+      };
+
+      const callCtx: EcoBotToolContext = {
+        store: this.store,
+        bridge: this.bridge,
+        signal: controller.signal,
+        reportProgress,
+      };
+
       const execPromise = Promise.resolve().then(() =>
-        registered.execute(toolCtx, call.args, call.id),
+        registered.execute(callCtx, call.args, call.id),
       );
       void execPromise.catch(() => {});
-
-      const toolTimeoutMs = registered.declaration.timeoutMs ?? TOOL_EXECUTION_TIMEOUT_MS;
-      const timeoutPromise = new Promise<EcoBotToolResult>((resolve) => {
-        timer = setTimeout(() => {
-          resolve({
-            callId: call.id,
-            name: call.name,
-            ok: false,
-            summary: `Tool "${call.name}" timed out after ${Math.round(toolTimeoutMs / 1000)}s.`,
-            error: `Tool "${call.name}" timed out.`,
-          });
-        }, toolTimeoutMs);
-      });
 
       try {
         return await Promise.race([execPromise, abortPromise, timeoutPromise]);
       } finally {
+        settled = true;
         if (timer !== null) clearTimeout(timer);
+        if (maxTimer !== null) clearTimeout(maxTimer);
         controller.signal.removeEventListener('abort', onToolAbort);
       }
     };
@@ -1293,7 +1342,7 @@ export class EcoBotOrchestrator {
 
           let result: EcoBotToolResult;
           try {
-            const racedTool = await executeToolWithGuards(registered, call);
+            const racedTool = await executeToolWithGuards(registered, call, activityId);
             if (racedTool === 'aborted' || run.finalized || controller.signal.aborted) {
               if (activeToolTxOpen) {
                 activeToolTxOpen = false;
@@ -1381,6 +1430,7 @@ export class EcoBotOrchestrator {
 
           this.stateStore.updateActivity(activityId, (prev) => ({
             ...prev,
+            label: runningLabel,
             status: result.ok ? 'success' : 'error',
             detail: result.summary,
             finishedAt: Date.now(),

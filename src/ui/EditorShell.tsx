@@ -2804,12 +2804,60 @@ export function EditorShell({
         let smartMaskBlob: Blob | null = null;
         if (req.useSmartBg && smartModule !== null) {
           try {
-            smartMaskBlob = await smartModule.runSmartBackgroundRemoval(blob);
-          } catch {
+            smartMaskBlob = await smartModule.runSmartBackgroundRemoval(
+              blob,
+              req.onProgress
+                ? (p) => {
+                    req.onProgress?.({
+                      phase: p.phase,
+                      percent: p.percent,
+                    });
+                  }
+                : undefined,
+              req.signal,
+            );
+          } catch (err) {
+            if (req.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+              return {
+                ok: false,
+                error: 'Smart Subject background removal was cancelled.',
+              };
+            }
+            const rawMsg =
+              err instanceof Error
+                ? err.message || err.name
+                : typeof err === 'string' && err.trim().length > 0
+                  ? err.trim()
+                  : 'Unknown error';
+            const lower = rawMsg.toLowerCase();
+            const isBrowserOffline =
+              typeof navigator !== 'undefined' && navigator.onLine === false;
+            const isNetworkError =
+              lower.includes('failed to fetch') ||
+              lower.includes('networkerror') ||
+              lower.includes('network error') ||
+              lower.includes('load failed') ||
+              lower.includes('err_internet') ||
+              lower.includes('err_name_not_resolved') ||
+              lower.includes('err_connection') ||
+              lower.includes('econn') ||
+              lower.includes('cors');
+            const isTimeout = lower.includes('timed out') || lower.includes('stalled');
+
+            let errorText: string;
+            if (isBrowserOffline) {
+              errorText =
+                'Smart Subject could not download the model because this device is offline. Reconnect to the internet or ask to use engine: "color".';
+            } else if (isTimeout) {
+              errorText = `Smart Subject timed out: ${rawMsg} Retry once more or use engine: "color".`;
+            } else if (isNetworkError) {
+              errorText = `Smart Subject failed to fetch model/resources (${rawMsg}). Check proxy/firewall access or retry with engine: "color".`;
+            } else {
+              errorText = `Smart Subject background removal failed: ${rawMsg}`;
+            }
             return {
               ok: false,
-              error:
-                'Smart Subject model is unavailable offline. Retry with engine: "color" or connect to the internet.',
+              error: errorText,
             };
           }
         }

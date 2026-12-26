@@ -20018,6 +20018,16 @@ button.ef-preview-source-tag:hover {
   );
 }
 
+.ecobot-mini-visor.is-downloading .ecobot-mini-oled-frame {
+  border-color: #38bdf8;
+  background: radial-gradient(
+    ellipse 76% 80% at 50% 48%,
+    rgba(14, 116, 144, 0.65) 0%,
+    rgba(10, 18, 28, 0.98) 64%,
+    #03060a 100%
+  );
+}
+
 .ecobot-mini-visor.is-error .ecobot-mini-oled-frame {
   border-color: var(--danger);
 }
@@ -20114,6 +20124,7 @@ button.ef-preview-source-tag:hover {
 }
 
 .ecobot-drawer-status.is-thinking,
+.ecobot-drawer-status.is-downloading,
 .ecobot-drawer-status.is-working,
 .ecobot-drawer-status.is-inspecting {
   color: var(--accent-text);
@@ -21007,6 +21018,7 @@ button.ef-preview-source-tag:hover {
 }
 
 .ecobot-header-status.is-thinking,
+.ecobot-header-status.is-downloading,
 .ecobot-header-status.is-working,
 .ecobot-header-status.is-inspecting {
   color: var(--accent-text);
@@ -22140,6 +22152,10 @@ button.ef-preview-source-tag:hover {
   color: var(--accent-text);
 }
 
+.ecobot-glass-status.is-downloading {
+  color: #38bdf8;
+}
+
 .ecobot-glass-status.is-error {
   color: var(--danger);
 }
@@ -22514,10 +22530,15 @@ button.ef-preview-source-tag:hover {
 }
 
 .ecobot-peeking-face.is-thinking,
+.ecobot-peeking-face.is-downloading,
 .ecobot-peeking-face.is-working,
 .ecobot-peeking-face.is-inspecting,
 .ecobot-peeking-face.has-preview {
   border-color: var(--brand);
+}
+
+.ecobot-peeking-face.is-downloading {
+  border-color: #38bdf8;
 }
 
 .ecobot-peeking-face.is-mode-code.is-thinking,
@@ -22621,6 +22642,48 @@ button.ef-preview-source-tag:hover {
   );
 }
 
+.ecobot-oled-screen.is-downloading {
+  background: radial-gradient(
+    ellipse 74% 82% at 50% 48%,
+    rgba(14, 118, 152, 0.72) 0%,
+    rgba(10, 18, 28, 0.98) 60%,
+    #020509 100%
+  );
+}
+
+.ecobot-download-track {
+  fill: rgba(56, 189, 248, 0.24);
+}
+
+.ecobot-download-arrow {
+  animation: ecobot-download-bounce 1.05s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.ecobot-download-bar {
+  animation: ecobot-download-slide 1.25s ease-in-out infinite;
+}
+
+@keyframes ecobot-download-bounce {
+  0%, 100% {
+    transform: translateY(-1px);
+  }
+  50% {
+    transform: translateY(1.6px);
+  }
+}
+
+@keyframes ecobot-download-slide {
+  0% {
+    transform: translateX(0);
+  }
+  50% {
+    transform: translateX(100%);
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+
 .ecobot-oled-screen.is-error {
   background: radial-gradient(
     ellipse 72% 80% at 50% 48%,
@@ -22682,10 +22745,15 @@ button.ef-preview-source-tag:hover {
 }
 
 .workspace[data-toolbar-dock='bottom'] .ecobot-peeking-face.is-thinking,
+.workspace[data-toolbar-dock='bottom'] .ecobot-peeking-face.is-downloading,
 .workspace[data-toolbar-dock='bottom'] .ecobot-peeking-face.is-working,
 .workspace[data-toolbar-dock='bottom'] .ecobot-peeking-face.is-inspecting,
 .workspace[data-toolbar-dock='bottom'] .ecobot-peeking-face.has-preview {
   border-color: var(--brand);
+}
+
+.workspace[data-toolbar-dock='bottom'] .ecobot-peeking-face.is-downloading {
+  border-color: #38bdf8;
 }
 
 .workspace[data-toolbar-dock='bottom'] .ecobot-peeking-face.is-error {

@@ -111,4 +111,15 @@ describe('resolveEcoBotVisorPose', () => {
       }),
     ).toBe('rest');
   });
+
+  it('treats downloading as an active visor mood', () => {
+    expect(
+      resolveEcoBotVisorPose({
+        state: 'downloading',
+        activeTurnId: 't3',
+        activities: [makeActivity({ turnId: 't3', category: 'design', status: 'running' })],
+        statusText: 'Downloading Smart Subject model… 45%',
+      }),
+    ).toBe('design');
+  });
 });

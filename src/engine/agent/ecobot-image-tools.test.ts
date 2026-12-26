@@ -152,7 +152,7 @@ describe('EcoBot image editing tools', () => {
     }, true);
     const registry = createEcoBotToolRegistry();
     const tool = findRegisteredTool(registry, 'remove_image_background')!;
-    expect(tool.declaration.timeoutMs).toBe(120_000);
+    expect(tool.declaration.timeoutMs).toBe(240_000);
 
     const res = await tool.execute({ store, bridge }, {}, 'c3');
     expect(res.ok).toBe(true);
@@ -160,6 +160,39 @@ describe('EcoBot image editing tools', () => {
     expect(captured[0]?.useSmartBg).toBe(true);
     expect(captured[0]?.outputFormat).toBe('png');
     expect(captured[0]?.state.bgRemoval?.engine).toBe('smart');
+  });
+
+  it('forwards AbortSignal and live downloading/segmenting progress from remove_image_background', async () => {
+    const { store } = seedDocWithImage({ count: 1 });
+    const controller = new AbortController();
+    const receivedProgress: Array<{ phase: 'loading' | 'processing'; percent: number; label?: string }> = [];
+    let seenSignal: AbortSignal | undefined;
+
+    const bridge = makeMockBridge([], async (req) => {
+      seenSignal = req.signal;
+      req.onProgress?.({ phase: 'loading', percent: 42.4 });
+      req.onProgress?.({ phase: 'processing', percent: 118 });
+      return { ok: true, nodeId: req.nodeId, width: 1200, height: 600, mime: 'image/png', format: 'png' };
+    }, true);
+
+    const registry = createEcoBotToolRegistry();
+    const tool = findRegisteredTool(registry, 'remove_image_background')!;
+    const res = await tool.execute(
+      {
+        store,
+        bridge,
+        signal: controller.signal,
+        reportProgress: (p) => receivedProgress.push(p),
+      },
+      { engine: 'smart' },
+      'c3-progress',
+    );
+    expect(res.ok).toBe(true);
+    expect(seenSignal).toBe(controller.signal);
+    expect(receivedProgress).toEqual([
+      { phase: 'loading', percent: 42, label: 'Downloading Smart Subject model… 42%' },
+      { phase: 'processing', percent: 100, label: 'Segmenting subject… 100%' },
+    ]);
   });
 
   it('handles multiple images cleanly by using selection or returning helpful error', async () => {
