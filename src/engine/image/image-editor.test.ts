@@ -229,4 +229,66 @@ describe('image-editor engine', () => {
       DEFAULT_IMAGE_EDIT_STATE.adjustments,
     );
   });
+
+  it('protects low-key moody portraits using center-weighted metering', () => {
+    // Dark studio backdrop with a well-lit warm subject centered
+    const w = 32;
+    const h = 32;
+    const portrait = fillImage(w, h, (x, y) => {
+      const dx = (x - w / 2) / (w / 2);
+      const dy = (y - h / 2) / (h / 2);
+      if (dx * dx + dy * dy < 0.16) {
+        return [178, 138, 114, 255]; // natural skin tone in center
+      }
+      return [18, 20, 26, 255]; // moody dark backdrop
+    });
+    const adj = computeAutoAdjustments(portrait, w, h);
+    // Must NOT massively overexpose the already well-lit center subject
+    expect(adj.exposure).toBeLessThanOrEqual(20);
+    expect(Math.abs(adj.brightness)).toBeLessThanOrEqual(12);
+    expect(adj.temperature).toBeGreaterThanOrEqual(-12);
+  });
+
+  it('preserves golden sunset warmth and protects bright specular sun core', () => {
+    const w = 32;
+    const h = 24;
+    const sunset = fillImage(w, h, (x, y) => {
+      const ny = y / (h - 1);
+      const sunDx = (x - w * 0.5) / w;
+      const sunDy = (y - h * 0.38) / h;
+      const sunDist = Math.hypot(sunDx, sunDy);
+      if (sunDist < 0.12) return [255, 248, 224, 255]; // bright sun core
+      if (ny < 0.55) {
+        // Rich golden/amber sunset sky
+        const t = ny / 0.55;
+        return [Math.round(90 + 150 * t), Math.round(52 + 80 * t), Math.round(35 + 20 * t), 255];
+      }
+      // Dark silhouetted foreground
+      return [28, 20, 18, 255];
+    });
+    const adj = computeAutoAdjustments(sunset, w, h);
+    // No ugly Exposure + Brightness double-lifting
+    expect(Math.abs(adj.brightness)).toBeLessThanOrEqual(12);
+    expect(adj.exposure).toBeLessThanOrEqual(20);
+    // Do NOT strip away intentional golden warmth with aggressive negative temperature
+    expect(adj.temperature).toBeGreaterThanOrEqual(-12);
+    // Should protect/recover highlights gently
+    expect(adj.highlights).toBeLessThanOrEqual(0);
+  });
+
+  it('keeps high-key white studio scenes bright without turning them murky gray', () => {
+    const w = 32;
+    const h = 32;
+    const studio = fillImage(w, h, (x, y) => {
+      const dx = (x - w / 2) / (w / 2);
+      const dy = (y - h / 2) / (h / 2);
+      if (dx * dx + dy * dy < 0.12) {
+        return [122, 130, 148, 255]; // product in center
+      }
+      return [248, 249, 250, 255]; // clean white backdrop
+    });
+    const adj = computeAutoAdjustments(studio, w, h);
+    expect(adj.exposure).toBeGreaterThanOrEqual(-14);
+    expect(Math.abs(adj.brightness)).toBeLessThanOrEqual(12);
+  });
 });

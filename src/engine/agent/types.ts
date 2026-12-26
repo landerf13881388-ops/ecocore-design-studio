@@ -1,4 +1,10 @@
 import type { NodeId } from '../scene/ids';
+import type {
+  CropAspectId,
+  ImageAdjustments,
+  ImageEditState,
+  ImageOutputFormat,
+} from '../image/image-editor';
 
 /**
  * Single-source-of-truth runtime state for EcoBot.
@@ -87,6 +93,8 @@ export interface EcoBotToolDeclaration {
   /** Localized short status caption shown while this tool is running. */
   readonly runningLabelFa: string;
   readonly runningLabelEn: string;
+  /** Optional per-tool execution timeout in ms (defaults to orchestrator global timeout). */
+  readonly timeoutMs?: number;
   readonly parameters: EcoBotJsonSchema;
 }
 
@@ -244,6 +252,32 @@ export interface EcoBotWorkspaceBridge {
     readonly flowEdgesCount: number;
     readonly flowPattern: 'calculator' | 'counter' | 'login' | 'form' | 'chat' | 'events' | 'none';
   } | null>;
+  readonly editImageLayer?: (request: EcoBotImageEditRequest) => Promise<EcoBotImageEditResult>;
+}
+
+export interface EcoBotImageEditRequest {
+  readonly nodeId: NodeId;
+  readonly label: string;
+  readonly state: ImageEditState;
+  readonly adjustmentOverrides?: Partial<ImageAdjustments>;
+  readonly autoAdjust?: boolean;
+  readonly useSmartBg?: boolean;
+  readonly aspectRatio?: CropAspectId;
+  readonly outputFormat?: ImageOutputFormat;
+}
+
+export interface EcoBotImageEditResult {
+  readonly ok: boolean;
+  readonly error?: string;
+  readonly nodeId?: NodeId;
+  readonly width?: number;
+  readonly height?: number;
+  readonly oldWidth?: number;
+  readonly oldHeight?: number;
+  readonly mime?: string;
+  readonly format?: ImageOutputFormat;
+  readonly byteLength?: number;
+  readonly appliedAdjustments?: ImageAdjustments;
 }
 
 /** Conversation entry passed to a model provider (text, tool calls, tool responses, vision). */

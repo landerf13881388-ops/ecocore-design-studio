@@ -922,16 +922,17 @@ export class EcoBotOrchestrator {
       );
       void execPromise.catch(() => {});
 
+      const toolTimeoutMs = registered.declaration.timeoutMs ?? TOOL_EXECUTION_TIMEOUT_MS;
       const timeoutPromise = new Promise<EcoBotToolResult>((resolve) => {
         timer = setTimeout(() => {
           resolve({
             callId: call.id,
             name: call.name,
             ok: false,
-            summary: `Tool "${call.name}" timed out after ${Math.round(TOOL_EXECUTION_TIMEOUT_MS / 1000)}s.`,
+            summary: `Tool "${call.name}" timed out after ${Math.round(toolTimeoutMs / 1000)}s.`,
             error: `Tool "${call.name}" timed out.`,
           });
-        }, TOOL_EXECUTION_TIMEOUT_MS);
+        }, toolTimeoutMs);
       });
 
       try {

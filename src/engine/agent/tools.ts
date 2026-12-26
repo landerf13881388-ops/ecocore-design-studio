@@ -62,6 +62,24 @@ import { mergeCodeBundleWithOverrides, patchCodeContent } from '../codegen/overr
 import { applyCapturedTreeToDocument } from '../codegen/syncToDesign';
 import { extractCapturedTreeFromPreviewHtml } from '../codegen/domExtract';
 import type { CodegenFormat } from '../codegen/types';
+import {
+  DEFAULT_ADJUSTMENTS,
+  DEFAULT_BG_REMOVAL_STATE,
+  DEFAULT_IMAGE_EDIT_STATE,
+  FULL_CROP,
+  IMAGE_FILTER_PRESETS,
+  clamp,
+  clampAdjustments,
+  clampNormalizedRect,
+  type BgRemovalEngine,
+  type BgRemovalMode,
+  type CropAspectId,
+  type ImageAdjustments,
+  type ImageEditState,
+  type ImageFilterId,
+  type ImageOutputFormat,
+  type NormalizedRect,
+} from '../image/image-editor';
 import type {
   EcoBotCodeStateSnapshot,
   EcoBotJsonSchema,
@@ -221,6 +239,111 @@ function resolveSceneNodeId(
     return lastContainerMatch;
   }
   return lastExactMatch;
+}
+
+function listImageNodes(store: DocumentStore): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  for (const node of Object.values(store.nodes)) {
+    if (node.id === store.document.rootId || node.type !== 'image') continue;
+    out.push({
+      id: node.id,
+      name: node.name,
+      parentId: node.parent,
+      visible: node.visible,
+      locked: node.locked === true,
+      width: Math.round(node.size.width),
+      height: Math.round(node.size.height),
+      naturalWidth: node.assetMetadata?.width ?? null,
+      naturalHeight: node.assetMetadata?.height ?? null,
+      mime: node.assetMetadata?.mime ?? null,
+      hasAsset: Boolean(node.assetId || (typeof node.src === 'string' && node.src.length > 0)),
+    });
+  }
+  return out;
+}
+
+function resolveImageTargetNodeId(
+  store: DocumentStore,
+  bridge: EcoBotWorkspaceBridge,
+  rawRef: unknown,
+): { readonly ok: true; readonly nodeId: NodeId } | { readonly ok: false; readonly error: string } {
+  const ref = asString(rawRef);
+  if (ref !== undefined) {
+    const found = resolveSceneNodeId(store, ref);
+    if (found === undefined) {
+      const images = listImageNodes(store);
+      const hint = images.length > 0
+        ? ` Available image layers: ${images.map((i) => `${String(i.name)} (${String(i.id)})`).join(', ')}.`
+        : ' There are currently no image layers in the project.';
+      return { ok: false, error: `Image layer "${ref}" was not found.${hint}` };
+    }
+    const node = store.nodes[found];
+    if (node === undefined || node.type !== 'image') {
+      return { ok: false, error: `Layer "${node?.name ?? ref}" is type "${node?.type ?? 'unknown'}", not an image layer.` };
+    }
+    if (node.locked === true) {
+      return { ok: false, error: `Image layer "${node.name}" is locked. Unlock it before editing.` };
+    }
+    return { ok: true, nodeId: found };
+  }
+
+  const selectedIds = bridge.getSelectedNodeIds?.() ?? [];
+  for (const id of selectedIds) {
+    const node = store.nodes[id];
+    if (node !== undefined && node.type === 'image') {
+      if (node.locked === true) {
+        return { ok: false, error: `Selected image layer "${node.name}" is locked. Unlock it before editing.` };
+      }
+      return { ok: true, nodeId: node.id };
+    }
+  }
+
+  const images = listImageNodes(store);
+  if (images.length === 1) {
+    const sole = images[0]!;
+    if (sole.locked === true) {
+      return { ok: false, error: `Image layer "${String(sole.name)}" is locked. Unlock it before editing.` };
+    }
+    return { ok: true, nodeId: sole.id as NodeId };
+  }
+  if (images.length === 0) {
+    return { ok: false, error: 'There are no image layers in this project to edit.' };
+  }
+  return {
+    ok: false,
+    error: `Multiple image layers found — specify nodeId. Available: ${images.map((i) => `${String(i.name)} (${String(i.id)})`).join(', ')}.`,
+  };
+}
+
+const VALID_FILTER_IDS = new Set<string>(IMAGE_FILTER_PRESETS.map((p) => p.id));
+const VALID_ASPECT_RATIOS = new Set<string>(['free', '1:1', '4:3', '3:2', '16:9', '9:16', '4:5']);
+const ADJUSTMENT_KEYS: readonly (keyof ImageAdjustments)[] = [
+  'exposure',
+  'brightness',
+  'contrast',
+  'highlights',
+  'shadows',
+  'saturation',
+  'vibrance',
+  'temperature',
+  'tint',
+  'sharpness',
+  'blur',
+  'vignette',
+  'fade',
+];
+
+function parseNormalizedRectArg(raw: unknown): NormalizedRect | undefined {
+  const rec = asRecord(raw);
+  if (rec === undefined) return undefined;
+  const x = asNumber(rec.x);
+  const y = asNumber(rec.y);
+  const width = asNumber(rec.width);
+  const height = asNumber(rec.height);
+  if (x === undefined || y === undefined || width === undefined || height === undefined) {
+    return undefined;
+  }
+  return clampNormalizedRect({ x, y, width, height });
 }
 
 function isContainerNode(store: DocumentStore, nodeId: NodeId): boolean {
@@ -398,6 +521,13 @@ function serializeNodeTree(
       if (node.padding) base.padding = node.padding;
       if (node.layoutMode === 'grid') base.gridColumns = node.gridColumns ?? 3;
     }
+  }
+  if (node.type === 'image') {
+    base.isImage = true;
+    base.hasAsset = Boolean(node.assetId || (typeof node.src === 'string' && node.src.length > 0));
+    if (node.assetMetadata?.mime) base.mime = node.assetMetadata.mime;
+    if (node.assetMetadata?.width) base.naturalWidth = node.assetMetadata.width;
+    if (node.assetMetadata?.height) base.naturalHeight = node.assetMetadata.height;
   }
   if (node.motion !== undefined) {
     base.motionClips = getMotionClips(node.motion).map((c) => ({
@@ -3533,6 +3663,408 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
             inspected,
             graphAudit: audit,
             warnings,
+          },
+        );
+      },
+    },
+    {
+      declaration: {
+        name: 'list_images',
+        category: 'inspect',
+        description:
+          'Lists all image layers in the project with their node IDs, names, display sizes, natural pixel dimensions, MIME types, and lock status.',
+        mutatesDocument: false,
+        runningLabelFa: 'در حال بررسی تصاویر پروژه…',
+        runningLabelEn: 'Listing project images…',
+        parameters: {
+          type: 'object',
+          properties: {},
+        },
+      },
+      execute: (ctx, _args, callId) => {
+        const images = listImageNodes(ctx.store);
+        return okResult(
+          callId,
+          'list_images',
+          images.length === 0
+            ? 'No image layers found in this project.'
+            : `Found ${images.length} image layer(s).`,
+          { count: images.length, images },
+        );
+      },
+    },
+    {
+      declaration: {
+        name: 'remove_image_background',
+        category: 'design',
+        description:
+          'Removes the background from an image layer and outputs a transparent PNG (undoable). Use engine "color" (default, instant Lab Delta-E keying) for clean/solid backgrounds, or engine "smart" (local neural segmentation) for portraits, products, and complex/busy backgrounds.',
+        mutatesDocument: true,
+        runningLabelFa: 'در حال حذف پس‌زمینه تصویر…',
+        runningLabelEn: 'Removing image background…',
+        timeoutMs: 120_000,
+        parameters: {
+          type: 'object',
+          properties: {
+            nodeId: {
+              type: 'string',
+              description:
+                'Optional image layer ID or exact layer name. Defaults to the selected image layer, or the sole image layer if only one exists.',
+            },
+            engine: {
+              type: 'string',
+              enum: ['color', 'smart'],
+              description:
+                '"color" for fast perceptual Lab keying on solid backgrounds, "smart" for local neural subject segmentation on complex backgrounds.',
+            },
+            mode: {
+              type: 'string',
+              enum: ['connected', 'global'],
+              description: 'For color engine: "connected" floods from edges (default), "global" removes matching colors everywhere.',
+            },
+            tolerance: {
+              type: 'number',
+              description: '0..100 color similarity tolerance (default 24).',
+            },
+            softness: {
+              type: 'number',
+              description: '0..100 soft transition width around edges (default 28).',
+            },
+            edgeShift: {
+              type: 'number',
+              description: '-4..4 px mask shrink/expand adjustment (default 0).',
+            },
+            feather: {
+              type: 'number',
+              description: '0..6 px alpha edge feather (default 0.5).',
+            },
+            defringe: {
+              type: 'number',
+              description: '0..100 halo color decontamination strength (default 45).',
+            },
+            removeInnerHoles: {
+              type: 'boolean',
+              description: 'In connected mode, also remove enclosed background islands matching edge colors.',
+            },
+          },
+        },
+      },
+      execute: async (ctx, args, callId) => {
+        if (ctx.bridge.editImageLayer === undefined) {
+          return errResult(callId, 'remove_image_background', 'Image editing bridge is unavailable in this environment.');
+        }
+        const target = resolveImageTargetNodeId(ctx.store, ctx.bridge, args.nodeId);
+        if (!target.ok) return errResult(callId, 'remove_image_background', target.error);
+
+        const rawEngine = asString(args.engine)?.toLowerCase();
+        const engine: BgRemovalEngine = rawEngine === 'smart' ? 'smart' : 'color';
+        const rawMode = asString(args.mode)?.toLowerCase();
+        const mode: BgRemovalMode = rawMode === 'global' ? 'global' : 'connected';
+
+        const state: ImageEditState = {
+          ...DEFAULT_IMAGE_EDIT_STATE,
+          bgRemoval: {
+            ...DEFAULT_BG_REMOVAL_STATE,
+            enabled: true,
+            engine,
+            mode,
+            tolerance: clamp(asNumber(args.tolerance) ?? DEFAULT_BG_REMOVAL_STATE.tolerance, 0, 100),
+            softness: clamp(asNumber(args.softness) ?? DEFAULT_BG_REMOVAL_STATE.softness, 0, 100),
+            edgeShift: Math.round(clamp(asNumber(args.edgeShift) ?? DEFAULT_BG_REMOVAL_STATE.edgeShift, -4, 4)),
+            feather: clamp(asNumber(args.feather) ?? DEFAULT_BG_REMOVAL_STATE.feather, 0, 6),
+            defringe: clamp(asNumber(args.defringe) ?? DEFAULT_BG_REMOVAL_STATE.defringe, 0, 100),
+            removeInnerHoles: asBool(args.removeInnerHoles) ?? false,
+          },
+        };
+
+        const result = await ctx.bridge.editImageLayer({
+          nodeId: target.nodeId,
+          label: engine === 'smart' ? 'EcoBot: Remove Background (Smart)' : 'EcoBot: Remove Background',
+          state,
+          useSmartBg: engine === 'smart',
+          outputFormat: 'png',
+        });
+
+        if (!result.ok) {
+          return errResult(callId, 'remove_image_background', result.error ?? 'Background removal failed.');
+        }
+        const nodeName = ctx.store.nodes[target.nodeId]?.name ?? target.nodeId;
+        return okResult(
+          callId,
+          'remove_image_background',
+          `Removed background from "${nodeName}" using ${engine === 'smart' ? 'Smart Subject' : 'Color Key'} (${result.width}×${result.height} PNG).`,
+          {
+            nodeId: target.nodeId,
+            engine,
+            mode,
+            width: result.width,
+            height: result.height,
+            mime: result.mime,
+            format: result.format,
+          },
+        );
+      },
+    },
+    {
+      declaration: {
+        name: 'adjust_image_color',
+        category: 'design',
+        description:
+          'Applies scene-aware auto lighting/color correction, filter presets, and/or manual color grading sliders to an image layer (undoable). Pass auto: true to use EcoCore Auto Lighting v2 (center-weighted metering, highlight protection, skin & sunset warmth preservation). Any explicit slider values override Auto.',
+        mutatesDocument: true,
+        runningLabelFa: 'در حال اصلاح نور و رنگ تصویر…',
+        runningLabelEn: 'Adjusting image lighting & color…',
+        parameters: {
+          type: 'object',
+          properties: {
+            nodeId: {
+              type: 'string',
+              description: 'Optional image layer ID or exact name. Defaults to selected or sole image layer.',
+            },
+            auto: {
+              type: 'boolean',
+              description: 'When true, computes optimal scene-aware lighting & color balance automatically.',
+            },
+            filterId: {
+              type: 'string',
+              enum: IMAGE_FILTER_PRESETS.map((p) => p.id),
+              description: 'Optional color filter preset ID.',
+            },
+            filterIntensity: {
+              type: 'number',
+              description: '0..100 filter blend intensity (default 100).',
+            },
+            exposure: { type: 'number', description: '-100..100 exposure shift.' },
+            brightness: { type: 'number', description: '-100..100 brightness shift.' },
+            contrast: { type: 'number', description: '-100..100 contrast shift.' },
+            highlights: { type: 'number', description: '-100..100 highlights recovery/boost.' },
+            shadows: { type: 'number', description: '-100..100 shadows lift/deepen.' },
+            saturation: { type: 'number', description: '-100..100 global saturation.' },
+            vibrance: { type: 'number', description: '-100..100 skin-safe vibrance.' },
+            temperature: { type: 'number', description: '-100..100 cool/warm white balance.' },
+            tint: { type: 'number', description: '-100..100 green/magenta tint.' },
+            sharpness: { type: 'number', description: '0..100 crispness/sharpening.' },
+            blur: { type: 'number', description: '0..100 Gaussian blur.' },
+            vignette: { type: 'number', description: '0..100 edge vignette darkening.' },
+            fade: { type: 'number', description: '0..100 matte fade lift.' },
+            outputFormat: {
+              type: 'string',
+              enum: ['png', 'webp', 'jpeg'],
+              description: 'Optional output format (defaults to preserving transparency/format).',
+            },
+          },
+        },
+      },
+      execute: async (ctx, args, callId) => {
+        if (ctx.bridge.editImageLayer === undefined) {
+          return errResult(callId, 'adjust_image_color', 'Image editing bridge is unavailable in this environment.');
+        }
+        const target = resolveImageTargetNodeId(ctx.store, ctx.bridge, args.nodeId);
+        if (!target.ok) return errResult(callId, 'adjust_image_color', target.error);
+
+        const autoAdjust = asBool(args.auto) === true;
+        const rawFilter = asString(args.filterId)?.toLowerCase();
+        const filterId: ImageFilterId =
+          rawFilter !== undefined && VALID_FILTER_IDS.has(rawFilter)
+            ? (rawFilter as ImageFilterId)
+            : 'none';
+        const filterIntensity = clamp(asNumber(args.filterIntensity) ?? 100, 0, 100);
+
+        const overrides: Partial<ImageAdjustments> = {};
+        for (const key of ADJUSTMENT_KEYS) {
+          const val = asNumber(args[key]);
+          if (val !== undefined) {
+            (overrides as Record<string, number>)[key] = val;
+          }
+        }
+        const hasOverrides = Object.keys(overrides).length > 0;
+        if (!autoAdjust && filterId === 'none' && !hasOverrides) {
+          return errResult(
+            callId,
+            'adjust_image_color',
+            'Provide auto: true, a filterId, or at least one adjustment slider value.',
+          );
+        }
+
+        const clampedFull = clampAdjustments(overrides);
+        const sparseOverrides: Partial<ImageAdjustments> = {};
+        for (const key of Object.keys(overrides) as Array<keyof ImageAdjustments>) {
+          (sparseOverrides as Record<string, number>)[key] = clampedFull[key];
+        }
+        const mergedAdjustments: ImageAdjustments = { ...DEFAULT_ADJUSTMENTS, ...sparseOverrides };
+        const rawFormat = asString(args.outputFormat)?.toLowerCase();
+        const outputFormat: ImageOutputFormat | undefined =
+          rawFormat === 'png' || rawFormat === 'webp' || rawFormat === 'jpeg' ? rawFormat : undefined;
+
+        const state: ImageEditState = {
+          ...DEFAULT_IMAGE_EDIT_STATE,
+          adjustments: mergedAdjustments,
+          filterId,
+          filterIntensity,
+        };
+
+        const result = await ctx.bridge.editImageLayer({
+          nodeId: target.nodeId,
+          label: autoAdjust ? 'EcoBot: Auto Enhance' : 'EcoBot: Adjust Color',
+          state,
+          autoAdjust,
+          ...(hasOverrides ? { adjustmentOverrides: sparseOverrides } : {}),
+          ...(outputFormat !== undefined ? { outputFormat } : {}),
+        });
+
+        if (!result.ok) {
+          return errResult(callId, 'adjust_image_color', result.error ?? 'Color adjustment failed.');
+        }
+        const nodeName = ctx.store.nodes[target.nodeId]?.name ?? target.nodeId;
+        return okResult(
+          callId,
+          'adjust_image_color',
+          `Adjusted "${nodeName}"${autoAdjust ? ' with Auto Lighting' : ''}${filterId !== 'none' ? ` + ${filterId} filter` : ''} (${result.width}×${result.height} ${(result.format ?? 'png').toUpperCase()}).`,
+          {
+            nodeId: target.nodeId,
+            auto: autoAdjust,
+            filterId,
+            filterIntensity,
+            appliedAdjustments: result.appliedAdjustments ?? mergedAdjustments,
+            width: result.width,
+            height: result.height,
+            format: result.format,
+          },
+        );
+      },
+    },
+    {
+      declaration: {
+        name: 'crop_or_transform_image',
+        category: 'design',
+        description:
+          'Crops, rotates, straightens, flips, or adds transparent cutout regions to an image layer and proportionally resizes the node (undoable). Pass either aspectRatio (centered crop) or a normalized crop rect ({ x, y, width, height } in 0..1).',
+        mutatesDocument: true,
+        runningLabelFa: 'در حال برش و چرخش تصویر…',
+        runningLabelEn: 'Cropping & transforming image…',
+        parameters: {
+          type: 'object',
+          properties: {
+            nodeId: {
+              type: 'string',
+              description: 'Optional image layer ID or exact name. Defaults to selected or sole image layer.',
+            },
+            aspectRatio: {
+              type: 'string',
+              enum: ['free', '1:1', '4:3', '3:2', '16:9', '9:16', '4:5'],
+              description: 'Preset aspect ratio for a centered crop (ignored if explicit crop rect is provided).',
+            },
+            crop: {
+              type: 'object',
+              description: 'Normalized crop rect { x, y, width, height } in [0..1] of the oriented image.',
+              properties: {
+                x: { type: 'number' },
+                y: { type: 'number' },
+                width: { type: 'number' },
+                height: { type: 'number' },
+              },
+            },
+            rotate: {
+              type: 'number',
+              enum: [0, 90, 180, 270],
+              description: 'Clockwise 90-degree rotation step.',
+            },
+            straighten: {
+              type: 'number',
+              description: 'Fine straightening angle in degrees (-45..45).',
+            },
+            flipH: { type: 'boolean', description: 'Flip horizontally.' },
+            flipV: { type: 'boolean', description: 'Flip vertically.' },
+            cutouts: {
+              type: 'array',
+              description: 'Optional transparent cutout rectangles in cropped image space [0..1].',
+              items: {
+                type: 'object',
+                properties: {
+                  x: { type: 'number' },
+                  y: { type: 'number' },
+                  width: { type: 'number' },
+                  height: { type: 'number' },
+                },
+              },
+            },
+            outputFormat: {
+              type: 'string',
+              enum: ['png', 'webp', 'jpeg'],
+              description: 'Optional output format.',
+            },
+          },
+        },
+      },
+      execute: async (ctx, args, callId) => {
+        if (ctx.bridge.editImageLayer === undefined) {
+          return errResult(callId, 'crop_or_transform_image', 'Image editing bridge is unavailable in this environment.');
+        }
+        const target = resolveImageTargetNodeId(ctx.store, ctx.bridge, args.nodeId);
+        if (!target.ok) return errResult(callId, 'crop_or_transform_image', target.error);
+
+        const rawRotate = asNumber(args.rotate);
+        const rotate: 0 | 90 | 180 | 270 =
+          rawRotate === 90 || rawRotate === 180 || rawRotate === 270 ? rawRotate : 0;
+        const straighten = clamp(asNumber(args.straighten) ?? 0, -45, 45);
+        const flipH = asBool(args.flipH) === true;
+        const flipV = asBool(args.flipV) === true;
+        const explicitCrop = parseNormalizedRectArg(args.crop);
+        const rawAspect = asString(args.aspectRatio);
+        const aspectRatio: CropAspectId | undefined =
+          rawAspect !== undefined && VALID_ASPECT_RATIOS.has(rawAspect)
+            ? (rawAspect as CropAspectId)
+            : undefined;
+        const cutouts: NormalizedRect[] = Array.isArray(args.cutouts)
+          ? args.cutouts
+              .map((item) => parseNormalizedRectArg(item))
+              .filter((r): r is NormalizedRect => r !== undefined)
+          : [];
+
+        const rawFormat = asString(args.outputFormat)?.toLowerCase();
+        const outputFormat: ImageOutputFormat | undefined =
+          rawFormat === 'png' || rawFormat === 'webp' || rawFormat === 'jpeg' ? rawFormat : undefined;
+
+        const state: ImageEditState = {
+          ...DEFAULT_IMAGE_EDIT_STATE,
+          rotate,
+          straighten,
+          flipH,
+          flipV,
+          crop: explicitCrop ?? FULL_CROP,
+          cutouts,
+        };
+
+        const resolvedAspect = explicitCrop === undefined ? aspectRatio : undefined;
+        const result = await ctx.bridge.editImageLayer({
+          nodeId: target.nodeId,
+          label: 'EcoBot: Crop / Transform Image',
+          state,
+          ...(resolvedAspect !== undefined ? { aspectRatio: resolvedAspect } : {}),
+          ...(outputFormat !== undefined ? { outputFormat } : {}),
+        });
+
+        if (!result.ok) {
+          return errResult(callId, 'crop_or_transform_image', result.error ?? 'Crop/transform failed.');
+        }
+        const nodeName = ctx.store.nodes[target.nodeId]?.name ?? target.nodeId;
+        return okResult(
+          callId,
+          'crop_or_transform_image',
+          `Transformed "${nodeName}" from ${result.oldWidth}×${result.oldHeight} to ${result.width}×${result.height}.`,
+          {
+            nodeId: target.nodeId,
+            oldWidth: result.oldWidth,
+            oldHeight: result.oldHeight,
+            width: result.width,
+            height: result.height,
+            rotate,
+            straighten,
+            flipH,
+            flipV,
+            aspectRatio: explicitCrop === undefined ? aspectRatio : undefined,
+            cutoutCount: cutouts.length,
+            format: result.format,
           },
         );
       },

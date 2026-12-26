@@ -178,6 +178,8 @@ import {
   EcoBotStateStore,
   HttpProxyEcoBotProvider,
   type EcoBotImageAttachment,
+  type EcoBotImageEditRequest,
+  type EcoBotImageEditResult,
   type EcoBotProviderId,
   type EcoBotWorkspaceBridge,
 } from '../engine/agent';
@@ -190,7 +192,16 @@ import { LayersPanel } from './LayersPanel';
 import { AssetsPanel } from './AssetsPanel';
 import type { InsertPresetId } from './insert-presets';
 import { useModesI18n } from './i18n-modes';
-import { computeDisplayDimensionsForCrop } from '../engine/image/image-editor';
+import {
+  CROP_ASPECT_PRESETS,
+  clampNormalizedRect,
+  computeAutoAdjustments,
+  computeCropRectForAspect,
+  computeDisplayDimensionsForCrop,
+  computeOrientedDimensions,
+  isFullCrop,
+  resolveOutputFormat,
+} from '../engine/image/image-editor';
 import type { ImageEditorApplyPayload } from './ImageEditorModal';
 
 const LazyImageEditorModal = lazy(() => import('./ImageEditorModal'));
@@ -2676,6 +2687,183 @@ export function EditorShell({
         handleResetCodeFile(path);
       },
       syncCodeToDesign: (options) => handleSyncCodeToDesignRef.current(options),
+      editImageLayer: async (req: EcoBotImageEditRequest): Promise<EcoBotImageEditResult> => {
+        const target = store.nodes[req.nodeId];
+        if (target === undefined || target.type !== 'image') {
+          return { ok: false, error: 'Target layer is missing or not an image.' };
+        }
+        if (target.locked === true) {
+          return { ok: false, error: `Image layer "${target.name}" is locked.` };
+        }
+        let blob: Blob | null = null;
+        let mime = target.assetMetadata?.mime ?? 'image/png';
+        try {
+          if (target.assetId !== undefined && store.assetStore.has(target.assetId)) {
+            blob = await store.assetStore.getSource(target.assetId);
+            mime = blob?.type || mime;
+          } else if (typeof target.src === 'string' && target.src.length > 0) {
+            const res = await fetch(target.src);
+            blob = await res.blob();
+            mime = blob.type || mime;
+          }
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to load image source.',
+          };
+        }
+        if (blob === null) {
+          return { ok: false, error: 'Image source data is unavailable.' };
+        }
+
+        const [{ drawOrientedImage, renderEditedImageBlob }, smartModule] = await Promise.all([
+          import('./image-editor-render'),
+          req.useSmartBg ? import('./smart-bg-removal') : Promise.resolve(null),
+        ]);
+
+        const url = URL.createObjectURL(blob);
+        let oldWidth = target.assetMetadata?.width ?? Math.max(1, Math.round(target.size.width));
+        let oldHeight = target.assetMetadata?.height ?? Math.max(1, Math.round(target.size.height));
+        let finalState = req.state;
+        let appliedAdjustments = req.state.adjustments;
+
+        try {
+          const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => reject(new Error('Failed to decode source image.'));
+            el.src = url;
+          });
+          oldWidth = img.naturalWidth || img.width || oldWidth;
+          oldHeight = img.naturalHeight || img.height || oldHeight;
+
+          // Compute centered aspect-ratio crop on real oriented dimensions when requested
+          if (req.aspectRatio !== undefined && req.aspectRatio !== 'free' && isFullCrop(finalState.crop)) {
+            const preset = CROP_ASPECT_PRESETS.find((p) => p.id === req.aspectRatio);
+            if (preset && preset.ratio !== null) {
+              const oriented = computeOrientedDimensions(oldWidth, oldHeight, finalState.rotate);
+              const nextCrop = computeCropRectForAspect(
+                oriented.width,
+                oriented.height,
+                preset.ratio,
+              );
+              finalState = { ...finalState, crop: clampNormalizedRect(nextCrop) };
+            }
+          }
+
+          // Run scene-aware Auto Lighting v2 on a fast max-768px oriented/cropped proxy
+          if (req.autoAdjust) {
+            const maxDim = Math.max(oldWidth, oldHeight, 1);
+            const scale = Math.min(1, 768 / maxDim);
+            const pw = Math.max(1, Math.round(oldWidth * scale));
+            const ph = Math.max(1, Math.round(oldHeight * scale));
+            const orientedCanvas = document.createElement('canvas');
+            const cropCanvas = document.createElement('canvas');
+            try {
+              const oriented = drawOrientedImage(img, pw, ph, finalState, orientedCanvas);
+              const sx = Math.floor(finalState.crop.x * oriented.width);
+              const sy = Math.floor(finalState.crop.y * oriented.height);
+              const sw = Math.max(1, Math.round(finalState.crop.width * oriented.width));
+              const sh = Math.max(1, Math.round(finalState.crop.height * oriented.height));
+              cropCanvas.width = sw;
+              cropCanvas.height = sh;
+              const ctx = cropCanvas.getContext('2d', { willReadFrequently: true });
+              if (ctx !== null) {
+                ctx.drawImage(orientedCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+                const imgData = ctx.getImageData(0, 0, sw, sh);
+                const autoAdj = computeAutoAdjustments(imgData.data, sw, sh);
+                appliedAdjustments = req.adjustmentOverrides
+                  ? { ...autoAdj, ...req.adjustmentOverrides }
+                  : autoAdj;
+                finalState = { ...finalState, adjustments: appliedAdjustments };
+              }
+            } finally {
+              orientedCanvas.width = 0;
+              orientedCanvas.height = 0;
+              cropCanvas.width = 0;
+              cropCanvas.height = 0;
+            }
+          }
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to analyze image.',
+          };
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+
+        let smartMaskBlob: Blob | null = null;
+        if (req.useSmartBg && smartModule !== null) {
+          try {
+            smartMaskBlob = await smartModule.runSmartBackgroundRemoval(blob);
+          } catch {
+            return {
+              ok: false,
+              error:
+                'Smart Subject model is unavailable offline. Retry with engine: "color" or connect to the internet.',
+            };
+          }
+        }
+
+        const fmt = resolveOutputFormat(mime, finalState, req.outputFormat);
+        const quality = fmt.format === 'jpeg' ? 0.92 : 0.94;
+        let rendered: { blob: Blob; width: number; height: number };
+        try {
+          rendered = await renderEditedImageBlob(blob, finalState, fmt.mime, quality, smartMaskBlob);
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to render edited image.',
+          };
+        }
+
+        const registered = await store.assetStore.register(rendered.blob, {
+          mime: fmt.mime,
+          width: rendered.width,
+          height: rendered.height,
+        });
+        const liveTarget = store.nodes[req.nodeId];
+        if (liveTarget === undefined || liveTarget.type !== 'image') {
+          return { ok: false, error: 'Image layer was removed while editing.' };
+        }
+        const nextSize = computeDisplayDimensionsForCrop(
+          liveTarget.size.width,
+          liveTarget.size.height,
+          oldWidth || rendered.width,
+          oldHeight || rendered.height,
+          rendered.width,
+          rendered.height,
+        );
+        store.update(
+          liveTarget.id,
+          {
+            assetId: registered.assetId,
+            assetMetadata: {
+              mime: registered.mime,
+              byteLength: registered.byteLength,
+              width: registered.width,
+              height: registered.height,
+            },
+            ...(liveTarget.src !== undefined ? { src: undefined } : {}),
+            size: nextSize,
+          },
+          req.label,
+        );
+        setSelection([liveTarget.id]);
+        return {
+          ok: true,
+          nodeId: liveTarget.id,
+          width: rendered.width,
+          height: rendered.height,
+          oldWidth,
+          oldHeight,
+          mime: registered.mime,
+          format: fmt.format,
+          byteLength: registered.byteLength,
+          appliedAdjustments,
+        };
+      },
     };
     ecoBotOrchestratorRef.current = new EcoBotOrchestrator({
       store,
