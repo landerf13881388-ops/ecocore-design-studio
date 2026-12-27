@@ -1,9 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createRect, createEllipse, createFrame, createGroup, createText } from '../scene/factory';
+import { createRect, createEllipse, createFrame, createGroup, createImage, createText } from '../scene/factory';
 import type { NodeMap } from '../scene/scene';
 import type { NodeId } from '../scene/ids';
 import { buildDrawList } from '../render/drawlist';
+import {
+  clearImageCache,
+  expireImageResampleGestureForTests,
+  markImageResampleGesture,
+} from '../render/painter';
 import { resolveExportRegion, ExportRegionError } from './bounds';
+import { buildExportPayload, collectRegionImageSources } from './index';
 import { buildSinglePagePdf, buildMultiPagePdf } from './pdf';
 import { autoSuffixForScale, collectExportTargets, planExports, sanitizeExportBase } from './plan';
 import { buildExportSvg } from './svg';
@@ -578,6 +584,167 @@ describe('export raster rendering', () => {
       // scene-unit viewport only painted the top-left quarter.
       expect(fillRects[0]).toEqual([0, 0, 1600, 2400]);
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('collects only visible images inside the target export region', () => {
+    const boardA = createFrame({
+      id: 'boardA' as NodeId,
+      position: { x: 0, y: 0 },
+      size: { width: 400, height: 400 },
+      isArtboard: true,
+      children: ['imgVisible' as NodeId, 'imgHidden' as NodeId, 'imgLegacy' as NodeId],
+    });
+    const boardB = createFrame({
+      id: 'boardB' as NodeId,
+      position: { x: 500, y: 0 },
+      size: { width: 400, height: 400 },
+      isArtboard: true,
+      children: ['imgOther' as NodeId],
+    });
+    const nodes: NodeMap = {
+      [ROOT]: createFrame({
+        id: ROOT,
+        position: { x: 0, y: 0 },
+        size: { width: 1200, height: 600 },
+        children: ['boardA' as NodeId, 'boardB' as NodeId],
+      }),
+      boardA,
+      boardB,
+      imgVisible: {
+        ...createImage({ id: 'imgVisible' as NodeId, src: '', position: { x: 0, y: 0 }, size: { width: 100, height: 100 } }),
+        parent: 'boardA' as NodeId,
+        assetId: 'a1',
+      },
+      imgHidden: {
+        ...createImage({ id: 'imgHidden' as NodeId, src: '', position: { x: 0, y: 0 }, size: { width: 100, height: 100 } }),
+        parent: 'boardA' as NodeId,
+        assetId: 'a2',
+        visible: false,
+      },
+      imgLegacy: {
+        ...createImage({ id: 'imgLegacy' as NodeId, src: 'data:image/png;base64,abc', position: { x: 0, y: 0 }, size: { width: 100, height: 100 } }),
+        parent: 'boardA' as NodeId,
+      },
+      imgOther: {
+        ...createImage({ id: 'imgOther' as NodeId, src: '', position: { x: 0, y: 0 }, size: { width: 100, height: 100 } }),
+        parent: 'boardB' as NodeId,
+        assetId: 'b1',
+      },
+    };
+    const sources = collectRegionImageSources(
+      nodes,
+      ROOT,
+      {
+        scope: 'selection',
+        bounds: { x: 0, y: 0, width: 400, height: 400 },
+        artboards: ['boardA' as NodeId],
+        includeRoots: ['boardA' as NodeId],
+      },
+      (assetId) => `blob:${assetId}`,
+    );
+    expect(sources).toEqual(['blob:a1', 'data:image/png;base64,abc']);
+  });
+
+  it('buildExportPayload waits for cold images even during an active gesture before painting', async () => {
+    clearImageCache();
+    const drawImages: unknown[][] = [];
+    const { ctx } = createRecordingExportContext();
+    (ctx as unknown as { drawImage: (...args: unknown[]) => void }).drawImage = (...args) => {
+      drawImages.push(args);
+    };
+    const createdImages: Array<{
+      src: string;
+      naturalWidth: number;
+      naturalHeight: number;
+      width: number;
+      height: number;
+      onload: (() => void) | null;
+      onerror: (() => void) | null;
+    }> = [];
+    class DeferredImage {
+      src = '';
+      naturalWidth = 400;
+      naturalHeight = 300;
+      width = 400;
+      height = 300;
+      decoding = 'async';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        createdImages.push(this);
+        globalThis.setTimeout(() => this.onload?.(), 10);
+      }
+    }
+    vi.stubGlobal('Image', DeferredImage);
+    vi.stubGlobal('document', {
+      createElement: (tag: string) =>
+        tag === 'canvas'
+          ? {
+              width: 0,
+              height: 0,
+              getContext: () => ctx,
+              toBlob: (cb: (blob: Blob | null) => void) => {
+                cb(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }));
+              },
+            }
+          : null,
+    });
+    const board = {
+      ...createFrame({
+        id: BOARD,
+        position: { x: 0, y: 0 },
+        size: { width: 400, height: 300 },
+        isArtboard: true,
+        children: ['img1' as NodeId],
+      }),
+      parent: ROOT,
+    };
+    const nodes: NodeMap = {
+      [ROOT]: createFrame({
+        id: ROOT,
+        position: { x: 0, y: 0 },
+        size: { width: 400, height: 300 },
+        children: [BOARD],
+      }),
+      [BOARD]: board,
+      img1: {
+        ...createImage({
+          id: 'img1' as NodeId,
+          src: '',
+          position: { x: 0, y: 0 },
+          size: { width: 400, height: 300 },
+        }),
+        parent: BOARD,
+        assetId: 'asset-cold',
+        assetMetadata: { width: 1600, height: 1200, mime: 'image/png', byteLength: 1024 },
+      },
+    };
+    try {
+      markImageResampleGesture(5_000);
+      const payload = await buildExportPayload(
+        { nodes, rootId: ROOT, artboards: [BOARD], selection: [BOARD] },
+        {
+          scope: 'selection',
+          format: 'png',
+          scale: 1,
+          quality: 0.92,
+          transparent: true,
+          fileName: 'board',
+        },
+        {
+          resolveImageSource: () => 'blob:asset-cold',
+          imageLoadTimeoutMs: 2_000,
+        },
+      );
+      expect(payload.bytes.length).toBeGreaterThan(0);
+      expect(createdImages).toHaveLength(1);
+      // Must have drawn the decoded image instead of dropping it or drawing a placeholder.
+      expect(drawImages).toHaveLength(1);
+    } finally {
+      expireImageResampleGestureForTests();
+      clearImageCache();
       vi.unstubAllGlobals();
     }
   });

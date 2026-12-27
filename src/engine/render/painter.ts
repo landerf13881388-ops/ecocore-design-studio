@@ -104,9 +104,15 @@ let totalImageCacheEvictions = 0;
  * mirrors the thumb queue (v52.15).
  */
 const IMAGE_LOAD_CONCURRENCY = 6;
+/** Concurrent full-res loads permitted during explicit export preloading. */
+const EXPORT_IMAGE_LOAD_CONCURRENCY = 8;
 /** v52.17: cold entries whose full-res load waits for a slot. */
 const imageLoadQueue: CachedImage[] = [];
 let imageLoadInFlight = 0;
+/** Bumped whenever any image or thumb transitions readiness or error state. */
+let imageStateEpoch = 0;
+/** Wake-up timer that ramps queues back to full width after a gesture/resume window. */
+let queueResumeTimer: number | null = null;
 /**
  * v52.20: a FAILED full-res load is retried after this cooldown instead of
  * being cached as broken forever. One failed decode of a large image (OOM
@@ -274,20 +280,53 @@ function thumbDecodesSuspended(): boolean {
  */
 const THUMB_RESUME_SINGLE_SLOT_MS = 600;
 
+function clearQueueResumeTimer(): void {
+  if (
+    queueResumeTimer !== null &&
+    typeof window !== 'undefined' &&
+    typeof window.clearTimeout === 'function'
+  ) {
+    window.clearTimeout(queueResumeTimer);
+  }
+  queueResumeTimer = null;
+}
+
+function scheduleQueueResumeTimer(waitMs: number): void {
+  if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') return;
+  if (queueResumeTimer !== null) return;
+  const delay = Math.max(16, Math.ceil(waitMs) + 16);
+  queueResumeTimer = window.setTimeout(() => {
+    queueResumeTimer = null;
+    if (imageResampleGestureActive()) {
+      scheduleQueueResumeTimer(gestureFastPathDeadline - nowMs());
+      return;
+    }
+    pumpThumbDecodeQueue();
+    pumpImageLoadQueue();
+  }, delay);
+}
+
 function pumpThumbDecodeQueue(): void {
-  if (thumbDecodesSuspended()) return;
+  if (thumbDecodeQueue.length === 0) return;
+  if (thumbDecodesSuspended()) {
+    scheduleQueueResumeTimer(gestureFastPathDeadline - nowMs());
+    return;
+  }
   // v52.15: single-slot resume window after a gesture (see the constant
   // above). gestureFastPathDeadline is 0 until the first mark and after the
   // test expiry hook, which reads as "long expired" — full width.
   const sinceGestureEnd =
     gestureFastPathDeadline > 0 ? nowMs() - gestureFastPathDeadline : Number.POSITIVE_INFINITY;
-  const concurrency =
-    sinceGestureEnd < THUMB_RESUME_SINGLE_SLOT_MS ? 1 : THUMB_DECODE_CONCURRENCY;
+  const inResumeWindow = sinceGestureEnd < THUMB_RESUME_SINGLE_SLOT_MS;
+  const concurrency = inResumeWindow ? 1 : THUMB_DECODE_CONCURRENCY;
   while (thumbDecodeInFlight < concurrency && thumbDecodeQueue.length > 0) {
     const next = thumbDecodeQueue.shift();
     if (next === undefined) return;
     thumbDecodeInFlight += 1;
     decodeThumb(next);
+  }
+  if (inResumeWindow && thumbDecodeQueue.length > 0) {
+    scheduleQueueResumeTimer(THUMB_RESUME_SINGLE_SLOT_MS - sinceGestureEnd);
   }
 }
 
@@ -321,6 +360,7 @@ function decodeThumb(cached: CachedImage): void {
     }
     cached.thumb = bitmap;
     cached.thumbState = 'ready';
+    imageStateEpoch += 1;
     // Repaint so deep-zoomed-out frames switch to the thumb's cheap path.
     for (const listener of cached.listeners) listener();
     pumpThumbDecodeQueue();
@@ -329,6 +369,7 @@ function decodeThumb(cached: CachedImage): void {
     thumbDecodeInFlight -= 1;
     pendingThumbCount = Math.max(0, pendingThumbCount - 1);
     cached.thumbState = 'failed';
+    imageStateEpoch += 1;
     // Repaint only when a cold low-zoom entry needs to fall back to
     // demandFullRes (outside live gestures so the gesture queue stays parked).
     if (
@@ -555,11 +596,15 @@ function scheduleErrorRetryRepaint(cached: CachedImage): void {
 }
 
 function pumpImageLoadQueue(): void {
-  if (imageResampleGestureActive()) return;
+  if (imageLoadQueue.length === 0) return;
+  if (imageResampleGestureActive()) {
+    scheduleQueueResumeTimer(gestureFastPathDeadline - nowMs());
+    return;
+  }
   const sinceGestureEnd =
     gestureFastPathDeadline > 0 ? nowMs() - gestureFastPathDeadline : Number.POSITIVE_INFINITY;
-  const concurrency =
-    sinceGestureEnd < THUMB_RESUME_SINGLE_SLOT_MS ? 1 : IMAGE_LOAD_CONCURRENCY;
+  const inResumeWindow = sinceGestureEnd < THUMB_RESUME_SINGLE_SLOT_MS;
+  const concurrency = inResumeWindow ? 1 : IMAGE_LOAD_CONCURRENCY;
   while (imageLoadInFlight < concurrency && imageLoadQueue.length > 0) {
     const next = imageLoadQueue.shift();
     if (next === undefined) return;
@@ -567,9 +612,146 @@ function pumpImageLoadQueue(): void {
     if (next.status !== 'cold') continue;
     startImageLoad(next);
   }
+  if (inResumeWindow && imageLoadQueue.length > 0) {
+    scheduleQueueResumeTimer(THUMB_RESUME_SINGLE_SLOT_MS - sinceGestureEnd);
+  }
+}
+
+function removeFromImageLoadQueue(cached: CachedImage): void {
+  if (!cached.loadQueued) return;
+  cached.loadQueued = false;
+  const index = imageLoadQueue.indexOf(cached);
+  if (index >= 0) imageLoadQueue.splice(index, 1);
+}
+
+/**
+ * Forces full-resolution loading/decoding of the given image URLs for export
+ * or preview rendering, bypassing camera gesture parking and the post-gesture
+ * single-slot throttle. Never resolves while a requested image is merely
+ * queued behind the interactive viewport loader.
+ */
+export async function ensureImageSourcesReady(
+  sources: readonly string[],
+  timeoutMs = 15000,
+): Promise<{ readonly ready: number; readonly failed: number; readonly timedOut: number }> {
+  if (typeof Image === 'undefined') return { ready: 0, failed: 0, timedOut: 0 };
+  const unique = new Set<string>();
+  for (const src of sources) {
+    if (src.length > 0) unique.add(src);
+  }
+  if (unique.size === 0) return { ready: 0, failed: 0, timedOut: 0 };
+
+  const entries: CachedImage[] = [];
+  for (const src of unique) {
+    const entry = ensureImageEntry(src, null);
+    if (entry === null) continue;
+    // Keep export targets newest in the LRU so they don't evict one another.
+    imageCacheClock += 1;
+    entry.lastFullUse = imageCacheClock;
+    if (entry.status === 'error' && entry.errorCount < IMAGE_LOAD_RETRY_LIMIT) {
+      entry.status = 'cold';
+    }
+    entries.push(entry);
+  }
+
+  const deadline = nowMs() + Math.max(0, timeoutMs);
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    let activeForExport = 0;
+    const listeners = new Map<CachedImage, () => void>();
+    let timer: number | null = null;
+
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      for (const [entry, listener] of listeners) {
+        entry.listeners.delete(listener);
+      }
+      listeners.clear();
+      resolve();
+    };
+
+    const advance = (): void => {
+      if (settled) return;
+      let pending = 0;
+      for (const entry of entries) {
+        if (entry.status === 'ready') {
+          imageCacheClock += 1;
+          entry.lastFullUse = imageCacheClock;
+          continue;
+        }
+        if (entry.status === 'error') continue;
+        pending += 1;
+        if (entry.status === 'cold' && activeForExport < EXPORT_IMAGE_LOAD_CONCURRENCY) {
+          removeFromImageLoadQueue(entry);
+          activeForExport += 1;
+          startImageLoad(entry);
+          // Test stubs may resolve onload synchronously inside startImageLoad.
+          const afterStatus: CachedImage['status'] = (
+            entry as { status: CachedImage['status'] }
+          ).status;
+          if (afterStatus === 'ready' || afterStatus === 'error') {
+            activeForExport = Math.max(0, activeForExport - 1);
+            pending -= 1;
+          }
+        }
+      }
+      if (pending === 0) finish();
+    };
+
+    for (const entry of entries) {
+      if (entry.status === 'ready' || entry.status === 'error') continue;
+      const onChange = (): void => {
+        if (entry.status === 'ready' || entry.status === 'error') {
+          activeForExport = Math.max(0, activeForExport - 1);
+          entry.listeners.delete(onChange);
+          listeners.delete(entry);
+        }
+        advance();
+      };
+      listeners.set(entry, onChange);
+      entry.listeners.add(onChange);
+    }
+
+    advance();
+    if (!settled && typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+      timer = window.setTimeout(finish, Math.max(0, deadline - nowMs()));
+    } else if (!settled) {
+      // No timer environment available; resolve once current microtasks settle.
+      void Promise.resolve().then(() => {
+        if (!settled) advance();
+      });
+    }
+  });
+
+  // Ensure decoded bitmaps are ready before the caller draws to an export canvas.
+  const decodeTasks: Promise<unknown>[] = [];
+  let ready = 0;
+  let failed = 0;
+  let timedOut = 0;
+  for (const entry of entries) {
+    if (entry.status === 'ready' && entry.image !== null) {
+      ready += 1;
+      const decodable = entry.image as HTMLImageElement & { decode?: () => Promise<void> };
+      if (typeof decodable.decode === 'function') {
+        decodeTasks.push(decodable.decode().catch(() => undefined));
+      }
+    } else if (entry.status === 'error') {
+      failed += 1;
+    } else {
+      timedOut += 1;
+    }
+  }
+  if (decodeTasks.length > 0) await Promise.all(decodeTasks);
+  return { ready, failed, timedOut };
 }
 
 function startImageLoad(cached: CachedImage): void {
+  removeFromImageLoadQueue(cached);
   const image = new Image();
   cached.image = image;
   cached.status = 'loading';
@@ -585,6 +767,7 @@ function startImageLoad(cached: CachedImage): void {
     cached.naturalWidth = image.naturalWidth || image.width || cached.naturalWidth;
     cached.naturalHeight = image.naturalHeight || image.height || cached.naturalHeight;
     cached.status = 'ready';
+    imageStateEpoch += 1;
     imageCacheBytes += cached.naturalWidth * cached.naturalHeight * 4;
     // v52.20: a success clears the failure bookkeeping — the next eviction
     // cycle starts from a clean retry budget. A thumb that failed during a
@@ -613,6 +796,7 @@ function startImageLoad(cached: CachedImage): void {
     }
     cached.status = 'error';
     cached.image = null;
+    imageStateEpoch += 1;
     // v52.20: bounded self-healing instead of a permanent placeholder — see
     // IMAGE_LOAD_RETRY_COOLDOWN_MS.
     cached.errorCount += 1;
@@ -748,6 +932,8 @@ export function clearImageCache(): void {
   imageCacheBudgetOverrideBytes = null;
   imageLoadQueue.length = 0;
   imageLoadInFlight = 0;
+  imageStateEpoch = 0;
+  clearQueueResumeTimer();
   totalImageCacheEvictions = 0;
   for (const entry of scaledImageCache.values()) {
     disposeCanvasSurface(entry.canvas);
@@ -1506,6 +1692,10 @@ interface ArtboardCompositeSurface {
   readonly pixelWidth: number;
   readonly pixelHeight: number;
   readonly bytes: number;
+  /** True if the bake painted any image placeholder or cold stand-down. */
+  readonly bakedWithPlaceholders: boolean;
+  /** Image readiness epoch at bake time (used to invalidate placeholder bakes). */
+  readonly imageStateEpoch: number;
   lastUsed: number;
 }
 
@@ -1621,6 +1811,8 @@ function bakeArtboardComposite(
   if (canvas === null) return null;
   const bakeCtx = canvas.getContext('2d');
   if (bakeCtx === null) return null;
+  const placeholdersBefore = passImagePlaceholders;
+  const standdownsBefore = passColdStanddowns;
   const scale = target.width / worldWidth;
   renderDocument(bakeCtx, nodes, rootId, {
     camera: { x: worldX, y: worldY, zoom: scale },
@@ -1636,6 +1828,16 @@ function bakeArtboardComposite(
     progressiveImageSurfaces: true,
     skipBackground: true,
   });
+  const bakedWithPlaceholders =
+    passImagePlaceholders > placeholdersBefore || passColdStanddowns > standdownsBefore;
+  // Never freeze a placeholder-filled artboard into the composite cache while
+  // images or thumbs are still decoding — let the live draw list paint each
+  // image the moment it arrives instead of trapping checkerboards on screen.
+  if (bakedWithPlaceholders && (imageLoadInFlight > 0 || pendingThumbCount > 0)) {
+    disposeCanvasSurface(canvas);
+    pendingSurfaceRefills += 1;
+    return null;
+  }
   const node = nodes[artboardId]!;
   const baked: ArtboardCompositeSurface = {
     canvas,
@@ -1650,6 +1852,8 @@ function bakeArtboardComposite(
     pixelWidth: target.width,
     pixelHeight: target.height,
     bytes: target.width * target.height * 4,
+    bakedWithPlaceholders,
+    imageStateEpoch,
     lastUsed: ++artboardCompositeClock,
   };
   const previous = artboardCompositeCache.get(artboardId);
@@ -1716,12 +1920,16 @@ function planOverviewComposites(
     const rawScale =
       camera.zoom * (pixelRatio > 0 ? pixelRatio : 1) * ARTBOARD_COMPOSITE_HEADROOM;
     const artboardEpoch = options.artboardEpochs?.get(childId) ?? 0;
+    const imagesStillFresh =
+      entry !== undefined &&
+      (!entry.bakedWithPlaceholders || entry.imageStateEpoch === imageStateEpoch);
     const fresh =
       entry !== undefined &&
       entry.node === node &&
       entry.children === node.children &&
       entry.contentEpoch === epoch &&
       entry.artboardEpoch === artboardEpoch &&
+      imagesStillFresh &&
       entry.pixelWidth >= target.width &&
       entry.pixelHeight >= target.height &&
       entry.pixelWidth <= worldWidth * rawScale * 2 &&
@@ -2739,10 +2947,8 @@ export function paintDrawList(
         if (entry !== null) {
           if (entry.status === 'ready') {
             image = entry.image;
-          } else if (command.naturalWidth === 0) {
+          } else if (command.naturalWidth === 0 || options.progressiveImageSurfaces !== true) {
             image = demandFullResImmediate(entry);
-          } else if (options.progressiveImageSurfaces !== true) {
-            image = demandFullRes(entry);
           }
         }
         const drawImage = (ctx as unknown as {
@@ -2904,21 +3110,22 @@ export function paintDrawList(
               imageThumbPending(command.src) &&
               (deepMinified || pendingThumbCount >= PENDING_THUMB_EARLY_BURST)
             ) {
-              // The load window: the thumb is decoding off-thread and the
-              // full-res scan this frame would cost more than the whole frame
-              // budget times the number of photos. A transient placeholder
-              // beats a 6 fps load; the thumb lands within tens of ms.
-              // v52.9 widens the burst rule past the deep band: an Open's
-              // first paints run BEFORE the fit effect clamps the camera to
-              // the overview zoom, so photos can still land near 1:1 — there
-              // the scan cost is the texture's first upload + mip chain, and
-              // a whole burst of those in one or two frames is exactly the
-              // freeze the v52.8 load screenshot still showed.
-              // v52.13: the burst begins at the SECOND pending thumb
-              // (PENDING_THUMB_EARLY_BURST), not the fifth — the real-content
-              // diagnostics showed the 1-4-pending window paying the first
-              // samples/builds that became the 301 ms worst load frame.
-              placeholderInstead = true;
+              // Reuse an already-cached matching surface (or already-warmed
+              // GPU texture when not deep-minified) instead of regressing a
+              // visible image back to a dark checkerboard while a thumb decodes.
+              const cachedSurface = peekScaledImage(
+                command.src,
+                plan,
+                extents.width,
+                extents.height,
+              );
+              if (cachedSurface !== null) {
+                drawSource = cachedSurface;
+              } else if (!deepMinified && warmedDirectSources.has(command.src)) {
+                drawSource = image;
+              } else {
+                placeholderInstead = true;
+              }
             } else {
               const surface = scaledImageFor(
                 command.src,
@@ -3090,33 +3297,29 @@ export function paintDrawList(
                 extents.width > 0 &&
                 extents.width <= IMAGE_THUMB_MAX_EDGE &&
                 extents.height <= eventualThumbHeight;
-              const thumbPending = progressive && imageThumbPending(command.src);
               if (entry !== null) {
                 if (progressive && entry.thumbState === 'unneeded') {
                   requestImageThumb(entry);
                 }
-                if (!progressive || !thumbWouldCover) {
+                if (!progressive) {
+                  demandFullResImmediate(entry);
+                } else if (!thumbWouldCover) {
                   demandFullRes(entry);
                 }
               }
-              if (!progressive || (!thumbWouldCover && !thumbPending)) {
-                // Sharp demand in flight: stand the thumb in for the soft
-                // minification band meanwhile, placeholder otherwise — the
-                // load landing repaints through the entry's listeners.
-                const softMinified =
-                  extents.width > 0 &&
-                  extents.width < plan.sourceWidth / IMAGE_THUMB_SOFT_MINIFICATION;
-                if (thumb !== null && thumb.width > 0 && softMinified) {
-                  coldSource = thumb;
-                  coldThumbScale = thumb.width / naturalWidth;
-                  coldThumbDraw = true;
-                  passThumbServed += 1;
-                }
+              if (thumb !== null && thumb.width > 0) {
+                // While full-res reloads (even past the soft-minification band),
+                // show the ready thumbnail as a progressive preview instead of
+                // flashing a dark checkerboard.
+                coldSource = thumb;
+                coldThumbScale = thumb.width / naturalWidth;
+                coldThumbDraw = true;
+                passThumbServed += 1;
               }
             }
           } else {
             // No transform telemetry: exports and recorders demand sharpness.
-            if (entry !== null) demandFullRes(entry);
+            if (entry !== null) demandFullResImmediate(entry);
           }
           if (coldSource !== null && drawImage !== undefined) {
             if (coldThumbDraw) {

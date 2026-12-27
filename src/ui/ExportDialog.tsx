@@ -13,6 +13,8 @@ import {
   buildExportPayload,
   buildFramesToPdfPayload,
   collectExportTargets,
+  collectRegionImageSources,
+  ensureImageSourcesReady,
   EXPORT_FORMAT_INFO,
   exportPixelSize,
   ExportRegionError,
@@ -272,7 +274,17 @@ export function ExportDialog({
     void store.assetStore
       .whenAllSourcesReady()
       .catch(() => undefined)
-      .then(() => {
+      .then(async () => {
+        if (cancelled) return;
+        const previewSources = collectRegionImageSources(
+          nodes,
+          store.rootId,
+          previewRegion,
+          (assetId) => store.assetStore.getObjectUrl(assetId),
+        );
+        if (previewSources.length > 0) {
+          await ensureImageSourcesReady(previewSources).catch(() => undefined);
+        }
         if (!cancelled) draw();
       });
     return () => {
@@ -325,14 +337,12 @@ export function ExportDialog({
       // large project cannot encode placeholder-empty images.
       await store.assetStore.whenAllSourcesReady().catch(() => undefined);
       const buildOne = async (item: PlannedExport): Promise<ExportPayload> => {
-        // Images may still be decoding on the very first render; the painter
-        // pings `onAssetChange` when a lazy asset becomes ready, so retry a
-        // few times before giving up and encoding what is available.
-        // v52.17: cold (LRU-evicted or never-loaded) images reload through
-        // a bounded 6-wide queue now, so a photo-heavy export needs a wider
-        // retry budget than the old unbounded-load window did.
+        // buildExportPayload deterministically awaits ensureImageSourcesReady
+        // before rasterizing, so every cold/evicted/queued image in the target
+        // region is decoded first; keep a short retry fallback in case an asset
+        // finishes replacing itself mid-render.
         let payload: ExportPayload | null = null;
-        for (let attempt = 0; attempt < 12; attempt += 1) {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
           let assetChanged = false;
           payload = await buildExportPayload(
             { nodes, rootId: store.rootId, artboards, selection: [item.target.nodeId] },
@@ -357,7 +367,7 @@ export function ExportDialog({
             },
           );
           if (!assetChanged) break;
-          await new Promise((resolve) => window.setTimeout(resolve, 150));
+          await new Promise((resolve) => window.setTimeout(resolve, 100));
         }
         if (payload === null) throw new Error('The export render did not settle.');
         return payload;

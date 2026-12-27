@@ -8,7 +8,9 @@ import { buildSinglePagePdf, buildMultiPagePdf } from './pdf';
 import type { PdfPageImage } from './pdf';
 import type { NodeId } from '../scene/ids';
 import { worldBoundsOfMany } from '../scene/scene';
+import type { NodeMap } from '../scene/scene';
 import type { VariableMap } from '../document/variables';
+import { ensureImageSourcesReady } from '../render/painter';
 
 export { resolveExportRegion, ExportRegionError } from './bounds';
 export type { ExportSourceLike, ResolvedExportRegion } from './bounds';
@@ -47,6 +49,44 @@ export interface ExportRunOptions {
   readonly title?: string | undefined;
   /** Pinged when a lazy image becomes ready mid-render; callers may retry. */
   readonly onAssetChange?: (() => void) | undefined;
+  /** Maximum time to wait for cold/decoding export images before rendering. */
+  readonly imageLoadTimeoutMs?: number | undefined;
+}
+
+/**
+ * Collects every unique non-empty image source URL referenced by visible image
+ * nodes inside the export region (supporting both asset-backed and legacy src nodes).
+ */
+export function collectRegionImageSources(
+  nodes: NodeMap,
+  rootId: NodeId,
+  region: ResolvedExportRegion,
+  resolveImageSource?: ((assetId: string) => string | null) | undefined,
+): string[] {
+  const startIds =
+    region.includeRoots !== undefined && region.includeRoots.length > 0
+      ? region.includeRoots
+      : region.scope === 'artboard' && region.artboards.length > 0
+        ? region.artboards
+        : [rootId];
+  const seen = new Set<string>();
+  const visited = new Set<NodeId>();
+  const visit = (id: NodeId): void => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    const node = nodes[id];
+    if (node === undefined || !node.visible) return;
+    if (node.type === 'image') {
+      const resolved =
+        node.assetId === undefined
+          ? node.src
+          : (resolveImageSource?.(node.assetId) ?? node.src);
+      if (typeof resolved === 'string' && resolved.length > 0) seen.add(resolved);
+    }
+    for (const childId of node.children) visit(childId);
+  };
+  for (const id of startIds) visit(id);
+  return [...seen];
 }
 
 async function canvasToBytes(canvas: HTMLCanvasElement, mime: string, quality?: number): Promise<Uint8Array> {
@@ -117,6 +157,16 @@ export async function buildExportPayload(
     return { bytes: new TextEncoder().encode(svg), mime: info.mime, fileName };
   }
 
+  const imageSources = collectRegionImageSources(
+    source.nodes,
+    source.rootId,
+    region,
+    options.resolveImageSource,
+  );
+  if (imageSources.length > 0) {
+    await ensureImageSourcesReady(imageSources, options.imageLoadTimeoutMs);
+  }
+
   const transparent = format === 'png' && settings.transparent;
   const canvas = renderExportToCanvas({
     nodes: source.nodes,
@@ -181,6 +231,15 @@ export async function buildFramesToPdfPayload(
       bounds,
       artboards: [boardId],
     };
+    const imageSources = collectRegionImageSources(
+      source.nodes,
+      source.rootId,
+      region,
+      options.resolveImageSource,
+    );
+    if (imageSources.length > 0) {
+      await ensureImageSourcesReady(imageSources, options.imageLoadTimeoutMs);
+    }
     const canvas = renderExportToCanvas({
       nodes: source.nodes,
       rootId: source.rootId,

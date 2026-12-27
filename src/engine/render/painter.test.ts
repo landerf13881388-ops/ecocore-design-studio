@@ -9,6 +9,7 @@ import { cameraMatrix, createCamera } from '../viewport/camera';
 import {
   buildDrawList,
   clearImageCache,
+  ensureImageSourcesReady,
   expireImageResampleGestureForTests,
   imageCacheInventoryForTests,
   imageSurfaceRefillPending,
@@ -3118,3 +3119,188 @@ describe('failed full-res image loads retry (v52.20)', () => {
     }
   });
 });
+
+describe('export preloading and overview placeholder guards', () => {
+  const createStubCtx = () => {
+    const drawImages: unknown[][] = [];
+    const ctx = {
+      save: () => {},
+      restore: () => {},
+      beginPath: () => {},
+      closePath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      quadraticCurveTo: () => {},
+      arc: () => {},
+      rect: () => {},
+      clip: () => {},
+      fill: () => {},
+      stroke: () => {},
+      fillRect: () => {},
+      clearRect: () => {},
+      setTransform: () => {},
+      transform: () => {},
+      translate: () => {},
+      scale: () => {},
+      setLineDash: () => {},
+      drawImage: (...args: unknown[]) => {
+        drawImages.push(args);
+      },
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      imageSmoothingEnabled: true,
+    } as unknown as CanvasRenderingContext2D;
+    return { ctx, drawImages };
+  };
+
+  it('ensureImageSourcesReady loads cold images even while a camera gesture is active', async () => {
+    clearImageCache();
+    const originalImage = (globalThis as unknown as { Image?: unknown }).Image;
+    const instances: Array<{
+      src: string;
+      naturalWidth: number;
+      naturalHeight: number;
+      onload: (() => void) | null;
+      onerror: (() => void) | null;
+    }> = [];
+    class DeferredImage {
+      src = '';
+      naturalWidth = 600;
+      naturalHeight = 400;
+      width = 600;
+      height = 400;
+      decoding = 'async';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        instances.push(this);
+      }
+    }
+    (globalThis as unknown as { Image: unknown }).Image = DeferredImage;
+    try {
+      markImageResampleGesture(5_000);
+      const pending = ensureImageSourcesReady(['blob:exp-1', 'blob:exp-2', 'blob:exp-3'], 2_000);
+      expect(instances).toHaveLength(3);
+      for (const img of instances) img.onload?.();
+      const result = await pending;
+      expect(result).toEqual({ ready: 3, failed: 0, timedOut: 0 });
+      expect(imageCacheInventoryForTests().ready).toBe(3);
+    } finally {
+      expireImageResampleGestureForTests();
+      clearImageCache();
+      if (originalImage === undefined) {
+        delete (globalThis as unknown as { Image?: unknown }).Image;
+      } else {
+        (globalThis as unknown as { Image: unknown }).Image = originalImage;
+      }
+    }
+  });
+
+  it('does not cache placeholder-filled artboard composites while images are decoding', () => {
+    clearImageCache();
+    setArtboardCompositeTimeBudgetForTests(1000);
+    setScaledImageSurfaceFactoryForTests((width, height) => {
+      const { ctx } = createStubCtx();
+      return {
+        width,
+        height,
+        getContext: () => ctx,
+      } as unknown as HTMLCanvasElement;
+    });
+    const originalImage = (globalThis as unknown as { Image?: unknown }).Image;
+    const instances: Array<{
+      src: string;
+      naturalWidth: number;
+      naturalHeight: number;
+      width: number;
+      height: number;
+      onload: (() => void) | null;
+      onerror: (() => void) | null;
+    }> = [];
+    class DeferredImage {
+      src = '';
+      naturalWidth = 400;
+      naturalHeight = 300;
+      width = 400;
+      height = 300;
+      decoding = 'async';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        instances.push(this);
+      }
+    }
+    (globalThis as unknown as { Image: unknown }).Image = DeferredImage;
+    try {
+      const board = {
+        ...createFrame({
+          id: 'boardA',
+          position: { x: 0, y: 0 },
+          size: { width: 1000, height: 1000 },
+          isArtboard: true,
+          children: ['imgA'],
+        }),
+        parent: 'root' as const,
+      };
+      const img = {
+        ...createImage({
+          id: 'imgA',
+          src: '',
+          position: { x: 100, y: 100 },
+          size: { width: 800, height: 600 },
+        }),
+        parent: 'boardA' as const,
+        assetId: 'asset-a',
+        assetMetadata: { width: 1600, height: 1200, mime: 'image/png', byteLength: 1024 },
+      };
+      const root = createFrame({
+        id: 'root',
+        position: { x: 0, y: 0 },
+        size: { width: 4000, height: 4000 },
+        children: ['boardA'],
+      });
+      const nodes: NodeMap = { root, boardA: board, imgA: img };
+      const options = {
+        camera: createCamera({ x: -100, y: -100, zoom: 0.25 }),
+        viewport: { width: 1200, height: 800 },
+        pixelRatio: 1,
+        background: '#111111',
+        showGrid: false,
+        artboards: ['boardA'],
+        progressiveImageSurfaces: true,
+        contentEpoch: 1,
+        resolveImageSource: () => 'blob:asset-a',
+      };
+
+      // Force a full-res in-flight load while rendering at overview zoom.
+      const pendingPreload = ensureImageSourcesReady(['blob:asset-a'], 2_000);
+      expect(instances).toHaveLength(1);
+
+      const pass1 = createStubCtx();
+      renderDocument(pass1.ctx, nodes, 'root', options);
+      // Composite bake painted a placeholder while the load was in flight, so
+      // it must NOT have been committed to artboardCompositeCache.
+      expect(artboardCompositeStatsForTests().entries).toBe(0);
+
+      // Once the image finishes loading, the very next pass bakes cleanly.
+      instances[0]!.onload?.();
+      void pendingPreload;
+      const pass2 = createStubCtx();
+      renderDocument(pass2.ctx, nodes, 'root', options);
+      expect(artboardCompositeStatsForTests().entries).toBe(1);
+    } finally {
+      setArtboardCompositeTimeBudgetForTests(null);
+      setScaledImageSurfaceFactoryForTests(null);
+      clearImageCache();
+      if (originalImage === undefined) {
+        delete (globalThis as unknown as { Image?: unknown }).Image;
+      } else {
+        (globalThis as unknown as { Image: unknown }).Image = originalImage;
+      }
+    }
+  });
+});
+
