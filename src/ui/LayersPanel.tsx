@@ -773,7 +773,9 @@ function LayersPanelBase({
     );
     if (resolved === null) return false;
     const moved = store.transact(resolved.label, () =>
-      placeRows(store, resolved.parentId, source, resolved.toIndex, resolved.label),
+      placeRows(store, resolved.parentId, source, resolved.toIndex, resolved.label, {
+        transferAcrossArtboards: true,
+      }),
     );
     if (moved.length > 0 && position === 'into' && collapsedRef.current.has(targetId)) {
       setCollapsed((prev) => {

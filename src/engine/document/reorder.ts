@@ -1,6 +1,16 @@
+import { artboardOwner } from '../input/artboard';
+import { applyToPoint, toInversePoint } from '../math/matrix';
+import { intersection } from '../math/rect';
 import type { NodeId } from '../scene/ids';
-import { isContainer } from '../scene/node';
-import { ancestorsOf, topLevelIds } from '../scene/scene';
+import { isAutoLayoutFrame, isContainer } from '../scene/node';
+import {
+  ancestorsOf,
+  topLevelIds,
+  worldBounds,
+  worldBoundsOfMany,
+  worldMatrix,
+  type NodeMap,
+} from '../scene/scene';
 import type { DocumentStore } from './store';
 
 /**
@@ -75,6 +85,159 @@ export function reorderSelection(
   return moved;
 }
 
+function collectArtboardIds(nodes: NodeMap, rootId: NodeId): NodeId[] {
+  const root = nodes[rootId];
+  if (root === undefined) return [];
+  const ids: NodeId[] = [];
+  for (const childId of root.children) {
+    const child = nodes[childId];
+    if (child?.type === 'frame' && child.isArtboard === true) ids.push(childId);
+  }
+  return ids;
+}
+
+function clampOffset(offset: number, size: number, containerSize: number): number {
+  if (size <= containerSize) {
+    return Math.max(0, Math.min(offset, containerSize - size));
+  }
+  return (containerSize - size) / 2;
+}
+
+/**
+ * Repositions layers that just crossed into a different artboard via the
+ * Layers panel so they land visibly inside the destination artboard instead
+ * of keeping off-board coordinates from their previous artboard or pasteboard.
+ *
+ * - Same-artboard moves and drops onto the Pasteboard are left untouched.
+ * - From another artboard: keeps the relative offset inside the source
+ *   artboard, clamped into the destination artboard's bounds.
+ * - From the Pasteboard: keeps world position if already overlapping the
+ *   destination artboard; otherwise centers the moved block inside it.
+ * - Multi-select moves translate as one rigid block, keeping relative spacing.
+ */
+export function transferLayersAcrossArtboards(
+  store: DocumentStore,
+  preNodes: NodeMap,
+  movedIds: readonly NodeId[],
+  targetParentId: NodeId,
+  label = 'Move layers',
+): void {
+  const targetParent = store.nodes[targetParentId];
+  if (targetParent === undefined || isAutoLayoutFrame(targetParent)) return;
+
+  const artboardIds = collectArtboardIds(preNodes, store.rootId);
+  if (artboardIds.length === 0) return;
+  const targetBoardId = artboardOwner(preNodes, targetParentId, artboardIds);
+  if (targetBoardId === null) return;
+  const targetBoard = preNodes[targetBoardId];
+  if (targetBoard === undefined) return;
+  const targetBoardBounds = worldBounds(preNodes, targetBoardId);
+  const targetBoardWorld = worldMatrix(preNodes, targetBoardId);
+  const targetParentWorld = worldMatrix(store.nodes, targetParentId);
+
+  const bySourceBoard = new Map<NodeId | null, NodeId[]>();
+  for (const id of movedIds) {
+    const preNode = preNodes[id];
+    if (preNode === undefined || preNode.parent === null) continue;
+    const sourceBoardId = artboardOwner(preNodes, preNode.parent, artboardIds);
+    if (sourceBoardId === targetBoardId) continue;
+    const bucket = bySourceBoard.get(sourceBoardId);
+    if (bucket === undefined) bySourceBoard.set(sourceBoardId, [id]);
+    else bucket.push(id);
+  }
+
+  for (const [sourceBoardId, groupIds] of bySourceBoard) {
+    const groupWorld = worldBoundsOfMany(preNodes, groupIds);
+    if (groupWorld === null) continue;
+
+    if (sourceBoardId === null) {
+      if (targetBoardBounds !== null) {
+        const overlap = intersection(groupWorld, targetBoardBounds);
+        if (overlap !== null && overlap.width > 0 && overlap.height > 0) continue;
+      }
+      const groupWorldCenter = {
+        x: groupWorld.x + groupWorld.width / 2,
+        y: groupWorld.y + groupWorld.height / 2,
+      };
+      const desiredBoardCenter = {
+        x: targetBoard.size.width / 2,
+        y: targetBoard.size.height / 2,
+      };
+      const desiredWorldCenter = applyToPoint(targetBoardWorld, desiredBoardCenter);
+      const shiftWorld = {
+        x: desiredWorldCenter.x - groupWorldCenter.x,
+        y: desiredWorldCenter.y - groupWorldCenter.y,
+      };
+      for (const id of groupIds) {
+        const preNode = preNodes[id];
+        const liveNode = store.getNode(id);
+        if (preNode === undefined || liveNode === undefined || preNode.parent === null) continue;
+        const preParentWorld = worldMatrix(preNodes, preNode.parent);
+        const half = { x: preNode.size.width / 2, y: preNode.size.height / 2 };
+        const preWorldCenter = applyToPoint(preParentWorld, {
+          x: preNode.position.x + half.x,
+          y: preNode.position.y + half.y,
+        });
+        const nextParentCenter = toInversePoint(targetParentWorld, {
+          x: preWorldCenter.x + shiftWorld.x,
+          y: preWorldCenter.y + shiftWorld.y,
+        });
+        if (nextParentCenter === null) continue;
+        store.setPosition(
+          id,
+          { x: nextParentCenter.x - half.x, y: nextParentCenter.y - half.y },
+          label,
+        );
+      }
+      continue;
+    }
+
+    const sourceBoardWorld = worldMatrix(preNodes, sourceBoardId);
+    const groupSrcLocalTL = toInversePoint(sourceBoardWorld, {
+      x: groupWorld.x,
+      y: groupWorld.y,
+    });
+    if (groupSrcLocalTL === null) continue;
+
+    const clampedX = clampOffset(groupSrcLocalTL.x, groupWorld.width, targetBoard.size.width);
+    const clampedY = clampOffset(groupSrcLocalTL.y, groupWorld.height, targetBoard.size.height);
+    const shiftLocal = {
+      x: clampedX - groupSrcLocalTL.x,
+      y: clampedY - groupSrcLocalTL.y,
+    };
+
+    for (const id of groupIds) {
+      const preNode = preNodes[id];
+      const liveNode = store.getNode(id);
+      if (preNode === undefined || liveNode === undefined || preNode.parent === null) continue;
+      const preParentWorld = worldMatrix(preNodes, preNode.parent);
+      const half = { x: preNode.size.width / 2, y: preNode.size.height / 2 };
+      const preWorldCenter = applyToPoint(preParentWorld, {
+        x: preNode.position.x + half.x,
+        y: preNode.position.y + half.y,
+      });
+      const srcBoardCenter = toInversePoint(sourceBoardWorld, preWorldCenter);
+      if (srcBoardCenter === null) continue;
+      const targetWorldCenter = applyToPoint(targetBoardWorld, {
+        x: srcBoardCenter.x + shiftLocal.x,
+        y: srcBoardCenter.y + shiftLocal.y,
+      });
+      const nextParentCenter = toInversePoint(targetParentWorld, targetWorldCenter);
+      if (nextParentCenter === null) continue;
+      store.setPosition(
+        id,
+        { x: nextParentCenter.x - half.x, y: nextParentCenter.y - half.y },
+        label,
+      );
+    }
+  }
+}
+
+export interface PlaceRowsOptions {
+  /** When true (Layers panel drops), transfer objects moved across artboards into the target artboard's bounds. */
+  readonly transferAcrossArtboards?: boolean;
+}
+
 /**
  * Panel drops: moves dragged roots into `parentId` so the block starts at
  * `toIndex` of the final child list, given order kept. Cross-parent moves,
@@ -90,6 +253,7 @@ export function placeRows(
   draggedIds: readonly NodeId[],
   toIndex: number,
   label = 'Reorder layers',
+  options?: PlaceRowsOptions,
 ): NodeId[] {
   const parent = store.nodes[parentId];
   if (parent === undefined || !isContainer(parent)) return [];
@@ -108,6 +272,7 @@ export function placeRows(
   if (block.every((id) => store.nodes[id]?.parent === parentId)) {
     block.sort((left, right) => parent.children.indexOf(left) - parent.children.indexOf(right));
   }
+  const preNodes = options?.transferAcrossArtboards === true ? store.nodes : null;
   const moving = new Set(block);
   const rest = parent.children.filter((id) => !moving.has(id));
   const at = Math.max(0, Math.min(Math.trunc(toIndex), rest.length));
@@ -119,5 +284,8 @@ export function placeRows(
     store.move(id, parentId, index, label);
     moved.push(id);
   });
+  if (preNodes !== null && moved.length > 0) {
+    transferLayersAcrossArtboards(store, preNodes, block, parentId, label);
+  }
   return moved;
 }

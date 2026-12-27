@@ -140,6 +140,7 @@ export function ExportDialog({
   const doc = useDocument(store);
   const nodes = doc.nodes;
   const [rows, setRows] = useState<ExportRow[]>([{ format: 'png', scale: 1, suffix: '' }]);
+  const [customNames, setCustomNames] = useState<Record<NodeId, string>>({});
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState('');
   const [framesPdfBusy, setFramesPdfBusy] = useState(false);
@@ -150,6 +151,7 @@ export function ExportDialog({
     if (!open) return;
     const prefs = loadExportPrefs();
     if (prefs.rows !== undefined && prefs.rows.length > 0) setRows(prefs.rows);
+    setCustomNames({});
     setBusy(false);
     setFramesPdfBusy(false);
     setProgress('');
@@ -176,9 +178,19 @@ export function ExportDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, doc, store, artboards, selection]);
 
+  const namedTargets = useMemo(
+    () =>
+      targets.map((target) => {
+        const override = customNames[target.nodeId];
+        const trimmed = override !== undefined ? override.trim() : '';
+        return trimmed.length > 0 ? { ...target, name: trimmed } : target;
+      }),
+    [targets, customNames],
+  );
+
   const planned = useMemo(
-    () => (targets.length > 0 ? planExports(targets, rows) : []),
-    [targets, rows],
+    () => (namedTargets.length > 0 ? planExports(namedTargets, rows) : []),
+    [namedTargets, rows],
   );
 
   // Figma's whole-frame answer to "one image of the entire artboard": select
@@ -533,9 +545,10 @@ export function ExportDialog({
             </span>
             {targets.length > 1 ? (
               <ul className="export-targets" aria-label="Layers to export">
-                {targets.slice(0, 8).map((target) => (
-                  <li key={target.nodeId}>{target.name}</li>
-                ))}
+                {targets.slice(0, 8).map((target) => {
+                  const custom = customNames[target.nodeId]?.trim();
+                  return <li key={target.nodeId}>{custom && custom.length > 0 ? custom : target.name}</li>;
+                })}
                 {targets.length > 8 ? <li>+{targets.length - 8} more</li> : null}
               </ul>
             ) : null}
@@ -555,6 +568,62 @@ export function ExportDialog({
           </div>
 
           <div className="export-controls">
+            {targets.length > 0 ? (
+              <div className="export-field">
+                <span className="export-field-label">
+                  {targets.length === 1 ? w.exportFileName : w.exportFileNames}
+                </span>
+                <div className="export-name-list">
+                  {targets.map((target) => {
+                    const value = customNames[target.nodeId] ?? target.name;
+                    const isModified =
+                      customNames[target.nodeId] !== undefined &&
+                      customNames[target.nodeId]!.trim() !== target.name;
+                    return (
+                      <div className="export-name-row" key={target.nodeId}>
+                        <input
+                          type="text"
+                          className="export-name-input"
+                          aria-label={`${w.exportFileName}: ${target.name}`}
+                          placeholder={target.name}
+                          value={value}
+                          onChange={(event) => {
+                            const nextVal = event.target.value;
+                            setCustomNames((prev) => ({
+                              ...prev,
+                              [target.nodeId]: nextVal,
+                            }));
+                          }}
+                        />
+                        {targets.length > 1 ? (
+                          <span className="export-name-meta" dir="ltr">
+                            {Math.round(target.bounds.width)}×{Math.round(target.bounds.height)}
+                          </span>
+                        ) : null}
+                        {isModified ? (
+                          <button
+                            type="button"
+                            className="export-name-reset"
+                            aria-label={`${w.exportResetName}: ${target.name}`}
+                            title={w.exportResetName}
+                            onClick={() => {
+                              setCustomNames((prev) => {
+                                const next = { ...prev };
+                                delete next[target.nodeId];
+                                return next;
+                              });
+                            }}
+                          >
+                            ↺
+                          </button>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
             <div className="export-field">
               <span className="export-field-label">{w.exportSettingsLabel}</span>
               <div className="export-rows">

@@ -8,6 +8,7 @@ import {
   clampZoom,
   createCamera,
   fitToRect,
+  interpolateCamera,
   MAX_ZOOM,
   MIN_ZOOM,
   panByScreen,
@@ -83,5 +84,20 @@ describe('camera', () => {
     const centred = centerOn(cam, { x: 100, y: 100 }, { width: 400, height: 400 });
     expect(vec2Equals(worldToScreen(centred, { x: 100, y: 100 }), { x: 200, y: 200 })).toBe(true);
     expect(centred.zoom).toBe(4);
+  });
+
+  it('interpolates world center linearly and zoom in log-space', () => {
+    const viewport = { width: 800, height: 600 };
+    const from = centerOn(createCamera({ zoom: 1 }), { x: 0, y: 0 }, viewport);
+    const to = centerOn(createCamera({ zoom: 4 }), { x: 1000, y: 200 }, viewport);
+    expect(interpolateCamera(from, to, viewport, 0)).toBe(from);
+    expect(interpolateCamera(from, to, viewport, 1)).toBe(to);
+    expect(interpolateCamera(from, to, viewport, -0.5)).toBe(from);
+    expect(interpolateCamera(from, to, viewport, 1.5)).toBe(to);
+    const mid = interpolateCamera(from, to, viewport, 0.5);
+    expect(mid.zoom).toBeCloseTo(2, 6);
+    const midCenter = screenToWorld(mid, { x: viewport.width / 2, y: viewport.height / 2 });
+    expect(midCenter.x).toBeCloseTo(500, 6);
+    expect(midCenter.y).toBeCloseTo(100, 6);
   });
 });

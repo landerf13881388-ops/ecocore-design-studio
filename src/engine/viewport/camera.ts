@@ -150,3 +150,36 @@ export function cameraEquals(a: Camera, b: Camera, epsilon = 1e-9): boolean {
     Math.abs(a.zoom - b.zoom) <= epsilon
   );
 }
+
+/**
+ * Smoothly interpolates between two cameras for a viewport glide.
+ * Interpolates world center linearly and zoom in log-space so the target
+ * tracks straight across the viewport without curving or wobbling.
+ */
+export function interpolateCamera(
+  from: Camera,
+  to: Camera,
+  viewport: ViewportSize,
+  progress: number,
+): Camera {
+  const t = Math.max(0, Math.min(1, progress));
+  if (t <= 0) return from;
+  if (t >= 1) return to;
+  const fromZoom = Math.max(MIN_ZOOM, from.zoom);
+  const toZoom = Math.max(MIN_ZOOM, to.zoom);
+  const zoom =
+    Math.abs(toZoom - fromZoom) <= 1e-6
+      ? toZoom
+      : fromZoom * Math.pow(toZoom / fromZoom, t);
+  const fromCx = from.x + viewport.width / (2 * fromZoom);
+  const fromCy = from.y + viewport.height / (2 * fromZoom);
+  const toCx = to.x + viewport.width / (2 * toZoom);
+  const toCy = to.y + viewport.height / (2 * toZoom);
+  const cx = fromCx + (toCx - fromCx) * t;
+  const cy = fromCy + (toCy - fromCy) * t;
+  return {
+    zoom,
+    x: cx - viewport.width / (2 * zoom),
+    y: cy - viewport.height / (2 * zoom),
+  };
+}

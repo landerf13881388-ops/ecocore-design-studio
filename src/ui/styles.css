@@ -6706,6 +6706,56 @@ button {
   text-overflow: ellipsis;
 }
 
+.export-name-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 152px;
+  overflow-y: auto;
+  padding-inline-end: 2px;
+}
+
+.export-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.export-name-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.export-name-meta {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.export-name-reset {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-sm);
+  background: var(--control-bg);
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.export-name-reset:hover {
+  border-color: var(--control-line-hover);
+  background: var(--control-bg-hover);
+  color: var(--text);
+}
+
 .export-preview-empty {
   border-style: dashed;
 }

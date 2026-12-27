@@ -186,6 +186,7 @@ import {
   pathLocalPoint,
   refitPathBox,
   fitToRect,
+  interpolateCamera,
   parentWorldMatrix,
   renderDocument,
   solveObbMultiResize,
@@ -1285,8 +1286,8 @@ export interface CanvasStageHandle {
   readonly fitArtboards: () => void;
   /** v39: Figma's Shift+2 — frames the current selection (no-op when empty). */
   readonly zoomToSelection: () => void;
-  /** v65.0: frames an arbitrary world rect (e.g. newly spawned preset artboard). */
-  readonly focusRect: (bounds: Rect) => void;
+  /** v65.0: frames an arbitrary world rect (e.g. newly spawned/duplicated artboard). */
+  readonly focusRect: (bounds: Rect, options?: { readonly animate?: boolean }) => void;
   /**
    * v47: places Assets-library entries onto the canvas — the viewport centre
    * when `atWorld` is omitted (panel button / double-click), the exact world
@@ -1687,7 +1688,8 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
       zoomToViewportCenter: (zoom: number) => zoomAbsoluteRef.current(zoom),
       fitArtboards: () => fitArtboardsRef.current(),
       zoomToSelection: () => zoomToSelectionRef.current(),
-      focusRect: (bounds: Rect) => focusRectRef.current(bounds),
+      focusRect: (bounds: Rect, options?: { readonly animate?: boolean }) =>
+        focusRectRef.current(bounds, options),
       placeAssets: (assetIds, atWorld) => placeAssetsRef.current(assetIds, atWorld),
     }),
     [camera, onCameraChange],
@@ -1698,7 +1700,18 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
   const fitArtboardsRef = useRef<() => void>(() => {});
   const zoomAbsoluteRef = useRef<(zoom: number) => void>(() => {});
   const zoomToSelectionRef = useRef<() => void>(() => {});
-  const focusRectRef = useRef<(bounds: Rect) => void>(() => {});
+  const focusRectRef = useRef<(bounds: Rect, options?: { readonly animate?: boolean }) => void>(
+    () => {},
+  );
+  const focusGlideRafRef = useRef<number | null>(null);
+  const cancelFocusGlide = (): void => {
+    if (focusGlideRafRef.current !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(focusGlideRafRef.current);
+      focusGlideRafRef.current = null;
+    }
+  };
+  const cancelFocusGlideRef = useRef(cancelFocusGlide);
+  cancelFocusGlideRef.current = cancelFocusGlide;
   /** v47: latest-ref for library placements — see the handle bridge below. */
   const placeAssetsRef = useRef<(assetIds: readonly string[], atWorld?: Vec2) => void>(() => {});
   const penRef = useRef<PenSession | null>(null);
@@ -2969,6 +2982,7 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
 
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
+      cancelFocusGlideRef.current();
       // Compose onto the pending camera (not the stale closure one) so
       // consecutive events inside the same frame chain correctly.
       const base = pendingCamera ?? wheelCameraRef.current;
@@ -3038,6 +3052,7 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
         pendingCamera = null;
         wheelCameraChangeRef.current(next);
       }
+      cancelFocusGlideRef.current();
     };
   }, [scheduleImageSettle]);
 
@@ -6879,6 +6894,7 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
       // v52.7: keep the painter's build fast path closed for the whole drag —
       // same contract as wheel pan (see the wheel handler above).
       markImageResampleGesture();
+      cancelFocusGlide();
       onCameraChange(panByScreen(camera, { x: dx, y: dy }));
       return;
     }
@@ -7789,23 +7805,65 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
     );
   };
 
-  const focusRect = (bounds: Rect): void => {
+  const focusRect = (bounds: Rect, options?: { readonly animate?: boolean }): void => {
     const rect = canvasRef.current?.getBoundingClientRect();
     if (rect === undefined || rect.width === 0 || rect.height === 0) return;
-    onCameraChange(
-      fitToRect(
-        bounds,
-        { width: rect.width, height: rect.height },
-        FIT_PADDING,
-        MIN_ZOOM,
-        1,
-      ),
-    );
+    cancelFocusGlide();
+    const viewport = { width: rect.width, height: rect.height };
+    const target = fitToRect(bounds, viewport, FIT_PADDING, MIN_ZOOM, 1);
+    const start = wheelCameraRef.current;
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const alreadyClose =
+      Math.abs(start.x - target.x) <= 0.5 &&
+      Math.abs(start.y - target.y) <= 0.5 &&
+      Math.abs(start.zoom - target.zoom) <= 0.002;
+    if (
+      options?.animate !== true ||
+      reducedMotion ||
+      alreadyClose ||
+      typeof window === 'undefined' ||
+      typeof window.requestAnimationFrame !== 'function' ||
+      typeof performance === 'undefined'
+    ) {
+      wheelCameraChangeRef.current(target);
+      return;
+    }
+
+    const durationMs = 260;
+    const startedAt = performance.now();
+    const step = (now: number): void => {
+      const elapsed = Math.max(0, now - startedAt);
+      const raw = Math.min(1, elapsed / durationMs);
+      // Cubic ease-out: quick gentle takeoff, velvety deceleration into target.
+      const eased = 1 - Math.pow(1 - raw, 3);
+      if (raw >= 1) {
+        focusGlideRafRef.current = null;
+        wheelCameraChangeRef.current(target);
+        scheduleImageSettle();
+        return;
+      }
+      markImageResampleGesture();
+      wheelCameraChangeRef.current(interpolateCamera(start, target, viewport, eased));
+      focusGlideRafRef.current = window.requestAnimationFrame(step);
+    };
+    focusGlideRafRef.current = window.requestAnimationFrame(step);
   };
 
-  fitArtboardsRef.current = zoomFit;
-  zoomAbsoluteRef.current = zoomAbsolute;
-  zoomToSelectionRef.current = zoomToSelection;
+  fitArtboardsRef.current = () => {
+    cancelFocusGlide();
+    zoomFit();
+  };
+  zoomAbsoluteRef.current = (zoom: number) => {
+    cancelFocusGlide();
+    zoomAbsolute(zoom);
+  };
+  zoomToSelectionRef.current = () => {
+    cancelFocusGlide();
+    zoomToSelection();
+  };
   focusRectRef.current = focusRect;
 
   /** Background section shared by both canvas menus (radio-checked). */

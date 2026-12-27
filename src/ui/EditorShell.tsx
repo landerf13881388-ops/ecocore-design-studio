@@ -96,6 +96,7 @@ import {
   transformRect,
   ungroupSelection,
   union,
+  worldBoundsOfMany,
   worldMatrix,
   type Rect,
 } from '../engine';
@@ -3556,12 +3557,15 @@ export function EditorShell({
       const added = store.add(frame, store.rootId, undefined, `Add ${name}`);
       setSelection([added.id]);
       setTool('select');
-      canvasStageRef.current?.focusRect({
-        x: pos.x,
-        y: pos.y,
-        width: preset.width,
-        height: preset.height,
-      });
+      canvasStageRef.current?.focusRect(
+        {
+          x: pos.x,
+          y: pos.y,
+          width: preset.width,
+          height: preset.height,
+        },
+        { animate: true },
+      );
     },
     [artboards, camera.x, camera.y, camera.zoom, store],
   );
@@ -3846,6 +3850,21 @@ export function EditorShell({
     [selection, store],
   );
 
+  const focusArtboardsIfAny = useCallback(
+    (ids: readonly NodeId[]) => {
+      const boardIds = ids.filter((id) => {
+        const node = store.getNode(id);
+        return node?.type === 'frame' && node.isArtboard === true;
+      });
+      if (boardIds.length === 0) return;
+      const bounds = worldBoundsOfMany(store.nodes, boardIds);
+      if (bounds !== null) {
+        canvasStageRef.current?.focusRect(bounds, { animate: true });
+      }
+    },
+    [store],
+  );
+
   const duplicateSelected = useCallback(() => {
     if (selection.length === 0) return;
     const roots = topLevelIds(store.nodes, selection);
@@ -3867,8 +3886,11 @@ export function EditorShell({
       // (width + fixed gap, same row), everything else keeps the +16/+16.
       copies = duplicateRoots(store, selection);
     });
-    if (copies.length > 0) setSelection(copies);
-  }, [artboards, selection, store]);
+    if (copies.length > 0) {
+      setSelection(copies);
+      focusArtboardsIfAny(copies);
+    }
+  }, [artboards, focusArtboardsIfAny, selection, store]);
 
   /** Layers-panel Duplicate: copies the exact row under its own parent. */
   const duplicateNodeInPlace = useCallback(
@@ -3879,9 +3901,12 @@ export function EditorShell({
       store.transact('Duplicate', () => {
         copies = duplicateNodesInPlace(store, [id]);
       });
-      if (copies.length > 0) setSelection(copies);
+      if (copies.length > 0) {
+        setSelection(copies);
+        focusArtboardsIfAny(copies);
+      }
     },
-    [store],
+    [focusArtboardsIfAny, store],
   );
 
   const groupSelected = useCallback(() => {
@@ -4086,9 +4111,10 @@ export function EditorShell({
       if (copies.length > 0) {
         clip.pastes += 1;
         setSelection(copies);
+        if (at === undefined) focusArtboardsIfAny(copies);
       }
     },
-    [artboards, selection, store],
+    [artboards, focusArtboardsIfAny, selection, store],
   );
 
   /** v38.2 — Ctrl+A: the document's content becomes the selection, sheets stay out. */

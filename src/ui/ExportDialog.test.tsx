@@ -211,4 +211,62 @@ describe('Export dialog — the Figma flow', () => {
     expect(container.textContent).toContain('Loose.png');
     expect(container.querySelector('.export-board-switch')).toBeNull();
   });
+
+  it('allows setting independent custom export filenames in multi-select without mutating layer names', async () => {
+    const { store, artboards } = buildStore();
+    renderDialog(store, artboards, [SQUARE, CIRCLE]);
+    await act(async () => {});
+
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    const squareInput = container.querySelector<HTMLInputElement>('input[aria-label="File name: Square"]');
+    const circleInput = container.querySelector<HTMLInputElement>('input[aria-label="File name: Circle"]');
+    if (squareInput === null || circleInput === null) {
+      throw new Error('Per-target filename inputs not rendered');
+    }
+
+    await act(async () => {
+      setter?.call(squareInput, 'hero-card');
+      squareInput.dispatchEvent(new Event('input', { bubbles: true }));
+      setter?.call(circleInput, 'avatar-badge');
+      circleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    expect(container.textContent).toContain('hero-card.png');
+    expect(container.textContent).toContain('avatar-badge.png');
+    expect(container.textContent).not.toContain('Square.png');
+    expect(store.require(SQUARE).name).toBe('Square');
+    expect(store.require(CIRCLE).name).toBe('Circle');
+
+    // Resetting Square restores its original name while keeping Circle's custom name.
+    const resetSquare = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Reset to layer name: Square"]',
+    );
+    if (resetSquare === null) throw new Error('Reset button not rendered');
+    await act(async () => resetSquare.click());
+
+    expect(container.textContent).toContain('Square.png');
+    expect(container.textContent).toContain('avatar-badge.png');
+  });
+
+  it('supports custom filename for a single artboard and falls back when cleared', async () => {
+    const { store, artboards } = buildStore();
+    renderDialog(store, artboards, [BOARD]);
+    await act(async () => {});
+
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    const boardInput = container.querySelector<HTMLInputElement>('input[aria-label="File name: Board"]');
+    if (boardInput === null) throw new Error('Board filename input not rendered');
+
+    await act(async () => {
+      setter?.call(boardInput, 'landing-desktop');
+      boardInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(container.textContent).toContain('landing-desktop.png');
+
+    await act(async () => {
+      setter?.call(boardInput, '   ');
+      boardInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(container.textContent).toContain('Board.png');
+  });
 });

@@ -72,6 +72,9 @@ export interface WorkspaceCopy {
   readonly exportRendering: string;
   readonly exportAction: string;
   readonly exportExporting: string;
+  readonly exportFileName: string;
+  readonly exportFileNames: string;
+  readonly exportResetName: string;
 }
 
 const EN_WS: WorkspaceCopy = {
@@ -146,6 +149,9 @@ const EN_WS: WorkspaceCopy = {
   exportRendering: 'Rendering…',
   exportAction: 'Export',
   exportExporting: 'Exporting…',
+  exportFileName: 'File name',
+  exportFileNames: 'Export names',
+  exportResetName: 'Reset to layer name',
 };
 
 const FA_WS: WorkspaceCopy = {
@@ -220,6 +226,9 @@ const FA_WS: WorkspaceCopy = {
   exportRendering: 'در حال رندر…',
   exportAction: 'خروجی',
   exportExporting: 'در حال خروجی گرفتن…',
+  exportFileName: 'نام فایل',
+  exportFileNames: 'نام فایل‌های خروجی',
+  exportResetName: 'بازنشانی به نام لایه',
 };
 
 const AR_WS: WorkspaceCopy = {
@@ -294,6 +303,9 @@ const AR_WS: WorkspaceCopy = {
   exportRendering: 'جارٍ المعالجة…',
   exportAction: 'تصدير',
   exportExporting: 'جارٍ التصدير…',
+  exportFileName: 'اسم الملف',
+  exportFileNames: 'أسماء ملفات التصدير',
+  exportResetName: 'إعادة التعيين لاسم الطبقة',
 };
 
 const ZH_WS: WorkspaceCopy = {
@@ -368,6 +380,9 @@ const ZH_WS: WorkspaceCopy = {
   exportRendering: '渲染中…',
   exportAction: '导出',
   exportExporting: '导出中…',
+  exportFileName: '文件名',
+  exportFileNames: '导出文件名',
+  exportResetName: '恢复图层名称',
 };
 
 const KO_WS: WorkspaceCopy = {
@@ -442,6 +457,9 @@ const KO_WS: WorkspaceCopy = {
   exportRendering: '렌더링 중…',
   exportAction: '내보내기',
   exportExporting: '내보내는 중…',
+  exportFileName: '파일 이름',
+  exportFileNames: '내보내기 파일 이름',
+  exportResetName: '레이어 이름으로 재설정',
 };
 
 const RU_WS: WorkspaceCopy = {
@@ -516,6 +534,9 @@ const RU_WS: WorkspaceCopy = {
   exportRendering: 'Рендер…',
   exportAction: 'Экспорт',
   exportExporting: 'Экспорт…',
+  exportFileName: 'Имя файла',
+  exportFileNames: 'Имена файлов экспорта',
+  exportResetName: 'Сбросить к имени слоя',
 };
 
 export const WORKSPACE_COPY: Readonly<Record<AppLanguage, WorkspaceCopy>> = {

@@ -152,3 +152,111 @@ describe('placeRows', () => {
     expect(kids('f')).toEqual(['a', 'b', 'c', 'd']);
   });
 });
+
+describe('cross-artboard coordinate transfer', () => {
+  function seedArtboards(): void {
+    const root = store.rootId;
+    store.add(
+      createFrame({
+        id: 'desk',
+        name: 'Desktop',
+        isArtboard: true,
+        position: { x: 0, y: 0 },
+        size: { width: 1440, height: 900 },
+      }),
+      root,
+    );
+    store.add(
+      createFrame({
+        id: 'mob',
+        name: 'Mobile',
+        isArtboard: true,
+        position: { x: 1600, y: 0 },
+        size: { width: 390, height: 844 },
+      }),
+      root,
+    );
+  }
+
+  it('keeps relative offset when it fits inside the destination artboard', () => {
+    seedArtboards();
+    store.add(
+      createRect({ id: 'btn', position: { x: 50, y: 60 }, size: { width: 120, height: 48 } }),
+      'desk',
+    );
+    store.transact('Move into Mobile', () =>
+      placeRows(store, 'mob', ['btn'], 0, 'Move into Mobile', { transferAcrossArtboards: true }),
+    );
+    expect(store.require('btn').parent).toBe('mob');
+    expect(store.require('btn').position).toEqual({ x: 50, y: 60 });
+  });
+
+  it('clamps coordinates inside destination artboard when moving from a larger artboard', () => {
+    seedArtboards();
+    store.add(
+      createRect({ id: 'card', position: { x: 900, y: 100 }, size: { width: 200, height: 120 } }),
+      'desk',
+    );
+    const depth = store.getHistory().depth;
+    store.transact('Move into Mobile', () =>
+      placeRows(store, 'mob', ['card'], 0, 'Move into Mobile', { transferAcrossArtboards: true }),
+    );
+    expect(store.require('card').parent).toBe('mob');
+    expect(store.require('card').position).toEqual({ x: 190, y: 100 });
+    expect(store.getHistory().depth).toBe(depth + 1);
+    expect(store.undo()).toBe(true);
+    expect(store.require('card').parent).toBe('desk');
+    expect(store.require('card').position).toEqual({ x: 900, y: 100 });
+  });
+
+  it('centers far-away pasteboard objects inside the destination artboard', () => {
+    seedArtboards();
+    store.add(
+      createRect({ id: 'loose', position: { x: 5000, y: 5000 }, size: { width: 100, height: 80 } }),
+      store.rootId,
+    );
+    store.transact('Move into Mobile', () =>
+      placeRows(store, 'mob', ['loose'], 0, 'Move into Mobile', { transferAcrossArtboards: true }),
+    );
+    expect(store.require('loose').parent).toBe('mob');
+    expect(store.require('loose').position).toEqual({ x: 145, y: 382 });
+  });
+
+  it('keeps multi-select relative spacing when transferring a group of layers', () => {
+    seedArtboards();
+    store.add(
+      createRect({ id: 'r1', position: { x: 800, y: 100 }, size: { width: 100, height: 50 } }),
+      'desk',
+    );
+    store.add(
+      createRect({ id: 'r2', position: { x: 920, y: 130 }, size: { width: 100, height: 50 } }),
+      'desk',
+    );
+    store.transact('Move into Mobile', () =>
+      placeRows(store, 'mob', ['r1', 'r2'], 0, 'Move into Mobile', {
+        transferAcrossArtboards: true,
+      }),
+    );
+    const p1 = store.require('r1').position;
+    const p2 = store.require('r2').position;
+    expect(p1).toEqual({ x: 170, y: 100 });
+    expect(p2).toEqual({ x: 290, y: 130 });
+  });
+
+  it('keeps world position when moving between containers inside the same artboard', () => {
+    seedArtboards();
+    store.add(
+      createFrame({ id: 'inner', position: { x: 200, y: 150 }, size: { width: 400, height: 300 } }),
+      'desk',
+    );
+    store.add(
+      createRect({ id: 'item', position: { x: 240, y: 190 }, size: { width: 80, height: 40 } }),
+      'desk',
+    );
+    store.transact('Move into inner', () =>
+      placeRows(store, 'inner', ['item'], 0, 'Move into inner', { transferAcrossArtboards: true }),
+    );
+    expect(store.require('item').parent).toBe('inner');
+    expect(store.require('item').position).toEqual({ x: 40, y: 40 });
+  });
+});
