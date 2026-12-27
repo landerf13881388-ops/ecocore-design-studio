@@ -3761,6 +3761,24 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
               type: 'boolean',
               description: 'In connected mode, also remove enclosed background islands matching edge colors.',
             },
+            effect: {
+              type: 'string',
+              enum: ['cutout', 'keep-background', 'mask', 'blur-bg', 'bw-bg', 'sticker'],
+              description:
+                'Output effect derived from the subject mask: "cutout" (remove background, default), "keep-background" (remove subject and keep background only), "mask" (white silhouette alpha matte), "blur-bg" (portrait depth blur on background), "bw-bg" (color pop — B&W background), or "sticker" (cutout with colored die-cut outline border).',
+            },
+            bgBlur: {
+              type: 'number',
+              description: '0..100 blur strength when effect is "blur-bg" (default 55).',
+            },
+            outlineSize: {
+              type: 'number',
+              description: '2..28 px border thickness when effect is "sticker" (default 12).',
+            },
+            outlineColor: {
+              type: 'string',
+              description: 'Hex outline color when effect is "sticker" (default "#ffffff").',
+            },
           },
         },
       },
@@ -3821,6 +3839,22 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
         const engine: BgRemovalEngine = explicitEngine ?? 'smart';
         const rawMode = asString(args.mode)?.toLowerCase();
         const mode: BgRemovalMode = rawMode === 'global' ? 'global' : 'connected';
+        const rawEffect = asString(args.effect)?.toLowerCase();
+        const effect: 'cutout' | 'keep-background' | 'mask' | 'blur-bg' | 'bw-bg' | 'sticker' =
+          rawEffect === 'keep-background' ||
+          rawEffect === 'mask' ||
+          rawEffect === 'blur-bg' ||
+          rawEffect === 'bw-bg' ||
+          rawEffect === 'sticker'
+            ? rawEffect
+            : 'cutout';
+        const bgBlur = clamp(asNumber(args.bgBlur) ?? 55, 0, 100);
+        const outlineSize = Math.round(clamp(asNumber(args.outlineSize) ?? 12, 2, 28));
+        const rawOutlineColor = asString(args.outlineColor);
+        const outlineColor =
+          rawOutlineColor && /^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(rawOutlineColor.trim())
+            ? rawOutlineColor.trim()
+            : '#ffffff';
 
         const state: ImageEditState = {
           ...DEFAULT_IMAGE_EDIT_STATE,
@@ -3835,12 +3869,29 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
             feather: clamp(asNumber(args.feather) ?? DEFAULT_BG_REMOVAL_STATE.feather, 0, 6),
             defringe: clamp(asNumber(args.defringe) ?? DEFAULT_BG_REMOVAL_STATE.defringe, 0, 100),
             removeInnerHoles: asBool(args.removeInnerHoles) ?? false,
+            effect,
+            bgBlur,
+            outlineSize,
+            outlineColor,
           },
         };
 
+        const effectLabel =
+          effect === 'keep-background'
+            ? 'Remove Subject'
+            : effect === 'mask'
+              ? 'Subject Mask'
+              : effect === 'blur-bg'
+                ? 'Blur Background'
+                : effect === 'bw-bg'
+                  ? 'B&W Background'
+                  : effect === 'sticker'
+                    ? 'Sticker Outline'
+                    : 'Remove Background';
+
         const result = await ctx.bridge.editImageLayer({
           nodeId: target.nodeId,
-          label: engine === 'smart' ? 'EcoBot: Remove Background (Smart)' : 'EcoBot: Remove Background',
+          label: `EcoBot: ${effectLabel}${engine === 'smart' ? ' (Smart)' : ''}`,
           state,
           useSmartBg: engine === 'smart',
           outputFormat: 'png',
@@ -3870,11 +3921,12 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
         return okResult(
           callId,
           'remove_image_background',
-          `Removed background from "${nodeName}" using ${engine === 'smart' ? 'Smart Subject' : 'Color Key'} (${result.width}×${result.height} PNG).`,
+          `Applied ${effectLabel} to "${nodeName}" using ${engine === 'smart' ? 'Smart Subject' : 'Color Key'} (${result.width}×${result.height} PNG).`,
           {
             nodeId: target.nodeId,
             engine,
             mode,
+            effect,
             width: result.width,
             height: result.height,
             mime: result.mime,

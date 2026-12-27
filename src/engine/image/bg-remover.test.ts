@@ -269,4 +269,95 @@ describe('zero-model Background Remover engine', () => {
     expect(ws.alpha[0]).toBe(0);
     expect(ws.alpha[2 * w + 2]).toBe(255);
   });
+
+  it('supports keep-background, mask, bw-bg, blur-bg, and sticker cutout effects', () => {
+    const w = 16;
+    const h = 16;
+    const makeImage = () => {
+      const buf = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+          const i = (y * w + x) * 4;
+          const isChecker = (x + y) % 2 === 0;
+          // Bright saturated background (red/blue checkerboard so blur & grayscale clearly change it)
+          buf[i] = isChecker ? 240 : 20;
+          buf[i + 1] = 30;
+          buf[i + 2] = isChecker ? 20 : 240;
+          buf[i + 3] = 255;
+        }
+      }
+      // Solid bright green subject square at center [6..9, 6..9]
+      for (let y = 6; y <= 9; y += 1) {
+        for (let x = 6; x <= 9; x += 1) {
+          const i = (y * w + x) * 4;
+          buf[i] = 20;
+          buf[i + 1] = 220;
+          buf[i + 2] = 40;
+          buf[i + 3] = 255;
+        }
+      }
+      return buf;
+    };
+
+    const mask = new Uint8Array(w * h);
+    for (let y = 6; y <= 9; y += 1) {
+      for (let x = 6; x <= 9; x += 1) {
+        mask[y * w + x] = 255;
+      }
+    }
+
+    const baseState = {
+      ...DEFAULT_BG_REMOVAL_STATE,
+      enabled: true,
+      engine: 'smart' as const,
+      edgeShift: 0,
+      feather: 0,
+    };
+
+    // 1. keep-background: subject becomes transparent, background stays opaque
+    const keepBg = makeImage();
+    applyBackgroundRemoval(keepBg, w, h, { ...baseState, effect: 'keep-background' }, undefined, false, mask);
+    expect(keepBg[(7 * w + 7) * 4 + 3]).toBe(0);
+    expect(keepBg[3]).toBe(255);
+
+    // 2. mask: pure white silhouette on transparent background
+    const sil = makeImage();
+    applyBackgroundRemoval(sil, w, h, { ...baseState, effect: 'mask' }, undefined, false, mask);
+    const si = (7 * w + 7) * 4;
+    expect([sil[si], sil[si + 1], sil[si + 2], sil[si + 3]]).toEqual([255, 255, 255, 255]);
+    expect(sil[3]).toBe(0);
+
+    // 3. bw-bg: subject keeps full color, background turns grayscale (R==G==B)
+    const pop = makeImage();
+    applyBackgroundRemoval(pop, w, h, { ...baseState, effect: 'bw-bg' }, undefined, false, mask);
+    expect(pop[(7 * w + 7) * 4 + 1]).toBe(220);
+    expect(pop[0]).toBe(pop[1]);
+    expect(pop[1]).toBe(pop[2]);
+    expect(pop[3]).toBe(255);
+
+    // 4. blur-bg: subject stays crisp green while background softens significantly
+    const blurred = makeImage();
+    applyBackgroundRemoval(blurred, w, h, { ...baseState, effect: 'blur-bg', bgBlur: 75 }, undefined, false, mask);
+    expect(blurred[(7 * w + 7) * 4 + 1]).toBe(220);
+    expect(blurred[0]).toBeLessThan(200);
+    expect(blurred[3]).toBe(255);
+
+    // 5. sticker: adds opaque colored border around the subject while far corner stays transparent
+    const sticker = makeImage();
+    applyBackgroundRemoval(
+      sticker,
+      w,
+      h,
+      { ...baseState, effect: 'sticker', outlineSize: 4, outlineColor: '#ff00aa' },
+      undefined,
+      false,
+      mask,
+    );
+    const borderIdx = (5 * w + 7) * 4; // 1px outside subject square
+    expect(sticker[borderIdx + 3]).toBe(255);
+    expect(sticker[borderIdx]).toBe(255);
+    expect(sticker[borderIdx + 1]).toBe(0);
+    expect(sticker[borderIdx + 2]).toBe(170);
+    expect(sticker[3]).toBe(0); // far corner transparent
+  });
 });

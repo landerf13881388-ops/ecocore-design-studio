@@ -43,7 +43,7 @@ describe('SettingsDialog', () => {
     unmount(root, container);
   });
 
-  it('opens on the Theme section while placing General first in the left rail', () => {
+  it('opens on the General section placed first in the left rail', () => {
     const { container, root } = mount();
     const tabs = [...container.querySelectorAll('[role="tab"]')];
     expect(tabs.map((tab) => tab.textContent)).toEqual([
@@ -55,10 +55,12 @@ describe('SettingsDialog', () => {
       'Shortcuts',
       'About',
     ]);
-    expect(container.querySelector('[data-testid="settings-tab-theme"]')?.getAttribute('aria-selected')).toBe(
+    expect(container.querySelector('[data-testid="settings-tab-general"]')?.getAttribute('aria-selected')).toBe(
       'true',
     );
-    expect(container.textContent).toContain('Theme');
+    expect(container.querySelector('[data-testid="settings-tab-theme"]')?.getAttribute('aria-selected')).toBe(
+      'false',
+    );
     unmount(root, container);
   });
 
@@ -249,8 +251,11 @@ describe('SettingsDialog', () => {
     unmount(root, container);
   });
 
-  it('hosts the Canvas group INSIDE the Theme page (not a standalone tab)', () => {
+  it('hosts the Canvas group INSIDE the Theme page (not a standalone tab)', async () => {
     const { container, root } = mount();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="settings-tab-theme"]')?.click();
+    });
     const panel = container.querySelector('[data-testid="settings-panel"]');
     const text = panel?.textContent ?? '';
     // Both groups render on the Theme page, in this order.
@@ -263,9 +268,12 @@ describe('SettingsDialog', () => {
     unmount(root, container);
   });
 
-  it('renders all four theme cards and marks the active one', () => {
+  it('renders all four theme cards and marks the active one', async () => {
     window.localStorage.setItem('ecocore.app-theme', 'dark-soft');
     const { container, root } = mount();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="settings-tab-theme"]')?.click();
+    });
     for (const id of ['dark-bw', 'dark-neutral', 'dark-soft', 'light']) {
       const card = container.querySelector<HTMLButtonElement>(`[data-testid="theme-${id}"]`);
       expect(card, id).not.toBeNull();
@@ -281,6 +289,9 @@ describe('SettingsDialog', () => {
 
   it('applies and persists a theme immediately on click', async () => {
     const { container, root } = mount();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="settings-tab-theme"]')?.click();
+    });
 
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="theme-dark-neutral"]')?.click();
@@ -323,6 +334,9 @@ describe('SettingsDialog', () => {
 
   it('lists the canvas backgrounds and switches them live through the broadcast', async () => {
     const { container, root } = mount();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="settings-tab-theme"]')?.click();
+    });
 
     // Canvas cards are the third sub-group of the Theme page — visible directly.
     for (const id of ['violet-night', 'modern-black', 'absolute-black', 'white']) {

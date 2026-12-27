@@ -101,6 +101,16 @@ export interface ImageEditorCopy {
   readonly bgSmartConsentConfirm: string;
   readonly bgSmartConsentCancel: string;
   readonly bgSmartCancelRun: string;
+  readonly bgEffectTitle: string;
+  readonly bgEffectCutout: string;
+  readonly bgEffectKeepBg: string;
+  readonly bgEffectMask: string;
+  readonly bgEffectBlurBg: string;
+  readonly bgEffectBwBg: string;
+  readonly bgEffectSticker: string;
+  readonly bgBlurStrength: string;
+  readonly bgOutlineSize: string;
+  readonly bgOutlineColor: string;
   readonly loadingImageHint: string;
   readonly bgInnerHoles: string;
   readonly bgTolerance: string;
@@ -230,6 +240,16 @@ const EN: ImageEditorCopy = {
   bgSmartConsentConfirm: 'Download & Remove',
   bgSmartConsentCancel: 'Use Color Key',
   bgSmartCancelRun: 'Cancel',
+  bgEffectTitle: 'Output Effect',
+  bgEffectCutout: 'Cutout',
+  bgEffectKeepBg: 'Keep BG',
+  bgEffectMask: 'Mask',
+  bgEffectBlurBg: 'Blur BG',
+  bgEffectBwBg: 'B&W BG',
+  bgEffectSticker: 'Sticker',
+  bgBlurStrength: 'Background blur',
+  bgOutlineSize: 'Outline width',
+  bgOutlineColor: 'Outline color',
   loadingImageHint: 'Preparing high-speed preview canvas…',
   bgInnerHoles: 'Remove inner holes',
   bgTolerance: 'Tolerance',
@@ -380,6 +400,16 @@ const FA: ImageEditorCopy = {
   bgSmartConsentConfirm: 'دانلود و حذف پس‌زمینه',
   bgSmartConsentCancel: 'استفاده از رنگ ثابت',
   bgSmartCancelRun: 'انصراف',
+  bgEffectTitle: 'حالت خروجی',
+  bgEffectCutout: 'حذف پس‌زمینه',
+  bgEffectKeepBg: 'حفظ پس‌زمینه',
+  bgEffectMask: 'ماسک سیلوئت',
+  bgEffectBlurBg: 'بلور پس‌زمینه',
+  bgEffectBwBg: 'بک‌گراند B&W',
+  bgEffectSticker: 'استیکر',
+  bgBlurStrength: 'شدت بلور پس‌زمینه',
+  bgOutlineSize: 'ضخامت دورخط',
+  bgOutlineColor: 'رنگ دورخط',
   loadingImageHint: 'در حال آماده‌سازی پیش‌نمایش سریع تصویر…',
   bgInnerHoles: 'حذف بخش‌های داخلی هم‌رنگ',
   bgTolerance: 'حساسیت رنگ',
@@ -530,6 +560,16 @@ const AR: ImageEditorCopy = {
   bgSmartConsentConfirm: 'تنزيل وإزالة الخلفية',
   bgSmartConsentCancel: 'استخدام لون ثابت',
   bgSmartCancelRun: 'إلغاء',
+  bgEffectTitle: 'تأثير الإخراج',
+  bgEffectCutout: 'عزل العنصر',
+  bgEffectKeepBg: 'إبقاء الخلفية',
+  bgEffectMask: 'قناع',
+  bgEffectBlurBg: 'ضبابية الخلفية',
+  bgEffectBwBg: 'خلفية رمادية',
+  bgEffectSticker: 'ملصق',
+  bgBlurStrength: 'قوة التمويه',
+  bgOutlineSize: 'سماكة الإطار',
+  bgOutlineColor: 'لون الإطار',
   loadingImageHint: 'جارٍ تجهيز مساحة المعاينة السريعة…',
   bgInnerHoles: 'إزالة الفتحات الداخلية',
   bgTolerance: 'التسامح اللوني',
@@ -680,6 +720,16 @@ const ZH: ImageEditorCopy = {
   bgSmartConsentConfirm: '下载并移除背景',
   bgSmartConsentCancel: '改用纯色抠图',
   bgSmartCancelRun: '取消',
+  bgEffectTitle: '输出效果',
+  bgEffectCutout: '抠出主体',
+  bgEffectKeepBg: '保留背景',
+  bgEffectMask: '蒙版轮廓',
+  bgEffectBlurBg: '背景虚化',
+  bgEffectBwBg: '黑白背景',
+  bgEffectSticker: '贴纸描边',
+  bgBlurStrength: '背景虚化强度',
+  bgOutlineSize: '描边宽度',
+  bgOutlineColor: '描边颜色',
   loadingImageHint: '正在准备高速预览画布…',
   bgInnerHoles: '移除内部同色孔洞',
   bgTolerance: '容差',
@@ -830,6 +880,16 @@ const KO: ImageEditorCopy = {
   bgSmartConsentConfirm: '다운로드 및 제거',
   bgSmartConsentCancel: '색상 키잉 사용',
   bgSmartCancelRun: '취소',
+  bgEffectTitle: '출력 효과',
+  bgEffectCutout: '배경 제거',
+  bgEffectKeepBg: '배경만 남기기',
+  bgEffectMask: '마스크',
+  bgEffectBlurBg: '배경 흐림',
+  bgEffectBwBg: '흑백 배경',
+  bgEffectSticker: '스티커',
+  bgBlurStrength: '배경 흐림 강도',
+  bgOutlineSize: '테두리 두께',
+  bgOutlineColor: '테두리 색상',
   loadingImageHint: '고속 미리보기 캔버스를 준비하는 중…',
   bgInnerHoles: '내부 구멍도 제거',
   bgTolerance: '허용 오차',
@@ -980,6 +1040,16 @@ const RU: ImageEditorCopy = {
   bgSmartConsentConfirm: 'Скачать и удалить',
   bgSmartConsentCancel: 'По цвету',
   bgSmartCancelRun: 'Отмена',
+  bgEffectTitle: 'Эффект',
+  bgEffectCutout: 'Вырез',
+  bgEffectKeepBg: 'Только фон',
+  bgEffectMask: 'Маска',
+  bgEffectBlurBg: 'Размытый фон',
+  bgEffectBwBg: 'Ч/Б фон',
+  bgEffectSticker: 'Стикер',
+  bgBlurStrength: 'Размытие фона',
+  bgOutlineSize: 'Толщина контура',
+  bgOutlineColor: 'Цвет контура',
   loadingImageHint: 'Подготовка быстрого предпросмотра…',
   bgInnerHoles: 'Убирать внутренние просветы',
   bgTolerance: 'Допуск',

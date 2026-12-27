@@ -4,6 +4,8 @@
  * and allows instant cancellation via worker.terminate().
  */
 
+import { installSmartBgOfflineFetchCache } from './smart-bg-cache';
+
 interface SmartBgWorkerRequest {
   readonly id: number;
   readonly blob: Blob;
@@ -20,6 +22,7 @@ self.onmessage = async (event: MessageEvent<SmartBgWorkerRequest>) => {
     (self as unknown as { postMessage: (m: SmartBgWorkerResponse) => void }).postMessage(msg);
   };
 
+  const restoreFetch = installSmartBgOfflineFetchCache();
   try {
     post({ id, type: 'progress', phase: 'loading', percent: 6 });
     const mod = await import('@imgly/background-removal');
@@ -60,5 +63,7 @@ self.onmessage = async (event: MessageEvent<SmartBgWorkerRequest>) => {
       type: 'error',
       message,
     });
+  } finally {
+    restoreFetch();
   }
 };

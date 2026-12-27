@@ -7,6 +7,13 @@
  * - Tracks one-time download completion locally so future runs skip the consent prompt.
  */
 
+import {
+  hasPersistedSmartBgAssets,
+  installSmartBgOfflineFetchCache,
+} from './smart-bg-cache';
+
+export { hasPersistedSmartBgAssets };
+
 export interface SmartBgProgress {
   readonly phase: 'loading' | 'processing';
   readonly percent: number;
@@ -316,22 +323,28 @@ export async function runSmartBackgroundRemoval(
     throw new Error('Smart background removal engine could not be initialized.');
   }
 
-  const resultBlob = await removeBackground(preparedBlob, {
-    model: 'isnet_fp16',
-    output: {
-      format: 'image/png',
-      quality: 1,
-    },
-    progress: (key: string, current: number, total: number) => {
-      if (signal?.aborted) return;
-      const ratio = total > 0 ? Math.min(1, Math.max(0, current / total)) : 0;
-      const isCompute = key.toLowerCase().includes('compute') || key.toLowerCase().includes('infer');
-      onProgress?.({
-        phase: isCompute ? 'processing' : 'loading',
-        percent: Math.round(ratio * 100),
-      });
-    },
-  });
+  const restoreFetch = installSmartBgOfflineFetchCache();
+  let resultBlob: Blob;
+  try {
+    resultBlob = await removeBackground(preparedBlob, {
+      model: 'isnet_fp16',
+      output: {
+        format: 'image/png',
+        quality: 1,
+      },
+      progress: (key: string, current: number, total: number) => {
+        if (signal?.aborted) return;
+        const ratio = total > 0 ? Math.min(1, Math.max(0, current / total)) : 0;
+        const isCompute = key.toLowerCase().includes('compute') || key.toLowerCase().includes('infer');
+        onProgress?.({
+          phase: isCompute ? 'processing' : 'loading',
+          percent: Math.round(ratio * 100),
+        });
+      },
+    });
+  } finally {
+    restoreFetch();
+  }
 
   if (signal?.aborted) throw createAbortError();
   if (!resultBlob || resultBlob.size === 0) {

@@ -575,8 +575,8 @@ export function EditorShell({
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialSection, setSettingsInitialSection] =
-    useState<SettingsSectionId>('theme');
-  const openSettingsSection = useCallback((section: SettingsSectionId = 'theme') => {
+    useState<SettingsSectionId>('general');
+  const openSettingsSection = useCallback((section: SettingsSectionId = 'general') => {
     setSettingsInitialSection(section);
     setSettingsOpen(true);
   }, []);
@@ -2846,8 +2846,10 @@ export function EditorShell({
 
             let errorText: string;
             if (isBrowserOffline) {
-              errorText =
-                'Smart Subject could not download the model because this device is offline. Reconnect to the internet or ask to use engine: "color".';
+              const cachedOnDisk = await smartModule.hasPersistedSmartBgAssets().catch(() => false);
+              errorText = cachedOnDisk
+                ? `Smart Subject failed while loading offline cached resources (${rawMsg}). Retry once or switch to engine: "color".`
+                : 'Smart Subject model files are not yet saved in persistent offline cache on this device. Reconnect once to save them permanently for offline use, or ask to use engine: "color".';
             } else if (isTimeout) {
               errorText = `Smart Subject timed out: ${rawMsg} Retry once more or use engine: "color".`;
             } else if (isNetworkError) {
@@ -3406,7 +3408,7 @@ export function EditorShell({
         event.key === ','
       ) {
         event.preventDefault();
-        setSettingsInitialSection('theme');
+        setSettingsInitialSection('general');
         setSettingsOpen((open) => !open);
       }
     };
@@ -6018,7 +6020,7 @@ export function EditorShell({
         group: editGroup,
         shortcut: 'Ctrl+,',
         enabled: true,
-        run: () => openSettingsSection('theme'),
+        run: () => openSettingsSection('general'),
       },
       {
         id: 'edit.ecobot-settings',

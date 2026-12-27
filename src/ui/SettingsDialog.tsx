@@ -10,6 +10,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { PRODUCT_DISPLAY_NAME } from '../app/product';
+import appIconUrl from './assets/app-icon.png';
 import {
   UPDATE_AVAILABLE_EVENT,
   broadcastAvailableUpdate,
@@ -164,7 +165,7 @@ const SHORTCUT_REFERENCE: readonly ShortcutEntry[] = [
   { group: 'EcoFlow', action: 'Delete selected nodes / wires', keys: 'Delete / Backspace' },
 ];
 
-export function SettingsDialog({ open, initialSection = 'theme', onClose }: SettingsDialogProps) {
+export function SettingsDialog({ open, initialSection = 'general', onClose }: SettingsDialogProps) {
   const appVersion = readCurrentAppVersion();
   const updateRepository = readUpdateRepository();
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
@@ -896,7 +897,9 @@ export function SettingsDialog({ open, initialSection = 'theme', onClose }: Sett
                 </h3>
                 <p className="settings-group-hint">{t.settings.aboutHint}</p>
                 <div className="about-card">
-                  <span className="about-mark" aria-hidden="true" />
+                  <span className="about-mark has-icon" aria-hidden="true">
+                    <img className="about-mark-img" src={appIconUrl} alt="" decoding="async" />
+                  </span>
                   <div className="about-meta">
                     <span className="about-name">{PRODUCT_DISPLAY_NAME}</span>
                     <span className="about-version">

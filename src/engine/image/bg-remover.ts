@@ -12,6 +12,14 @@ export type BgRemovalMode = 'connected' | 'global';
 
 export type BgRemovalEngine = 'smart' | 'color';
 
+export type BgCutoutEffect =
+  | 'cutout'
+  | 'keep-background'
+  | 'mask'
+  | 'blur-bg'
+  | 'bw-bg'
+  | 'sticker';
+
 export type BgPreviewBackdrop = 'checker' | 'dark' | 'light' | 'green';
 
 export interface NormalizedPoint {
@@ -47,6 +55,14 @@ export interface BgRemovalState {
   readonly extraSeeds: readonly NormalizedPoint[];
   /** Manual Keep/Erase refinement brush strokes (normalized [0,1]). */
   readonly strokes: readonly BgBrushStroke[];
+  /** Output effect derived from the segmented mask (works for Smart Subject & Color Key). */
+  readonly effect?: BgCutoutEffect;
+  /** 0..100 blur strength for 'blur-bg' portrait depth mode (default 55). */
+  readonly bgBlur?: number;
+  /** 2..28 px border thickness for 'sticker' die-cut outline mode (default 12). */
+  readonly outlineSize?: number;
+  /** Hex border color for 'sticker' outline mode (default '#ffffff'). */
+  readonly outlineColor?: string;
 }
 
 export const DEFAULT_BG_REMOVAL_STATE: BgRemovalState = {
@@ -61,6 +77,10 @@ export const DEFAULT_BG_REMOVAL_STATE: BgRemovalState = {
   removeInnerHoles: false,
   extraSeeds: [],
   strokes: [],
+  effect: 'cutout',
+  bgBlur: 55,
+  outlineSize: 12,
+  outlineColor: '#ffffff',
 };
 
 export interface PixelDirtyRect {
@@ -813,9 +833,303 @@ export function refineExternalBgMatte(
   }
 }
 
+function parseHexRgb(hex: string | undefined): [number, number, number] {
+  if (typeof hex !== 'string') return [255, 255, 255];
+  const cleaned = hex.trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3}$/i.test(cleaned)) {
+    const r = parseInt(cleaned[0]! + cleaned[0]!, 16);
+    const g = parseInt(cleaned[1]! + cleaned[1]!, 16);
+    const b = parseInt(cleaned[2]! + cleaned[2]!, 16);
+    return [r, g, b];
+  }
+  if (/^[0-9a-f]{6}$/i.test(cleaned)) {
+    const r = parseInt(cleaned.slice(0, 2), 16);
+    const g = parseInt(cleaned.slice(2, 4), 16);
+    const b = parseInt(cleaned.slice(4, 6), 16);
+    return [r, g, b];
+  }
+  return [255, 255, 255];
+}
+
+function blurRgbaCopy(
+  src: Uint8ClampedArray,
+  width: number,
+  height: number,
+  radius: number,
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(src.length);
+  const tmp = new Uint8ClampedArray(src.length);
+  const r = clampVal(Math.round(radius), 1, 28);
+  const win = r * 2 + 1;
+
+  // Two separable box-blur passes approximate a smooth Gaussian blur in O(W*H).
+  const runH = (inBuf: Uint8ClampedArray, dstBuf: Uint8ClampedArray) => {
+    for (let y = 0; y < height; y += 1) {
+      const row = y * width;
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      let sa = 0;
+      for (let k = -r; k <= r; k += 1) {
+        const x = clampVal(k, 0, width - 1);
+        const idx = (row + x) * 4;
+        sr += inBuf[idx]!;
+        sg += inBuf[idx + 1]!;
+        sb += inBuf[idx + 2]!;
+        sa += inBuf[idx + 3]!;
+      }
+      for (let x = 0; x < width; x += 1) {
+        const outIdx = (row + x) * 4;
+        dstBuf[outIdx] = Math.round(sr / win);
+        dstBuf[outIdx + 1] = Math.round(sg / win);
+        dstBuf[outIdx + 2] = Math.round(sb / win);
+        dstBuf[outIdx + 3] = Math.round(sa / win);
+
+        const xRem = clampVal(x - r, 0, width - 1);
+        const xAdd = clampVal(x + r + 1, 0, width - 1);
+        const remIdx = (row + xRem) * 4;
+        const addIdx = (row + xAdd) * 4;
+        sr += inBuf[addIdx]! - inBuf[remIdx]!;
+        sg += inBuf[addIdx + 1]! - inBuf[remIdx + 1]!;
+        sb += inBuf[addIdx + 2]! - inBuf[remIdx + 2]!;
+        sa += inBuf[addIdx + 3]! - inBuf[remIdx + 3]!;
+      }
+    }
+  };
+
+  const runV = (inBuf: Uint8ClampedArray, dstBuf: Uint8ClampedArray) => {
+    for (let x = 0; x < width; x += 1) {
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      let sa = 0;
+      for (let k = -r; k <= r; k += 1) {
+        const y = clampVal(k, 0, height - 1);
+        const idx = (y * width + x) * 4;
+        sr += inBuf[idx]!;
+        sg += inBuf[idx + 1]!;
+        sb += inBuf[idx + 2]!;
+        sa += inBuf[idx + 3]!;
+      }
+      for (let y = 0; y < height; y += 1) {
+        const outIdx = (y * width + x) * 4;
+        dstBuf[outIdx] = Math.round(sr / win);
+        dstBuf[outIdx + 1] = Math.round(sg / win);
+        dstBuf[outIdx + 2] = Math.round(sb / win);
+        dstBuf[outIdx + 3] = Math.round(sa / win);
+
+        const yRem = clampVal(y - r, 0, height - 1);
+        const yAdd = clampVal(y + r + 1, 0, height - 1);
+        const remIdx = (yRem * width + x) * 4;
+        const addIdx = (yAdd * width + x) * 4;
+        sr += inBuf[addIdx]! - inBuf[remIdx]!;
+        sg += inBuf[addIdx + 1]! - inBuf[remIdx + 1]!;
+        sb += inBuf[addIdx + 2]! - inBuf[remIdx + 2]!;
+        sa += inBuf[addIdx + 3]! - inBuf[remIdx + 3]!;
+      }
+    }
+  };
+
+  runH(src, tmp);
+  runV(tmp, out);
+  runH(out, tmp);
+  runV(tmp, out);
+  return out;
+}
+
+/**
+ * O(W*H) two-pass Chamfer 3x3 distance transform producing a smooth anti-aliased
+ * die-cut sticker outline alpha mask expanded by `radiusPx` around foreground pixels.
+ */
+function buildStickerOutlineAlpha(
+  alpha: Uint8Array,
+  width: number,
+  height: number,
+  radiusPx: number,
+): Uint8Array {
+  const n = width * height;
+  const INF = 1e6;
+  const dist = new Float32Array(n);
+  const DIAG = Math.SQRT2;
+
+  for (let p = 0; p < n; p += 1) {
+    dist[p] = alpha[p]! >= 128 ? 0 : INF;
+  }
+
+  // Forward pass
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width;
+    for (let x = 0; x < width; x += 1) {
+      const p = row + x;
+      let d = dist[p]!;
+      if (d === 0) continue;
+      if (x > 0) d = Math.min(d, dist[p - 1]! + 1);
+      if (y > 0) {
+        d = Math.min(d, dist[p - width]! + 1);
+        if (x > 0) d = Math.min(d, dist[p - width - 1]! + DIAG);
+        if (x + 1 < width) d = Math.min(d, dist[p - width + 1]! + DIAG);
+      }
+      dist[p] = d;
+    }
+  }
+
+  // Backward pass
+  for (let y = height - 1; y >= 0; y -= 1) {
+    const row = y * width;
+    for (let x = width - 1; x >= 0; x -= 1) {
+      const p = row + x;
+      let d = dist[p]!;
+      if (d === 0) continue;
+      if (x + 1 < width) d = Math.min(d, dist[p + 1]! + 1);
+      if (y + 1 < height) {
+        d = Math.min(d, dist[p + width]! + 1);
+        if (x + 1 < width) d = Math.min(d, dist[p + width + 1]! + DIAG);
+        if (x > 0) d = Math.min(d, dist[p + width - 1]! + DIAG);
+      }
+      dist[p] = d;
+    }
+  }
+
+  const out = new Uint8Array(n);
+  const outer = radiusPx + 0.75;
+  const inner = radiusPx - 0.75;
+  const invBand = 1 / (outer - inner);
+  for (let p = 0; p < n; p += 1) {
+    const d = dist[p]!;
+    if (d <= inner) {
+      out[p] = 255;
+    } else if (d < outer) {
+      out[p] = Math.round(smoothstep01((outer - d) * invBand) * 255);
+    }
+  }
+  return out;
+}
+
+/**
+ * Composites any cutout effect derived from the segmented foreground alpha matte:
+ * - 'cutout': transparent background (default, with optional color de-fringe)
+ * - 'keep-background': inverted matte (removes subject, keeps background sharp)
+ * - 'mask': white foreground silhouette on transparent background
+ * - 'blur-bg': portrait depth blur (sharp subject over blurred background)
+ * - 'bw-bg': color pop (color subject over grayscale background)
+ * - 'sticker': die-cut subject with anti-aliased colored outline border
+ */
+export function compositeCutoutEffect(
+  data: Uint8ClampedArray,
+  base: Uint8ClampedArray,
+  width: number,
+  height: number,
+  alpha: Uint8Array,
+  seeds: readonly ColorSeed[],
+  nearestSeed: Uint8Array,
+  state: BgRemovalState,
+): void {
+  const effect: BgCutoutEffect = state.enabled ? (state.effect ?? 'cutout') : 'cutout';
+  const defringeAmt = state.enabled && seeds.length > 0 ? state.defringe : 0;
+  const n = width * height;
+
+  if (effect === 'cutout') {
+    compositeAlphaAndDefringe(data, base, width, height, alpha, seeds, nearestSeed, defringeAmt);
+    return;
+  }
+
+  if (effect === 'keep-background') {
+    const inverted = new Uint8Array(n);
+    for (let p = 0; p < n; p += 1) {
+      inverted[p] = 255 - alpha[p]!;
+    }
+    compositeAlphaAndDefringe(data, base, width, height, inverted, [], nearestSeed, 0);
+    return;
+  }
+
+  if (effect === 'mask') {
+    for (let p = 0; p < n; p += 1) {
+      const i = p * 4;
+      const baseA = base[i + 3]!;
+      data[i] = 255;
+      data[i + 1] = 255;
+      data[i + 2] = 255;
+      data[i + 3] = Math.round((baseA * alpha[p]!) / 255);
+    }
+    return;
+  }
+
+  if (effect === 'bw-bg') {
+    for (let p = 0; p < n; p += 1) {
+      const i = p * 4;
+      const r = base[i]!;
+      const g = base[i + 1]!;
+      const b = base[i + 2]!;
+      const gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const t = alpha[p]! / 255;
+      data[i] = Math.round(gray + (r - gray) * t);
+      data[i + 1] = Math.round(gray + (g - gray) * t);
+      data[i + 2] = Math.round(gray + (b - gray) * t);
+      data[i + 3] = base[i + 3]!;
+    }
+    return;
+  }
+
+  if (effect === 'blur-bg') {
+    const strength = clampVal(state.bgBlur ?? 55, 0, 100);
+    if (strength <= 0.5) {
+      data.set(base);
+      return;
+    }
+    const scaleFactor = Math.max(1, Math.max(width, height) / 800);
+    const radius = clampVal(Math.round((strength / 100) * 14 * scaleFactor), 1, 28);
+    const blurred = blurRgbaCopy(base, width, height, radius);
+    for (let p = 0; p < n; p += 1) {
+      const i = p * 4;
+      const t = alpha[p]! / 255;
+      data[i] = Math.round(blurred[i]! + (base[i]! - blurred[i]!) * t);
+      data[i + 1] = Math.round(blurred[i + 1]! + (base[i + 1]! - blurred[i + 1]!) * t);
+      data[i + 2] = Math.round(blurred[i + 2]! + (base[i + 2]! - blurred[i + 2]!) * t);
+      data[i + 3] = base[i + 3]!;
+    }
+    return;
+  }
+
+  // 'sticker': anti-aliased colored die-cut border behind foreground subject
+  const sizePx = clampVal(state.outlineSize ?? 12, 1, 48);
+  const scaleFactor = Math.max(0.5, Math.max(width, height) / 960);
+  const scaledRadius = Math.max(1.5, Math.min(48, sizePx * scaleFactor));
+  const [or, og, ob] = parseHexRgb(state.outlineColor);
+  const outlineAlpha = buildStickerOutlineAlpha(alpha, width, height, scaledRadius);
+
+  // First prepare de-fringed foreground into a clean copy when needed
+  let fgBuf: Uint8ClampedArray = base;
+  if (defringeAmt > 0) {
+    fgBuf = new Uint8ClampedArray(base.length);
+    compositeAlphaAndDefringe(fgBuf, base, width, height, alpha, seeds, nearestSeed, defringeAmt);
+  }
+
+  for (let p = 0; p < n; p += 1) {
+    const i = p * 4;
+    const baseA = base[i + 3]! / 255;
+    const fgA = (alpha[p]! / 255) * baseA;
+    const bgA = outlineAlpha[p]! / 255;
+    const outA = fgA + bgA * (1 - fgA);
+    if (outA <= 1e-4) {
+      data[i] = 0;
+      data[i + 1] = 0;
+      data[i + 2] = 0;
+      data[i + 3] = 0;
+      continue;
+    }
+    const fr = fgBuf[i]!;
+    const fg = fgBuf[i + 1]!;
+    const fb = fgBuf[i + 2]!;
+    data[i] = Math.round((fr * fgA + or * bgA * (1 - fgA)) / outA);
+    data[i + 1] = Math.round((fg * fgA + og * bgA * (1 - fgA)) / outA);
+    data[i + 2] = Math.round((fb * fgA + ob * bgA * (1 - fgA)) / outA);
+    data[i + 3] = Math.round(outA * 255);
+  }
+}
+
 /**
  * Applies zero-model perceptual background removal OR refines an external semantic
- * matte, AND/OR applies manual Keep/Erase strokes directly onto an RGBA buffer in place.
+ * matte, AND/OR applies manual Keep/Erase strokes and cutout effects onto an RGBA buffer in place.
  */
 export function applyBackgroundRemoval(
   data: Uint8ClampedArray,
@@ -853,9 +1167,11 @@ export function applyBackgroundRemoval(
     applyBrushStrokes(buf.alpha, width, height, state.strokes);
   }
 
-  const baseCopy =
-    buf.seeds.length > 0 && state.defringe > 0 ? new Uint8ClampedArray(data) : data;
-  compositeAlphaAndDefringe(
+  const effect: BgCutoutEffect = state.enabled ? (state.effect ?? 'cutout') : 'cutout';
+  const needsCopy =
+    effect !== 'cutout' || (buf.seeds.length > 0 && state.defringe > 0);
+  const baseCopy = needsCopy ? new Uint8ClampedArray(data) : data;
+  compositeCutoutEffect(
     data,
     baseCopy,
     width,
@@ -863,7 +1179,7 @@ export function applyBackgroundRemoval(
     buf.alpha,
     buf.seeds,
     buf.nearestSeed,
-    buf.seeds.length > 0 ? state.defringe : 0,
+    state,
   );
 }
 

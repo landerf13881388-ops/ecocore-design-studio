@@ -37,6 +37,7 @@ import {
   clamp,
   clampNormalizedRect,
   compositeAlphaAndDefringe,
+  compositeCutoutEffect,
   computeAutoAdjustments,
   computeAutoBgMatte,
   computeCropRectForAspect,
@@ -56,6 +57,7 @@ import {
   type BgBrushStroke,
   type BgPreviewBackdrop,
   type BgRemovalEngine,
+  type BgCutoutEffect,
   type BgRemovalState,
   type BgWorkspaceBuffers,
   type CropAspectId,
@@ -923,8 +925,8 @@ export function ImageEditorModal({
           applyBrushStrokes(workingAlpha, sw, sh, curBg.strokes);
         }
 
-        // Composite final alpha + de-fringed RGB from colorPixels cache
-        compositeAlphaAndDefringe(
+        // Composite active cutout effect (cutout, keep-background, mask, blur-bg, bw-bg, sticker)
+        compositeCutoutEffect(
           workData.data,
           colorPixels,
           sw,
@@ -932,7 +934,7 @@ export function ImageEditorModal({
           workingAlpha,
           ws.seeds,
           ws.nearestSeed,
-          curBg.enabled ? curBg.defringe : 0,
+          curBg,
         );
       } else {
         // Zero BG removal overhead — direct fast memcpy of precomputed color buffer!
@@ -1530,20 +1532,37 @@ export function ImageEditorModal({
       if (dw <= 0 || dh <= 0) return;
 
       const curBg = getBgState(editStateRef.current);
-      compositeAlphaAndDefringe(
-        workData.data,
-        colorPixels,
-        sw,
-        sh,
-        workingAlpha,
-        ws.seeds,
-        ws.nearestSeed,
-        curBg.enabled ? curBg.defringe : 0,
-        dirty,
-      );
+      const activeEffect: BgCutoutEffect = curBg.enabled ? (curBg.effect ?? 'cutout') : 'cutout';
       const pctx = preview.getContext('2d');
-      if (pctx !== null) {
-        pctx.putImageData(workData, 0, 0, dirty.x0, dirty.y0, dw, dh);
+      if (activeEffect === 'cutout') {
+        compositeAlphaAndDefringe(
+          workData.data,
+          colorPixels,
+          sw,
+          sh,
+          workingAlpha,
+          ws.seeds,
+          ws.nearestSeed,
+          curBg.enabled ? curBg.defringe : 0,
+          dirty,
+        );
+        if (pctx !== null) {
+          pctx.putImageData(workData, 0, 0, dirty.x0, dirty.y0, dw, dh);
+        }
+      } else {
+        compositeCutoutEffect(
+          workData.data,
+          colorPixels,
+          sw,
+          sh,
+          workingAlpha,
+          ws.seeds,
+          ws.nearestSeed,
+          curBg,
+        );
+        if (pctx !== null) {
+          pctx.putImageData(workData, 0, 0);
+        }
       }
     },
     [],
@@ -2687,6 +2706,91 @@ export function ImageEditorModal({
                             : ie.bgHint}
                       </span>
                     </div>
+
+                    {bg.enabled && (() => {
+                      const activeEffect: BgCutoutEffect = bg.effect ?? 'cutout';
+                      const effectOptions: readonly { readonly id: BgCutoutEffect; readonly label: string }[] = [
+                        { id: 'cutout', label: ie.bgEffectCutout },
+                        { id: 'keep-background', label: ie.bgEffectKeepBg },
+                        { id: 'mask', label: ie.bgEffectMask },
+                        { id: 'blur-bg', label: ie.bgEffectBlurBg },
+                        { id: 'bw-bg', label: ie.bgEffectBwBg },
+                        { id: 'sticker', label: ie.bgEffectSticker },
+                      ];
+                      const outlineSwatches = ['#ffffff', '#000000', '#7c3aed', '#facc15', '#ef4444'];
+                      const activeOutlineColor = (bg.outlineColor ?? '#ffffff').toLowerCase();
+                      return (
+                        <div className="img-editor-group" data-testid="bg-effect-group">
+                          <div className="img-editor-group-title">{ie.bgEffectTitle}</div>
+                          <div className="img-editor-effect-grid" role="group" aria-label={ie.bgEffectTitle}>
+                            {effectOptions.map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                data-testid={`bg-effect-${opt.id}`}
+                                className={`img-editor-effect-btn${activeEffect === opt.id ? ' is-active' : ''}`}
+                                aria-pressed={activeEffect === opt.id}
+                                onClick={() => updateBg({ effect: opt.id }, true)}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          {activeEffect === 'blur-bg' &&
+                            renderSlider(
+                              ie.bgBlurStrength,
+                              bg.bgBlur ?? 55,
+                              5,
+                              100,
+                              1,
+                              (v) => updateBg({ bgBlur: v }),
+                              () => updateBg({ bgBlur: 55 }, true),
+                              undefined,
+                              '%',
+                            )}
+
+                          {activeEffect === 'sticker' && (
+                            <>
+                              {renderSlider(
+                                ie.bgOutlineSize,
+                                bg.outlineSize ?? 12,
+                                2,
+                                28,
+                                1,
+                                (v) => updateBg({ outlineSize: v }),
+                                () => updateBg({ outlineSize: 12 }, true),
+                                undefined,
+                                'px',
+                              )}
+                              <div className="img-editor-swatch-row">
+                                <span>{ie.bgOutlineColor}</span>
+                                <div className="img-editor-swatches">
+                                  {outlineSwatches.map((hex) => (
+                                    <button
+                                      key={hex}
+                                      type="button"
+                                      aria-label={hex}
+                                      data-testid={`bg-outline-${hex.slice(1)}`}
+                                      className={`img-editor-swatch${activeOutlineColor === hex ? ' is-active' : ''}`}
+                                      style={{ backgroundColor: hex }}
+                                      onClick={() => updateBg({ outlineColor: hex }, true)}
+                                    />
+                                  ))}
+                                  <input
+                                    type="color"
+                                    className="img-editor-color-input"
+                                    aria-label={ie.bgOutlineColor}
+                                    value={activeOutlineColor}
+                                    onChange={(e) => updateBg({ outlineColor: e.target.value }, true)}
+                                  />
+                                </div>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {activeEngine === 'color' ? (
                       <div className="img-editor-group">
