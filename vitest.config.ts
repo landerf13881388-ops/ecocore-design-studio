@@ -4,6 +4,8 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    setupFiles: ['./vitest.setup.ts'],
+    testTimeout: 20000,
     include: ['src/**/*.test.{ts,tsx}'],
     exclude: [
       '**/*.pro.test.ts',

@@ -7833,13 +7833,16 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
     }
 
     const durationMs = 260;
+    const maxFrames = 60;
     const startedAt = performance.now();
-    const step = (now: number): void => {
-      const elapsed = Math.max(0, now - startedAt);
+    let frames = 0;
+    const step = (): void => {
+      frames += 1;
+      const elapsed = Math.max(0, performance.now() - startedAt);
       const raw = Math.min(1, elapsed / durationMs);
       // Cubic ease-out: quick gentle takeoff, velvety deceleration into target.
       const eased = 1 - Math.pow(1 - raw, 3);
-      if (raw >= 1) {
+      if (raw >= 1 || frames >= maxFrames) {
         focusGlideRafRef.current = null;
         wheelCameraChangeRef.current(target);
         scheduleImageSettle();
