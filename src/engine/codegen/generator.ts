@@ -204,6 +204,53 @@ function contoursToSvgPathD(contours: readonly PathContour[]): string {
   return parts.join(' ');
 }
 
+function isEllipseLikePathNode(node: PathNode): boolean {
+  if (node.shapeKind === 'ellipse') return true;
+  if (node.contours.length !== 1) return false;
+  const contour = node.contours[0]!;
+  if (!contour.closed || contour.points.length !== 4) return false;
+  const w = node.size.width;
+  const h = node.size.height;
+  if (!(w > 0) || !(h > 0)) return false;
+  const tol = Math.max(1, Math.min(w, h) * 0.04);
+  const rx = w / 2;
+  const ry = h / 2;
+  const pts = contour.points;
+  const targets = [
+    { x: rx, y: 0 },
+    { x: w, y: ry },
+    { x: rx, y: h },
+    { x: 0, y: ry },
+  ];
+  // All 4 anchor points must have cubic handles and lie on the cardinal midpoints (either winding)
+  if (!pts.every((p) => p.handleIn !== undefined && p.handleOut !== undefined)) return false;
+  const matchAt = (startIdx: number, dir: 1 | -1): boolean => {
+    for (let i = 0; i < 4; i++) {
+      const p = pts[(startIdx + dir * i + 4) % 4]!;
+      const t = targets[i]!;
+      if (Math.abs(p.x - t.x) > tol || Math.abs(p.y - t.y) > tol) return false;
+      const isHoriz = i % 2 === 0;
+      const axisLen = isHoriz ? rx : ry;
+      const hInDx = Math.abs(p.handleIn!.x - p.x);
+      const hInDy = Math.abs(p.handleIn!.y - p.y);
+      const hOutDx = Math.abs(p.handleOut!.x - p.x);
+      const hOutDy = Math.abs(p.handleOut!.y - p.y);
+      const inAlong = isHoriz ? hInDx : hInDy;
+      const inPerp = isHoriz ? hInDy : hInDx;
+      const outAlong = isHoriz ? hOutDx : hOutDy;
+      const outPerp = isHoriz ? hOutDy : hOutDx;
+      if (inPerp > tol || outPerp > tol) return false;
+      if (inAlong < axisLen * 0.45 || inAlong > axisLen * 0.65) return false;
+      if (outAlong < axisLen * 0.45 || outAlong > axisLen * 0.65) return false;
+    }
+    return true;
+  };
+  for (let start = 0; start < 4; start++) {
+    if (matchAt(start, 1) || matchAt(start, -1)) return true;
+  }
+  return false;
+}
+
 function makeFile(
   path: string,
   language: CodegenFileLanguage,
@@ -1005,6 +1052,14 @@ function computeCssDeclarations(
   // Corner Radius
   if (node.type === 'ellipse') {
     css['border-radius'] = '50%';
+  } else if (
+    node.type === 'path' &&
+    node.effects?.backgroundBlur?.visible &&
+    node.effects.backgroundBlur.radius > 0 &&
+    isEllipseLikePathNode(node)
+  ) {
+    // Clip SVG backdrop-filter to the ellipse contour (CSS ignores <path> alpha).
+    css['border-radius'] = '50%';
   } else if (node.type !== 'text' && node.type !== 'line' && node.type !== 'path') {
     const tokenRadius = resolveTokenRef(node, 'cornerRadius', tokenMap);
     if (tokenRadius) {
@@ -1328,6 +1383,14 @@ function cssDeclsToTailwind(
   if (node.type === 'ellipse') {
     const isCircle = Math.abs(node.size.width - node.size.height) < 0.5;
     tw.push(isCircle ? 'rounded-full' : 'rounded-[50%]');
+  } else if (
+    node.type === 'path' &&
+    node.effects?.backgroundBlur?.visible &&
+    node.effects.backgroundBlur.radius > 0 &&
+    isEllipseLikePathNode(node)
+  ) {
+    // Use 50% so animated width/height morphs stay elliptical rather than stadium-flat.
+    tw.push('rounded-[50%]');
   } else if (node.type !== 'text' && node.type !== 'line' && node.type !== 'path') {
     const tokenRadius = resolveTokenRef(node, 'cornerRadius', tokenMap);
     if (tokenRadius) {
@@ -1683,6 +1746,15 @@ export function generateCodeProject(
       decls['pointer-events'] = 'none';
     }
 
+    const needsArbitraryPathClip =
+      node.type === 'path' &&
+      Boolean(node.effects?.backgroundBlur?.visible && node.effects.backgroundBlur.radius > 0) &&
+      !isEllipseLikePathNode(node);
+    const clipId = `${cls}-clip`;
+    if (needsArbitraryPathClip) {
+      decls['clip-path'] = `url(#${clipId})`;
+    }
+
     const ruleBody = Object.entries(decls)
       .map(([k, v]) => `  ${k}: ${v};`)
       .join('\n');
@@ -1696,7 +1768,10 @@ export function generateCodeProject(
       attrs.push('data-ef-input-placeholder="true"');
     }
 
-    if (tag === 'button') attrs.push('type="button"');
+    if (tag === 'button') {
+      if (node.type === 'path') attrs.push('role="button"', 'tabindex="0"');
+      else attrs.push('type="button"');
+    }
     if (tag === 'a' && inter?.openUrl) {
       attrs.push(`href="${escapeAttr(inter.openUrl)}"`, 'target="_blank"', 'rel="noopener noreferrer"');
     }
@@ -1758,11 +1833,15 @@ export function generateCodeProject(
       const strokeWidth = stroke ? round2(stroke.width) : 0;
       const w = Math.max(1, round2(node.size.width));
       const h = Math.max(1, round2(node.size.height));
+      const preserveRatioAttr = isEllipseLikePathNode(node) ? ' preserveAspectRatio="none"' : '';
+      const defItems: string[] = [];
+      if (isGradFill) defItems.push(buildSvgGradientDef(fillPaint, node.size, gradId, false));
+      if (needsArbitraryPathClip) {
+        defItems.push(`<clipPath id="${escapeAttr(clipId)}"><path d="${d}" /></clipPath>`);
+      }
       return [
-        `${indent}<svg ${attrs.join(' ')} viewBox="0 0 ${w} ${h}" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="${escapeAttr(node.name)}">`,
-        ...(isGradFill
-          ? [`${indent}  <defs>${buildSvgGradientDef(fillPaint, node.size, gradId, false)}</defs>`]
-          : []),
+        `${indent}<svg ${attrs.join(' ')} viewBox="0 0 ${w} ${h}"${preserveRatioAttr} fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="${escapeAttr(node.name)}">`,
+        ...(defItems.length > 0 ? [`${indent}  <defs>${defItems.join('')}</defs>`] : []),
         `${indent}  <path d="${d}" fill="${escapeAttr(fill)}"${strokeWidth > 0 ? ` stroke="${escapeAttr(strokeColor)}" stroke-width="${strokeWidth}"` : ''} />`,
         `${indent}</svg>`,
       ].join('\n');
@@ -2250,7 +2329,10 @@ export function generateCodeProject(
     if (inter?.scrollToTargetId || hasTextOverrides) {
       attrs.push(`id="${getNodeClassName(node)}"`);
     }
-    if (tag === 'button') attrs.push('type="button"');
+    if (tag === 'button') {
+      if (node.type === 'path') attrs.push('role="button"', 'tabIndex={0}');
+      else attrs.push('type="button"');
+    }
     if (tag === 'a' && inter?.openUrl) {
       attrs.push(`href="${escapeAttr(inter.openUrl)}"`, 'target="_blank"', 'rel="noopener noreferrer"');
     }
@@ -2272,10 +2354,19 @@ export function generateCodeProject(
       attrs.push(`className="${classNames.join(' ')}"`);
     }
 
-    const styleAttr = formatReactInlineStyle(inlineStyle);
+    const clipId = `${getNodeClassName(node)}-clip`;
+    const needsArbitraryPathClip =
+      node.type === 'path' &&
+      Boolean(node.effects?.backgroundBlur?.visible && node.effects.backgroundBlur.radius > 0) &&
+      !isEllipseLikePathNode(node);
+    const mergedInlineStyle = needsArbitraryPathClip
+      ? { ...inlineStyle, clipPath: `url(#${clipId})` }
+      : inlineStyle;
+
+    const styleAttr = formatReactInlineStyle(mergedInlineStyle);
     const hasStyleOverride = reactEcoFlow.usesEcoFlow && ecoFlowData.styleTargetIds.has(node.id);
     if (hasStyleOverride) {
-      const baseEntries = Object.entries(inlineStyle).map(([k, v]) => `${k}: ${JSON.stringify(v)}`);
+      const baseEntries = Object.entries(mergedInlineStyle).map(([k, v]) => `${k}: ${JSON.stringify(v)}`);
       const spreadPart = `...(efStyleOverrides[${JSON.stringify(node.id)}] ?? {})`;
       attrs.push(`style={{ ${[...baseEntries, spreadPart].join(', ')} }}`);
     } else if (styleAttr) {
@@ -2385,12 +2476,19 @@ export function generateCodeProject(
       const strokeWidth = stroke ? round2(stroke.width) : 0;
       const w = Math.max(1, round2(node.size.width));
       const h = Math.max(1, round2(node.size.height));
+      const preserveRatioAttr = isEllipseLikePathNode(node) ? ' preserveAspectRatio="none"' : '';
+      const defItems: string[] = [];
+      if (isGradFill) defItems.push(buildSvgGradientDef(fillPaint, node.size, gradId, true));
+      if (needsArbitraryPathClip) {
+        defItems.push(`<clipPath id="${escapeAttr(clipId)}"><path d="${d}" /></clipPath>`);
+      }
+      const pathOverrideAttr = hasStyleOverride
+        ? ` style={efStyleOverrides[${JSON.stringify(node.id)}]?.fill ? { fill: efStyleOverrides[${JSON.stringify(node.id)}].fill, transition: efStyleOverrides[${JSON.stringify(node.id)}].transition } : undefined}`
+        : '';
       return [
-        `${indent}<svg ${attrs.join(' ')} viewBox="0 0 ${w} ${h}" fill="none" aria-label="${escapeAttr(node.name)}">`,
-        ...(isGradFill
-          ? [`${indent}  <defs>${buildSvgGradientDef(fillPaint, node.size, gradId, true)}</defs>`]
-          : []),
-        `${indent}  <path d="${d}" fill="${escapeAttr(fill)}"${strokeWidth > 0 ? ` stroke="${escapeAttr(strokeColor)}" strokeWidth={${strokeWidth}}` : ''} />`,
+        `${indent}<svg ${attrs.join(' ')} viewBox="0 0 ${w} ${h}"${preserveRatioAttr} fill="none" aria-label="${escapeAttr(node.name)}">`,
+        ...(defItems.length > 0 ? [`${indent}  <defs>${defItems.join('')}</defs>`] : []),
+        `${indent}  <path d="${d}" fill="${escapeAttr(fill)}"${strokeWidth > 0 ? ` stroke="${escapeAttr(strokeColor)}" strokeWidth={${strokeWidth}}` : ''}${pathOverrideAttr} />`,
         `${indent}</svg>`,
       ].join('\n');
     }

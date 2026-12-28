@@ -3375,3 +3375,236 @@ test('ellipse nodes never lose circular border-radius in EcoMotion or EcoFlow, s
   assert.match(appTsx, /meta\.type !== "ellipse"/);
   assert.match(appTsx, /nextSt\.backgroundImage = "none"/);
 });
+
+test('PathNode pill toggle knob clips backdrop-filter, animates SVG <path> fill, and guards EcoFlow/button attrs in HTML & React', () => {
+  const store = makeBaseDoc();
+  const rootId = store.document.rootId;
+  const boardId = createId('frame');
+  store.add(
+    {
+      id: boardId,
+      type: 'frame',
+      name: 'Desktop',
+      parent: rootId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 0, y: 0 },
+      size: { width: 1440, height: 1024 },
+      rotation: 0,
+      opacity: 1,
+      fills: [{ type: 'solid', color: '#000000', opacity: 1 }],
+      strokes: [],
+      cornerRadius: 0,
+      isArtboard: true,
+      clipsContent: true,
+    } as FrameNode,
+    rootId,
+  );
+
+  // Build exact 4-point cubic circle contour (70x70) — also test fallback detection without shapeKind
+  const k = 35 * 0.5522847498;
+  const ellipseContour = [
+    {
+      closed: true,
+      points: [
+        { x: 0, y: 35, handleIn: { x: 0, y: 35 + k }, handleOut: { x: 0, y: 35 - k } },
+        { x: 35, y: 0, handleIn: { x: 35 - k, y: 0 }, handleOut: { x: 35 + k, y: 0 } },
+        { x: 70, y: 35, handleIn: { x: 70, y: 35 - k }, handleOut: { x: 70, y: 35 + k } },
+        { x: 35, y: 70, handleIn: { x: 35 + k, y: 70 }, handleOut: { x: 35 - k, y: 70 } },
+      ],
+    },
+  ];
+  const knobId = createId('path');
+  store.add(
+    withPathMirrors({
+      id: knobId,
+      type: 'path',
+      name: 'Ellipse',
+      parent: boardId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 983.78, y: 505 },
+      size: { width: 70, height: 70 },
+      rotation: 0,
+      opacity: 1,
+      fills: [{ type: 'solid', color: '#D9D9D9', opacity: 0.3 }],
+      strokes: [],
+      cornerRadius: 0,
+      contours: ellipseContour,
+      effects: {
+        dropShadow: { visible: true, x: 0, y: 4, blur: 8, color: '#000000', opacity: 0.25 },
+        layerBlur: { visible: true, radius: 5 },
+        backgroundBlur: { visible: true, radius: 18, brightness: 166, saturation: 134, opacity: 100 },
+      },
+      motion: {
+        trigger: 'click',
+        mode: 'toggle',
+        keyframes: [],
+        clips: [
+          {
+            id: 'clip-knob-click',
+            name: 'Click motion',
+            trigger: 'click',
+            mode: 'toggle',
+            durationMs: 300,
+            keyframes: [],
+            channelTracks: [
+              {
+                id: 'tr-x',
+                nodeId: knobId,
+                channel: 'x',
+                keyframes: [
+                  { id: 'x1', timeMs: 0, value: 984.46, easing: 'ease-out' },
+                  { id: 'x2', timeMs: 130, value: 908.74, easing: 'ease-in-out' },
+                  { id: 'x3', timeMs: 300, value: 866.64, easing: 'ease-out' },
+                ],
+              },
+              {
+                id: 'tr-w',
+                nodeId: knobId,
+                channel: 'width',
+                keyframes: [
+                  { id: 'w1', timeMs: 0, value: 70, easing: 'ease-out' },
+                  { id: 'w2', timeMs: 130, value: 108.55, easing: 'ease-in-out' },
+                  { id: 'w3', timeMs: 300, value: 70, easing: 'ease-out' },
+                ],
+              },
+              {
+                id: 'tr-fill',
+                nodeId: knobId,
+                channel: 'fill',
+                keyframes: [
+                  { id: 'f1', timeMs: 0, value: '#D9D9D9', easing: 'ease-out' },
+                  { id: 'f2', timeMs: 130, value: '#272727', easing: 'ease-in-out' },
+                  { id: 'f3', timeMs: 300, value: '#000000', easing: 'ease-out' },
+                ],
+              },
+            ],
+            reverseChannelTracks: [
+              {
+                id: 'rtr-fill',
+                nodeId: knobId,
+                channel: 'fill',
+                keyframes: [
+                  { id: 'rf1', timeMs: 0, value: '#002024', easing: 'ease-out' },
+                  { id: 'rf2', timeMs: 150, value: '#D008E4', easing: 'ease-in-out' },
+                  { id: 'rf3', timeMs: 300, value: '#ee05ff', easing: 'ease-out' },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    }),
+    boardId,
+  );
+
+  // Also add an arbitrary non-ellipse triangle PathNode with backgroundBlur
+  const triId = createId('path');
+  store.add(
+    withPathMirrors({
+      id: triId,
+      type: 'path',
+      name: 'GlassTriangle',
+      parent: boardId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 100, y: 100 },
+      size: { width: 80, height: 80 },
+      rotation: 0,
+      opacity: 1,
+      fills: [{ type: 'solid', color: '#FFFFFF', opacity: 0.25 }],
+      strokes: [],
+      cornerRadius: 0,
+      contours: [
+        {
+          closed: true,
+          points: [
+            { x: 40, y: 0 },
+            { x: 80, y: 80 },
+            { x: 0, y: 80 },
+          ],
+        },
+      ],
+      effects: {
+        backgroundBlur: { visible: true, radius: 12, brightness: 120, saturation: 110, opacity: 100 },
+      },
+    }),
+    boardId,
+  );
+
+  // HTML + CSS + JS
+  const htmlBundle = generateCodeProject(store.document, {
+    format: 'html-css-js',
+    projectName: 'PillToggle',
+  });
+  const indexHtml = htmlBundle.files.find((f) => f.path === 'index.html')!.content;
+  const stylesCss = htmlBundle.files.find((f) => f.path === 'styles.css')!.content;
+
+  // 1) Ellipse path clips backdrop-filter with border-radius: 50% and uses preserveAspectRatio="none"
+  assert.match(stylesCss, /\.ec-ellipse\s*\{[^}]*border-radius:\s*50%;/);
+  assert.match(stylesCss, /\.ec-ellipse\s*\{[^}]*backdrop-filter:\s*blur\(18px\) brightness\(166%\) saturate\(134%\);/);
+  assert.match(indexHtml, /<svg[^>]*id="ec-ellipse"[^>]*preserveAspectRatio="none"/);
+  // 2) No invalid type="button" on <svg>
+  assert.doesNotMatch(indexHtml, /<svg[^>]*type="button"/);
+  assert.match(indexHtml, /<svg[^>]*id="ec-ellipse"[^>]*role="button"/);
+  // 3) Arbitrary triangle path clips backdrop-filter via SVG <clipPath>
+  assert.match(stylesCss, /\.ec-glasstriangle\s*\{[^}]*clip-path:\s*url\(#ec-glasstriangle-clip\);/);
+  assert.match(indexHtml, /<clipPath id="ec-glasstriangle-clip"><path d="M 40 0 L 80 80 L 0 80 Z" \/><\/clipPath>/);
+  // 4) EcoMotion keyframes never emit background-color/background-image on <svg>, and animate fill on > path
+  const htmlMotionCss = stylesCss.slice(stylesCss.indexOf('@keyframes ecomotion-click-motion-ellipse'));
+  assert.doesNotMatch(htmlMotionCss, /background-color:\s*(#D9D9D9|#272727|#000000|#002024|#D008E4|#ee05ff)/i);
+  assert.doesNotMatch(htmlMotionCss, /background-image:\s*none;/);
+  assert.match(stylesCss, /@keyframes ecomotion-click-motion-ellipse-path-fill[\s\S]*?fill:\s*#272727;/);
+  assert.match(stylesCss, /@keyframes ecomotion-click-motion-ellipse-reverse-path-fill[\s\S]*?fill:\s*#ee05ff;/);
+  assert.match(stylesCss, /\.ecomotion-click-motion-ellipse\[data-motion-click-motion="forward"\] > path/);
+  assert.match(stylesCss, /\.ecomotion-click-motion-ellipse\[data-motion-click-motion="reverse"\] > path/);
+
+  // React + Tailwind
+  const reactBundle = generateCodeProject(store.document, {
+    format: 'react-tailwind',
+    projectName: 'PillToggle',
+  });
+  const appTsx = reactBundle.files.find((f) => f.path === 'src/App.tsx')!.content;
+  const reactCss = reactBundle.files.find((f) => f.path === 'src/styles/animations.css')!.content;
+
+  assert.match(appTsx, /<svg[\s\S]*?data-node-id="[^"]*"[\s\S]*?className="[^"]*rounded-\[50%\][^"]*"[\s\S]*?preserveAspectRatio="none"/);
+  assert.doesNotMatch(appTsx, /<svg[\s\S]*?type="button"/);
+  assert.match(appTsx, /<svg[\s\S]*?role="button" tabIndex=\{0\}/);
+  assert.match(appTsx, /clipPath:\s*"url\(#ec-glasstriangle-clip\)"/);
+  assert.match(appTsx, /<clipPath id="ec-glasstriangle-clip">/);
+  const reactMotionCss = reactCss.slice(reactCss.indexOf('@keyframes ecomotion-click-motion-ellipse'));
+  assert.doesNotMatch(reactMotionCss, /background-color:\s*(#D9D9D9|#272727|#000000|#002024|#D008E4|#ee05ff)/i);
+  assert.doesNotMatch(reactMotionCss, /background-image:\s*none;/);
+  assert.match(reactCss, /@keyframes ecomotion-click-motion-ellipse-reverse-path-fill[\s\S]*?fill:\s*#ee05ff;/);
+
+  // EcoFlow set-style targeting path node
+  store.setEcoFlowGraph({
+    ...store.ecoFlow,
+    nodes: [
+      { id: 'ef-ev-p', kind: 'layer-event', x: 0, y: 0, config: { targetNodeId: knobId, event: 'click' } },
+      {
+        id: 'ef-st-p',
+        kind: 'set-style',
+        x: 240,
+        y: 0,
+        config: { targetNodeId: knobId, applyFill: true, fillColor: '#ee05ff', applyCornerRadius: true, cornerRadius: 0 },
+      },
+    ],
+    edges: [{ id: 'e1', fromNodeId: 'ef-ev-p', fromPort: 'trigger', toNodeId: 'ef-st-p', toPort: 'trigger' }],
+  });
+  const efHtml = generateCodeProject(store.document, { format: 'html-css-js', projectName: 'PillToggleFlow' });
+  const scriptJs = efHtml.files.find((f) => f.path === 'script.js')!.content;
+  assert.match(scriptJs, /meta\.type === "path"[\s\S]*?querySelector\("path"\)[\s\S]*?p\.style\.fill = col/);
+  assert.match(scriptJs, /meta\.type !== "ellipse" && meta\.type !== "path"/);
+
+  const efReact = generateCodeProject(store.document, { format: 'react-tailwind', projectName: 'PillToggleFlow' });
+  const efAppTsx = efReact.files.find((f) => f.path === 'src/App.tsx')!.content;
+  assert.match(efAppTsx, /meta\?\.type === "path"\) nextSt\.fill = col;/);
+  assert.match(efAppTsx, /meta\.type !== "ellipse" && meta\.type !== "path"/);
+  assert.match(efAppTsx, /efStyleOverrides\[[^\]]+\]\?\.fill/);
+});
+

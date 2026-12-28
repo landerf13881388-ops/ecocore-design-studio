@@ -184,7 +184,7 @@ function groupClipTracksByNode(
     for (const [id, firstNode] of Object.entries(first.nodes)) {
       const synthetic: MotionChannelTrack[] = [];
       for (const ch of ['x', 'y', 'width', 'height', 'rotation', 'opacity', 'fill', 'cornerRadius'] as const) {
-        if (ch === 'cornerRadius' && firstNode.type === 'ellipse') continue;
+        if (ch === 'cornerRadius' && (firstNode.type === 'ellipse' || firstNode.type === 'path')) continue;
         const kfs: MotionChannelKeyframe[] = [];
         let changed = false;
         const v0 = extractChannelValue(firstNode, ch);
@@ -249,7 +249,11 @@ function buildKeyframesCssBlock(
   inMs: number,
   outMs: number,
   hasTrimRange: boolean,
-): { readonly keyframesCss: string; readonly timingFn: string } {
+): {
+  readonly keyframesCss: string | null;
+  readonly pathFillKeyframesCss: string | null;
+  readonly timingFn: string;
+} {
   const timeSet = new Set<number>([0, durationMs]);
   if (hasTrimRange) {
     if (inMs > 0) {
@@ -281,6 +285,7 @@ function buildKeyframesCssBlock(
   const bgBlurTrack = nodeTracks.find((t) => t.channel === 'backgroundBlur');
 
   const keyframeLines: string[] = [];
+  const pathFillKeyframeLines: string[] = [];
   for (let tIdx = 0; tIdx < times.length; tIdx += 1) {
     const ms = times[tIdx]!;
     const nextMs = times[tIdx + 1];
@@ -322,20 +327,23 @@ function buildKeyframesCssBlock(
       const so = sampleChannelTrackAtTime(opTrack, ms);
       if (typeof so === 'number') decls.push(`    opacity: ${Math.round(so * 1000) / 1000};`);
     }
+    let pathFillDecl: string | null = null;
     if (fillTrack !== undefined) {
       const sf = sampleChannelTrackAtTime(fillTrack, ms);
       if (typeof sf === 'string') {
         if (liveNode?.type === 'text') {
           decls.push(`    color: ${sf};`);
+        } else if (liveNode?.type === 'path') {
+          pathFillDecl = `    fill: ${sf};`;
         } else {
           decls.push(`    background-image: none;`);
           decls.push(`    background-color: ${sf};`);
         }
-      } else if (sf !== null && isGradientPaintValue(sf)) {
+      } else if (sf !== null && isGradientPaintValue(sf) && liveNode?.type !== 'path') {
         decls.push(`    background-image: ${formatCssGradient(sf)};`);
       }
     }
-    if (radTrack !== undefined && liveNode?.type !== 'ellipse') {
+    if (radTrack !== undefined && liveNode?.type !== 'ellipse' && liveNode?.type !== 'path') {
       const sr = sampleChannelTrackAtTime(radTrack, ms);
       if (typeof sr === 'number') decls.push(`    border-radius: ${Math.round(sr * 100) / 100}px;`);
     }
@@ -365,6 +373,7 @@ function buildKeyframesCssBlock(
         );
       }
     }
+    let segTimingDecl: string | null = null;
     if (nextMs !== undefined) {
       const segSpan = Math.max(50, nextMs - ms);
       const segCandidates: MotionChannelKeyframe[] = [];
@@ -376,11 +385,16 @@ function buildKeyframesCssBlock(
         segCandidates.find((k) => k.spring !== undefined || k.bezier !== undefined) ??
         segCandidates[0];
       if (segKf !== undefined) {
-        decls.push(`    animation-timing-function: ${formatCssTimingFunction(segKf, segSpan)};`);
+        segTimingDecl = `    animation-timing-function: ${formatCssTimingFunction(segKf, segSpan)};`;
       }
     }
     if (decls.length > 0) {
-      keyframeLines.push(`  ${pct}% {\n${decls.join('\n')}\n  }`);
+      const stopDecls = segTimingDecl ? [...decls, segTimingDecl] : decls;
+      keyframeLines.push(`  ${pct}% {\n${stopDecls.join('\n')}\n  }`);
+    }
+    if (pathFillDecl !== null) {
+      const stopDecls = segTimingDecl ? [pathFillDecl, segTimingDecl] : [pathFillDecl];
+      pathFillKeyframeLines.push(`  ${pct}% {\n${stopDecls.join('\n')}\n  }`);
     }
   }
 
@@ -392,7 +406,14 @@ function buildKeyframesCssBlock(
     nodeTracks[0]?.keyframes[0];
   const timingFn = formatCssTimingFunction(firstEasingKf, durationMs);
   return {
-    keyframesCss: `@keyframes ${animName} {\n${keyframeLines.join('\n')}\n}`,
+    keyframesCss:
+      keyframeLines.length > 0
+        ? `@keyframes ${animName} {\n${keyframeLines.join('\n')}\n}`
+        : null,
+    pathFillKeyframesCss:
+      pathFillKeyframeLines.length > 0
+        ? `@keyframes ${animName}-path-fill {\n${pathFillKeyframeLines.join('\n')}\n}`
+        : null,
     timingFn,
   };
 }
@@ -583,16 +604,29 @@ export function exportMotionClipCssDetailed(
         outMs,
         hasTrimRange,
       );
-      nodeBlocks.push(fwd.keyframesCss);
-
-      if (stateDriven) {
-        nodeBlocks.push(
-          `[data-motion-${clipKey}="forward"] .${animName},\n.${animName}[data-motion-${clipKey}="forward"] {${rootComment}\n  animation: ${animName} ${Math.round(durationMs)}ms ${fwd.timingFn} ${iteration} ${direction} both;\n}`,
-        );
-      } else {
-        nodeBlocks.push(
-          `.${animName} {${rootComment}\n  animation: ${animName} ${Math.round(durationMs)}ms ${fwd.timingFn} ${iteration} ${direction} both;\n}`,
-        );
+      if (fwd.keyframesCss !== null) {
+        nodeBlocks.push(fwd.keyframesCss);
+        if (stateDriven) {
+          nodeBlocks.push(
+            `[data-motion-${clipKey}="forward"] .${animName},\n.${animName}[data-motion-${clipKey}="forward"] {${rootComment}\n  animation: ${animName} ${Math.round(durationMs)}ms ${fwd.timingFn} ${iteration} ${direction} both;\n}`,
+          );
+        } else {
+          nodeBlocks.push(
+            `.${animName} {${rootComment}\n  animation: ${animName} ${Math.round(durationMs)}ms ${fwd.timingFn} ${iteration} ${direction} both;\n}`,
+          );
+        }
+      }
+      if (fwd.pathFillKeyframesCss !== null) {
+        nodeBlocks.push(fwd.pathFillKeyframesCss);
+        if (stateDriven) {
+          nodeBlocks.push(
+            `[data-motion-${clipKey}="forward"] .${animName} > path,\n.${animName}[data-motion-${clipKey}="forward"] > path {\n  animation: ${animName}-path-fill ${Math.round(durationMs)}ms ${fwd.timingFn} ${iteration} ${direction} both;\n}`,
+          );
+        } else {
+          nodeBlocks.push(
+            `.${animName} > path {\n  animation: ${animName}-path-fill ${Math.round(durationMs)}ms ${fwd.timingFn} ${iteration} ${direction} both;\n}`,
+          );
+        }
       }
     }
 
@@ -607,16 +641,29 @@ export function exportMotionClipCssDetailed(
         reverseDurationMs,
         false,
       );
-      nodeBlocks.push(rev.keyframesCss);
-
-      if (stateDriven) {
-        nodeBlocks.push(
-          `[data-motion-${clipKey}="reverse"] .${animName},\n.${animName}[data-motion-${clipKey}="reverse"] {\n  animation: ${revAnimName} ${Math.round(reverseDurationMs)}ms ${rev.timingFn} 1 normal both;\n}`,
-        );
-      } else {
-        nodeBlocks.push(
-          `.${revAnimName} {\n  animation: ${revAnimName} ${Math.round(reverseDurationMs)}ms ${rev.timingFn} 1 normal both;\n}`,
-        );
+      if (rev.keyframesCss !== null) {
+        nodeBlocks.push(rev.keyframesCss);
+        if (stateDriven) {
+          nodeBlocks.push(
+            `[data-motion-${clipKey}="reverse"] .${animName},\n.${animName}[data-motion-${clipKey}="reverse"] {\n  animation: ${revAnimName} ${Math.round(reverseDurationMs)}ms ${rev.timingFn} 1 normal both;\n}`,
+          );
+        } else {
+          nodeBlocks.push(
+            `.${revAnimName} {\n  animation: ${revAnimName} ${Math.round(reverseDurationMs)}ms ${rev.timingFn} 1 normal both;\n}`,
+          );
+        }
+      }
+      if (rev.pathFillKeyframesCss !== null) {
+        nodeBlocks.push(rev.pathFillKeyframesCss);
+        if (stateDriven) {
+          nodeBlocks.push(
+            `[data-motion-${clipKey}="reverse"] .${animName} > path,\n.${animName}[data-motion-${clipKey}="reverse"] > path {\n  animation: ${revAnimName}-path-fill ${Math.round(reverseDurationMs)}ms ${rev.timingFn} 1 normal both;\n}`,
+          );
+        } else {
+          nodeBlocks.push(
+            `.${revAnimName} > path {\n  animation: ${revAnimName}-path-fill ${Math.round(reverseDurationMs)}ms ${rev.timingFn} 1 normal both;\n}`,
+          );
+        }
       }
     }
 
@@ -1272,7 +1319,7 @@ export function exportMotionToFramerMotion(
     assignChannel('opacity', sampleScalar(opTrack, (v) => v));
     assignChannel('width', sampleScalar(wTrack, (v) => v));
     assignChannel('height', sampleScalar(hTrack, (v) => v));
-    if (liveNode?.type !== 'ellipse') {
+    if (liveNode?.type !== 'ellipse' && liveNode?.type !== 'path') {
       assignChannel('borderRadius', sampleScalar(radTrack, (v) => v));
     }
 
@@ -1435,17 +1482,23 @@ export function exportMotionToGsapTimeline(
         const s = sampleChannelTrackAtTime(hTrack, ms);
         if (typeof s === 'number') vars['height'] = round3(s);
       }
-      if (radTrack !== undefined && liveNode?.type !== 'ellipse') {
+      if (radTrack !== undefined && liveNode?.type !== 'ellipse' && liveNode?.type !== 'path') {
         const s = sampleChannelTrackAtTime(radTrack, ms);
         if (typeof s === 'number') vars['borderRadius'] = round3(s);
       }
-      if (fillTrack !== undefined) {
+      if (fillTrack !== undefined && liveNode?.type !== 'path') {
         const s = sampleChannelTrackAtTime(fillTrack, ms);
         if (typeof s === 'string') {
           vars[liveNode?.type === 'text' ? 'color' : 'backgroundColor'] = s;
         }
       }
       return vars;
+    };
+
+    const buildPathFillAt = (ms: number): string | null => {
+      if (liveNode?.type !== 'path' || fillTrack === undefined) return null;
+      const s = sampleChannelTrackAtTime(fillTrack, ms);
+      return typeof s === 'string' ? s : null;
     };
 
     lines.push(`  // Layer: ${layerName}`);
@@ -1455,7 +1508,13 @@ export function exportMotionToGsapTimeline(
     }
 
     const startVars = buildVarsAt(stops[0]!);
-    lines.push(`  tl.set(q('${selector}'), ${JSON.stringify(startVars)}, ${round3(stops[0]! / 1000)});`);
+    if (Object.keys(startVars).length > 0) {
+      lines.push(`  tl.set(q('${selector}'), ${JSON.stringify(startVars)}, ${round3(stops[0]! / 1000)});`);
+    }
+    const startPathFill = buildPathFillAt(stops[0]!);
+    if (startPathFill !== null) {
+      lines.push(`  tl.set(q('${selector} path'), ${JSON.stringify({ fill: startPathFill })}, ${round3(stops[0]! / 1000)});`);
+    }
 
     for (let i = 1; i < stops.length; i++) {
       const prevMs = stops[i - 1]!;
@@ -1464,12 +1523,24 @@ export function exportMotionToGsapTimeline(
       const segKf = nodeTracks
         .map((tr) => tr.keyframes.find((k) => Math.abs(k.timeMs - currMs) <= 2))
         .find((k) => k !== undefined);
-      const toVars = {
-        ...buildVarsAt(currMs),
-        duration: segDurSec,
-        ease: formatGsapEase(segKf),
-      };
-      lines.push(`  tl.to(q('${selector}'), ${JSON.stringify(toVars)}, ${round3(prevMs / 1000)});`);
+      const currVars = buildVarsAt(currMs);
+      if (Object.keys(currVars).length > 0) {
+        const toVars = {
+          ...currVars,
+          duration: segDurSec,
+          ease: formatGsapEase(segKf),
+        };
+        lines.push(`  tl.to(q('${selector}'), ${JSON.stringify(toVars)}, ${round3(prevMs / 1000)});`);
+      }
+      const currPathFill = buildPathFillAt(currMs);
+      if (currPathFill !== null) {
+        const toPathVars = {
+          fill: currPathFill,
+          duration: segDurSec,
+          ease: formatGsapEase(segKf),
+        };
+        lines.push(`  tl.to(q('${selector} path'), ${JSON.stringify(toPathVars)}, ${round3(prevMs / 1000)});`);
+      }
     }
 
     if (outMs < durationMs) {
