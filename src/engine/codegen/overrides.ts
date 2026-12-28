@@ -151,11 +151,42 @@ function buildEditedReactPreviewHtml(
     .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
     .replace(/\bclassName=/g, 'class=')
     .replace(/\bdata-motion-([a-z0-9-]+)=\{motionStates\[[^\]]+\]\}/gi, 'data-motion-owner-$1="true"')
-    .replace(/\bonClick=\{\(\)\s*=>\s*\{\s*toggleMotionClip\(["']([^"']+)["']\);?\s*\}\}/g, 'data-react-toggle="$1"')
-    .replace(/\bonClick=\{\(\)\s*=>\s*\{\s*triggerMotionClip\(["']([^"']+)["']\);?\s*\}\}/g, 'data-react-once="$1"')
-    .replace(/\bonMouseEnter=\{\(\)\s*=>\s*\{\s*setMotionClipState\(["']([^"']+)["'],\s*["']forward["']\);?\s*\}\}/g, 'data-react-hover="$1"')
+    .replace(/\bonClick=\{\(\)\s*=>\s*\{([\s\S]*?)\}\}/g, (_all, body: string) => {
+      const toggleKeys: string[] = [];
+      const onceKeys: string[] = [];
+      const toggleRe = /toggleMotionClip\(["']([^"']+)["']\)/g;
+      const onceRe = /triggerMotionClip\(["']([^"']+)["']\)/g;
+      let m: RegExpExecArray | null;
+      while ((m = toggleRe.exec(body)) !== null) {
+        if (m[1] && !toggleKeys.includes(m[1])) toggleKeys.push(m[1]);
+      }
+      while ((m = onceRe.exec(body)) !== null) {
+        if (m[1] && !onceKeys.includes(m[1])) onceKeys.push(m[1]);
+      }
+      const out: string[] = [];
+      if (toggleKeys.length > 0) out.push(`data-react-toggle="${toggleKeys.join(',')}"`);
+      if (onceKeys.length > 0) out.push(`data-react-once="${onceKeys.join(',')}"`);
+      return out.join(' ');
+    })
+    .replace(/\bonMouseEnter=\{\(\)\s*=>\s*\{([\s\S]*?)\}\}/g, (_all, body: string) => {
+      const hoverKeys: string[] = [];
+      const re = /setMotionClipState\(["']([^"']+)["'],\s*["']forward["']\)/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(body)) !== null) {
+        if (m[1] && !hoverKeys.includes(m[1])) hoverKeys.push(m[1]);
+      }
+      return hoverKeys.length > 0 ? `data-react-hover="${hoverKeys.join(',')}"` : '';
+    })
     .replace(/\bonMouseLeave=\{\(\)\s*=>\s*\{[\s\S]*?\}\}/g, '')
-    .replace(/\bonPointerDown=\{\(\)\s*=>\s*\{\s*setMotionClipState\(["']([^"']+)["'],\s*["']forward["']\);?\s*\}\}/g, 'data-react-press="$1"')
+    .replace(/\bonPointerDown=\{\(\)\s*=>\s*\{([\s\S]*?)\}\}/g, (_all, body: string) => {
+      const pressKeys: string[] = [];
+      const re = /setMotionClipState\(["']([^"']+)["'],\s*["']forward["']\)/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(body)) !== null) {
+        if (m[1] && !pressKeys.includes(m[1])) pressKeys.push(m[1]);
+      }
+      return pressKeys.length > 0 ? `data-react-press="${pressKeys.join(',')}"` : '';
+    })
     .replace(/\bonPointerUp=\{\(\)\s*=>\s*\{[\s\S]*?\}\}/g, '')
     .replace(/\bonPointerLeave=\{\(\)\s*=>\s*\{[\s\S]*?\}\}/g, '')
     .replace(/\bstyle=\{\{([\s\S]*?)\}\}/g, (_all, body: string) => {
@@ -239,46 +270,71 @@ function buildEditedReactPreviewHtml(
 
   const miniRuntime = `
 (() => {
+  const splitKeys = (raw) => (raw || "").split(",").map((k) => k.trim()).filter(Boolean);
   document.addEventListener("click", (e) => {
-    const onceEl = e.target instanceof Element ? e.target.closest("[data-react-once]") : null;
-    if (onceEl) {
-      const key = onceEl.getAttribute("data-react-once");
-      if (key) {
+    const start = e.target instanceof Element ? e.target : null;
+    if (!start) return;
+    const seenOnce = new Set();
+    let onceEl = start.closest("[data-react-once]");
+    while (onceEl) {
+      for (const key of splitKeys(onceEl.getAttribute("data-react-once"))) {
+        if (seenOnce.has(key)) continue;
+        seenOnce.add(key);
         const owner = document.querySelector(\`[data-motion-owner-\${key}]\`) || onceEl;
         const attr = \`data-motion-\${key}\`;
         owner.removeAttribute(attr);
         void owner.offsetWidth;
         owner.setAttribute(attr, "forward");
       }
+      onceEl = onceEl.parentElement ? onceEl.parentElement.closest("[data-react-once]") : null;
     }
-    const el = e.target instanceof Element ? e.target.closest("[data-react-toggle]") : null;
-    if (!el) return;
-    const key = el.getAttribute("data-react-toggle");
-    if (!key) return;
-    const owner = document.querySelector(\`[data-motion-owner-\${key}]\`) || el;
-    const attr = \`data-motion-\${key}\`;
-    owner.setAttribute(attr, owner.getAttribute(attr) === "forward" ? "reverse" : "forward");
+    const seenToggle = new Set();
+    let el = start.closest("[data-react-toggle]");
+    while (el) {
+      for (const key of splitKeys(el.getAttribute("data-react-toggle"))) {
+        if (seenToggle.has(key)) continue;
+        seenToggle.add(key);
+        const owner = document.querySelector(\`[data-motion-owner-\${key}]\`) || el;
+        const attr = \`data-motion-\${key}\`;
+        owner.setAttribute(attr, owner.getAttribute(attr) === "forward" ? "reverse" : "forward");
+      }
+      el = el.parentElement ? el.parentElement.closest("[data-react-toggle]") : null;
+    }
   });
   document.querySelectorAll("[data-react-hover]").forEach((el) => {
-    const key = el.getAttribute("data-react-hover");
-    if (!key) return;
-    const owner = document.querySelector(\`[data-motion-owner-\${key}]\`) || el;
-    el.addEventListener("pointerenter", () => owner.setAttribute(\`data-motion-\${key}\`, "forward"));
+    const keys = splitKeys(el.getAttribute("data-react-hover"));
+    if (keys.length === 0) return;
+    el.addEventListener("pointerenter", () => {
+      for (const key of keys) {
+        const owner = document.querySelector(\`[data-motion-owner-\${key}]\`) || el;
+        owner.setAttribute(\`data-motion-\${key}\`, "forward");
+      }
+    });
     el.addEventListener("pointerleave", () => {
-      if (owner.getAttribute(\`data-motion-\${key}\`) === "forward") {
-        owner.setAttribute(\`data-motion-\${key}\`, "reverse");
+      for (const key of keys) {
+        const owner = document.querySelector(\`[data-motion-owner-\${key}]\`) || el;
+        if (owner.getAttribute(\`data-motion-\${key}\`) === "forward") {
+          owner.setAttribute(\`data-motion-\${key}\`, "reverse");
+        }
       }
     });
   });
   document.querySelectorAll("[data-react-press]").forEach((el) => {
-    const key = el.getAttribute("data-react-press");
-    if (!key) return;
-    const owner = document.querySelector(\`[data-motion-owner-\${key}]\`) || el;
-    el.addEventListener("pointerdown", () => owner.setAttribute(\`data-motion-\${key}\`, "forward"));
+    const keys = splitKeys(el.getAttribute("data-react-press"));
+    if (keys.length === 0) return;
+    el.addEventListener("pointerdown", () => {
+      for (const key of keys) {
+        const owner = document.querySelector(\`[data-motion-owner-\${key}]\`) || el;
+        owner.setAttribute(\`data-motion-\${key}\`, "forward");
+      }
+    });
     ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => {
       el.addEventListener(ev, () => {
-        if (owner.getAttribute(\`data-motion-\${key}\`) === "forward") {
-          owner.setAttribute(\`data-motion-\${key}\`, "reverse");
+        for (const key of keys) {
+          const owner = document.querySelector(\`[data-motion-owner-\${key}]\`) || el;
+          if (owner.getAttribute(\`data-motion-\${key}\`) === "forward") {
+            owner.setAttribute(\`data-motion-\${key}\`, "reverse");
+          }
         }
       });
     });

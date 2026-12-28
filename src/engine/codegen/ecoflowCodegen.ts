@@ -266,7 +266,12 @@ export function buildEcoFlowCodegenData(
       if (!resolved.missing && resolved.sourceNodeId && resolved.clip) {
         const ownerClips = motion.ownerClipsByNodeId.get(resolved.sourceNodeId) ?? [];
         const exported =
-          ownerClips.find((c) => c.clipName === resolved.clip!.name || c.clipKey === resolved.clip!.id) ??
+          ownerClips.find(
+            (c) =>
+              c.clipId === resolved.clip!.id ||
+              c.clipName === resolved.clip!.name ||
+              c.clipKey === resolved.clip!.id,
+          ) ??
           ownerClips[0];
         if (exported) {
           const triggerOverride =

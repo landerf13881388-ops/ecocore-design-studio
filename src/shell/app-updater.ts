@@ -375,6 +375,12 @@ export async function downloadAndInstallUpdate(
   });
 }
 
+export async function launchDownloadedInstaller(update: AvailableAppUpdate): Promise<boolean> {
+  return await invoke<boolean>('native_launch_downloaded_installer', {
+    fileName: update.installerFileName,
+  });
+}
+
 export async function openExternalUpdateUrl(url: string): Promise<void> {
   if (!url.startsWith('https://')) return;
   if (isTauriRuntime()) {
@@ -403,6 +409,7 @@ export interface UpdateInstallCoordinator {
   readonly getState: () => UpdateInstallState;
   readonly subscribe: (listener: (state: UpdateInstallState) => void) => () => void;
   readonly startInstall: (update: AvailableAppUpdate) => Promise<void>;
+  readonly relaunchInstall: (update: AvailableAppUpdate) => Promise<void>;
   readonly resetError: () => void;
 }
 
@@ -422,6 +429,7 @@ export function createUpdateInstallCoordinator(
     update: AvailableAppUpdate,
     onEvent: (event: UpdateDownloadEvent) => void,
   ) => Promise<void>,
+  runRelaunch: (update: AvailableAppUpdate) => Promise<boolean> = launchDownloadedInstaller,
 ): UpdateInstallCoordinator {
   let state: UpdateInstallState = IDLE_INSTALL_STATE;
   let activePromise: Promise<void> | null = null;
@@ -434,6 +442,100 @@ export function createUpdateInstallCoordinator(
     }
   };
 
+  const startInstall = (update: AvailableAppUpdate): Promise<void> => {
+    if (activePromise !== null) return activePromise;
+    if (state.phase === 'launching' && state.update?.tagName === update.tagName) {
+      return Promise.resolve();
+    }
+    broadcastAvailableUpdate(update);
+    setState({
+      phase: 'downloading',
+      update,
+      progressPct: 0,
+      errorMsg: null,
+    });
+
+    const task = (async () => {
+      try {
+        await runDownload(update, (event) => {
+          if (event.kind === 'progress') {
+            const progressPct =
+              event.total !== null && event.total > 0
+                ? Math.min(100, Math.round((event.downloaded / event.total) * 100))
+                : null;
+            setState({
+              phase: 'downloading',
+              update,
+              progressPct,
+              errorMsg: null,
+            });
+          } else if (event.kind === 'launching') {
+            setState({
+              phase: 'launching',
+              update,
+              progressPct: 100,
+              errorMsg: null,
+            });
+          }
+        });
+        setState({
+          phase: 'launching',
+          update,
+          progressPct: 100,
+          errorMsg: null,
+        });
+      } catch (error) {
+        setState({
+          phase: 'error',
+          update,
+          progressPct: null,
+          errorMsg: formatUpdateError(error),
+        });
+      } finally {
+        activePromise = null;
+      }
+    })();
+
+    activePromise = task;
+    return task;
+  };
+
+  const relaunchInstall = (update: AvailableAppUpdate): Promise<void> => {
+    if (activePromise !== null) return activePromise;
+    const task = (async () => {
+      let relaunched = false;
+      try {
+        relaunched = await runRelaunch(update);
+      } catch (error) {
+        setState({
+          phase: 'error',
+          update,
+          progressPct: null,
+          errorMsg: formatUpdateError(error),
+        });
+        return;
+      }
+      if (relaunched) {
+        setState({
+          phase: 'launching',
+          update,
+          progressPct: 100,
+          errorMsg: null,
+        });
+      } else {
+        // Cached installer is gone; reset phase so startInstall downloads cleanly.
+        activePromise = null;
+        setState(IDLE_INSTALL_STATE);
+        await startInstall(update);
+      }
+    })().finally(() => {
+      activePromise = null;
+    });
+
+    activePromise = task;
+    return task;
+  };
+
   return {
     getState: () => state,
     subscribe: (listener) => {
@@ -442,63 +544,8 @@ export function createUpdateInstallCoordinator(
         listeners.delete(listener);
       };
     },
-    startInstall: (update) => {
-      if (activePromise !== null) return activePromise;
-      if (state.phase === 'launching' && state.update?.tagName === update.tagName) {
-        return Promise.resolve();
-      }
-      broadcastAvailableUpdate(update);
-      setState({
-        phase: 'downloading',
-        update,
-        progressPct: 0,
-        errorMsg: null,
-      });
-
-      const task = (async () => {
-        try {
-          await runDownload(update, (event) => {
-            if (event.kind === 'progress') {
-              const progressPct =
-                event.total !== null && event.total > 0
-                  ? Math.min(100, Math.round((event.downloaded / event.total) * 100))
-                  : null;
-              setState({
-                phase: 'downloading',
-                update,
-                progressPct,
-                errorMsg: null,
-              });
-            } else if (event.kind === 'launching') {
-              setState({
-                phase: 'launching',
-                update,
-                progressPct: 100,
-                errorMsg: null,
-              });
-            }
-          });
-          setState({
-            phase: 'launching',
-            update,
-            progressPct: 100,
-            errorMsg: null,
-          });
-        } catch (error) {
-          setState({
-            phase: 'error',
-            update,
-            progressPct: null,
-            errorMsg: formatUpdateError(error),
-          });
-        } finally {
-          activePromise = null;
-        }
-      })();
-
-      activePromise = task;
-      return task;
-    },
+    startInstall,
+    relaunchInstall,
     resetError: () => {
       if (state.phase === 'error') {
         setState(IDLE_INSTALL_STATE);
@@ -507,7 +554,10 @@ export function createUpdateInstallCoordinator(
   };
 }
 
-const sharedInstallCoordinator = createUpdateInstallCoordinator(downloadAndInstallUpdate);
+const sharedInstallCoordinator = createUpdateInstallCoordinator(
+  downloadAndInstallUpdate,
+  launchDownloadedInstaller,
+);
 
 export function getUpdateInstallState(): UpdateInstallState {
   return sharedInstallCoordinator.getState();
@@ -521,6 +571,10 @@ export function subscribeUpdateInstallState(
 
 export function startSharedUpdateInstall(update: AvailableAppUpdate): Promise<void> {
   return sharedInstallCoordinator.startInstall(update);
+}
+
+export function relaunchSharedUpdateInstall(update: AvailableAppUpdate): Promise<void> {
+  return sharedInstallCoordinator.relaunchInstall(update);
 }
 
 export function resetSharedUpdateInstallError(): void {

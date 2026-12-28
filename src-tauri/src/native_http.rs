@@ -23,6 +23,7 @@ pub struct NativeHttpState {
   streams: Arc<Mutex<HashMap<String, tauri::async_runtime::JoinHandle<()>>>>,
   next_stream_id: AtomicU64,
   install_in_progress: Arc<AtomicBool>,
+  downloaded_installer: Mutex<Option<(String, std::path::PathBuf)>>,
 }
 
 struct InstallLockGuard(Arc<AtomicBool>);
@@ -566,14 +567,21 @@ pub async fn native_download_and_launch_installer(
     return Err(format!("Could not finalize update file: {error}"));
   }
 
-  let _ = on_event.send(NativeUpdateDownloadEvent::Launching);
+  if let Ok(mut guard) = state.downloaded_installer.lock() {
+    *guard = Some((safe_name.clone(), final_path.clone()));
+  }
 
+  let _ = on_event.send(NativeUpdateDownloadEvent::Launching);
+  spawn_installer(&final_path)
+}
+
+fn spawn_installer(path: &std::path::Path) -> Result<(), String> {
   #[cfg(windows)]
   {
-    match std::process::Command::new(&final_path).spawn() {
+    match std::process::Command::new(path).spawn() {
       Ok(_) => Ok(()),
       Err(direct_error) => std::process::Command::new("explorer.exe")
-        .arg(&final_path)
+        .arg(path)
         .spawn()
         .map(|_| ())
         .map_err(|fallback_error| {
@@ -583,9 +591,39 @@ pub async fn native_download_and_launch_installer(
   }
   #[cfg(not(windows))]
   {
-    let _ = final_path;
+    let _ = path;
     Err("Automatic installer launch is currently implemented for Windows only.".to_owned())
   }
+}
+
+/// Relaunches a previously downloaded installer from the OS temp directory
+/// without re-downloading it. Returns `Ok(false)` if no valid cached file exists.
+#[tauri::command]
+pub fn native_launch_downloaded_installer(
+  state: State<'_, NativeHttpState>,
+  file_name: String,
+) -> Result<bool, String> {
+  let safe_name = sanitize_installer_file_name(&file_name)?;
+  let cached_path = {
+    let guard = state
+      .downloaded_installer
+      .lock()
+      .map_err(|_| "Native HTTP state is poisoned".to_owned())?;
+    match guard.as_ref() {
+      Some((name, path)) if name == &safe_name => path.clone(),
+      _ => return Ok(false),
+    }
+  };
+  let temp_dir = std::env::temp_dir();
+  if !cached_path.starts_with(&temp_dir) || !cached_path.is_file() {
+    return Ok(false);
+  }
+  let size = std::fs::metadata(&cached_path).map(|m| m.len()).unwrap_or(0);
+  if size == 0 {
+    return Ok(false);
+  }
+  spawn_installer(&cached_path)?;
+  Ok(true)
 }
 
 /// Opens a trusted HTTPS GitHub URL in the user's default browser.

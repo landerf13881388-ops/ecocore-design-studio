@@ -505,7 +505,12 @@ function collectInteractions(
       } else if (inter.action === 'play-motion' && inter.targetId) {
         const ownerClips = motion.ownerClipsByNodeId.get(inter.targetId) ?? [];
         const matchedClip = inter.motionClipId
-          ? ownerClips.find((c) => c.clipName === inter.motionClipId || c.clipKey === inter.motionClipId) ?? ownerClips[0]
+          ? ownerClips.find(
+              (c) =>
+                c.clipId === inter.motionClipId ||
+                c.clipName === inter.motionClipId ||
+                c.clipKey === inter.motionClipId,
+            ) ?? ownerClips[0]
           : ownerClips[0];
         if (matchedClip) {
           const prev = byNodeId.get(node.id)?.motionClickClips ?? [];
@@ -2064,11 +2069,15 @@ export function generateCodeProject(
     '    }',
     '',
     '    const toggledClipKeys = [];',
-    '    const motionClickEl = target.closest("[data-motion-click]");',
-    '    if (motionClickEl) {',
+    '    const handledMotionSpecs = new Set();',
+    '    let motionClickEl = target.closest("[data-motion-click]");',
+    '    while (motionClickEl) {',
     '      const specs = parseMotionSpecs(motionClickEl.getAttribute("data-motion-click"));',
-    '      let lastState = "forward";',
+    '      let lastState = null;',
     '      for (const spec of specs) {',
+    '        const specToken = `${spec.clipKey}|${spec.ownerId}`;',
+    '        if (handledMotionSpecs.has(specToken)) continue;',
+    '        handledMotionSpecs.add(specToken);',
     '        const owner = resolveMotionOwner(spec.ownerId, motionClickEl);',
     '        const attr = `data-motion-${spec.clipKey}`;',
     '        const current = owner ? owner.getAttribute(attr) : null;',
@@ -2080,7 +2089,10 @@ export function generateCodeProject(
     '          lastState = setMotionClipState(spec.clipKey, spec.ownerId, "forward", motionClickEl, true) || "forward";',
     '        }',
     '      }',
-    '      motionClickEl.setAttribute("aria-pressed", String(lastState === "forward"));',
+    '      if (lastState !== null) {',
+    '        motionClickEl.setAttribute("aria-pressed", String(lastState === "forward"));',
+    '      }',
+    '      motionClickEl = motionClickEl.parentElement ? motionClickEl.parentElement.closest("[data-motion-click]") : null;',
     '    }',
     '',
     '    const setTextEl = target.closest("[data-action-set-text-target]");',

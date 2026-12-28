@@ -202,4 +202,57 @@ describe('app-updater', () => {
     unsubSettings();
     unsubBadge();
   });
+
+  it('relaunches a cached installer without re-downloading and falls back cleanly if missing', async () => {
+    const sampleUpdate: AvailableAppUpdate = {
+      version: '0.2.12',
+      tagName: 'v0.2.12',
+      releaseUrl: 'https://github.com/acme/studio/releases/tag/v0.2.12',
+      installerUrl: 'https://github.com/acme/studio/releases/download/v0.2.12/EcoCore_0.2.12_x64-setup.exe',
+      installerFileName: 'EcoCore_0.2.12_x64-setup.exe',
+      publishedAt: '2026-12-28T10:00:00Z',
+      releaseNotes: '- Added Install Update button',
+    };
+
+    let downloadCount = 0;
+    let relaunchCount = 0;
+    let relaunchResult: boolean | Error = true;
+
+    const coordinator = createUpdateInstallCoordinator(
+      async (_update, onEvent) => {
+        downloadCount += 1;
+        onEvent({ kind: 'progress', downloaded: 100, total: 100 });
+        onEvent({ kind: 'launching' });
+      },
+      async () => {
+        relaunchCount += 1;
+        if (relaunchResult instanceof Error) throw relaunchResult;
+        return relaunchResult;
+      },
+    );
+
+    await coordinator.startInstall(sampleUpdate);
+    expect(downloadCount).toBe(1);
+    expect(relaunchCount).toBe(0);
+    expect(coordinator.getState().phase).toBe('launching');
+
+    // Cached installer still exists -> relaunches without re-downloading.
+    await coordinator.relaunchInstall(sampleUpdate);
+    expect(relaunchCount).toBe(1);
+    expect(downloadCount).toBe(1);
+    expect(coordinator.getState().phase).toBe('launching');
+
+    // Cached installer missing -> falls back to fresh download.
+    relaunchResult = false;
+    await coordinator.relaunchInstall(sampleUpdate);
+    expect(relaunchCount).toBe(2);
+    expect(downloadCount).toBe(2);
+    expect(coordinator.getState().phase).toBe('launching');
+
+    // Relaunch error -> surfaces error state so user can retry.
+    relaunchResult = new Error('Installer blocked by policy');
+    await coordinator.relaunchInstall(sampleUpdate);
+    expect(coordinator.getState().phase).toBe('error');
+    expect(coordinator.getState().errorMsg).toContain('Installer blocked by policy');
+  });
 });

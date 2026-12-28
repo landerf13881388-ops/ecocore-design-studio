@@ -46,6 +46,7 @@ pub fn run() {
       native_http::native_http_stream_start,
       native_http::native_http_stream_abort,
       native_http::native_download_and_launch_installer,
+      native_http::native_launch_downloaded_installer,
       native_http::native_cleanup_update_temp,
       native_http::native_open_url,
       native_notify::native_notify,

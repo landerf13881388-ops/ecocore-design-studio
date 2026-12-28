@@ -23,7 +23,7 @@ import {
   parsePreviewHtmlFallback,
 } from './syncToDesign';
 import { getMotionClips } from '../prototype/motion';
-import { exportMotionClipCssDetailed } from '../prototype/motionExport';
+import { exportMotionClipCssDetailed, exportMotionToGsapTimeline } from '../prototype/motionExport';
 import {
   composeSceneWithEcoFlow,
   createEcoFlowRuntimeState,
@@ -3558,8 +3558,9 @@ test('PathNode pill toggle knob clips backdrop-filter, animates SVG <path> fill,
   const htmlMotionCss = stylesCss.slice(stylesCss.indexOf('@keyframes ecomotion-click-motion-ellipse'));
   assert.doesNotMatch(htmlMotionCss, /background-color:\s*(#D9D9D9|#272727|#000000|#002024|#D008E4|#ee05ff)/i);
   assert.doesNotMatch(htmlMotionCss, /background-image:\s*none;/);
-  assert.match(stylesCss, /@keyframes ecomotion-click-motion-ellipse-path-fill[\s\S]*?fill:\s*#272727;/);
-  assert.match(stylesCss, /@keyframes ecomotion-click-motion-ellipse-reverse-path-fill[\s\S]*?fill:\s*#ee05ff;/);
+  assert.match(stylesCss, /@keyframes ecomotion-click-motion-ellipse-path-fill[\s\S]*?fill:\s*rgba\(39,\s*39,\s*39,\s*0\.3\);/);
+  assert.match(stylesCss, /@keyframes ecomotion-click-motion-ellipse-path-fill[\s\S]*?fill:\s*rgba\(0,\s*0,\s*0,\s*0\.3\);/);
+  assert.match(stylesCss, /@keyframes ecomotion-click-motion-ellipse-reverse-path-fill[\s\S]*?fill:\s*rgba\(238,\s*5,\s*255,\s*0\.3\);/);
   assert.match(stylesCss, /\.ecomotion-click-motion-ellipse\[data-motion-click-motion="forward"\] > path/);
   assert.match(stylesCss, /\.ecomotion-click-motion-ellipse\[data-motion-click-motion="reverse"\] > path/);
 
@@ -3579,7 +3580,7 @@ test('PathNode pill toggle knob clips backdrop-filter, animates SVG <path> fill,
   const reactMotionCss = reactCss.slice(reactCss.indexOf('@keyframes ecomotion-click-motion-ellipse'));
   assert.doesNotMatch(reactMotionCss, /background-color:\s*(#D9D9D9|#272727|#000000|#002024|#D008E4|#ee05ff)/i);
   assert.doesNotMatch(reactMotionCss, /background-image:\s*none;/);
-  assert.match(reactCss, /@keyframes ecomotion-click-motion-ellipse-reverse-path-fill[\s\S]*?fill:\s*#ee05ff;/);
+  assert.match(reactCss, /@keyframes ecomotion-click-motion-ellipse-reverse-path-fill[\s\S]*?fill:\s*rgba\(238,\s*5,\s*255,\s*0\.3\);/);
 
   // EcoFlow set-style targeting path node
   store.setEcoFlowGraph({
@@ -3606,5 +3607,222 @@ test('PathNode pill toggle knob clips backdrop-filter, animates SVG <path> fill,
   assert.match(efAppTsx, /meta\?\.type === "path"\) nextSt\.fill = col;/);
   assert.match(efAppTsx, /meta\.type !== "ellipse" && meta\.type !== "path"/);
   assert.match(efAppTsx, /efStyleOverrides\[[^\]]+\]\?\.fill/);
+});
+
+test('multi-clip & ancestor click toggles fire together, match clipId on Persian names, and preserve fill opacity', () => {
+  const store = makeBaseDoc();
+  const rootId = store.document.rootId;
+  const boardId = createId('frame');
+  const bgClipId = 'clip-bg-red-blue';
+  const knobClipId = 'clip-knob-fa';
+  const knobId = createId('path');
+  const tintRectId = createId('rect');
+
+  const k = 35 * 0.5522847498;
+  store.add(
+    {
+      id: boardId,
+      type: 'frame',
+      name: 'Desktop',
+      parent: rootId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 0, y: 0 },
+      size: { width: 400, height: 300 },
+      rotation: 0,
+      opacity: 1,
+      fills: [{ type: 'solid', color: '#FF0000', opacity: 1 }],
+      strokes: [],
+      cornerRadius: 0,
+      isArtboard: true,
+      clipsContent: true,
+    motion: {
+      trigger: 'click',
+      mode: 'toggle',
+      keyframes: [],
+      clips: [
+        {
+          id: bgClipId,
+          name: 'رنگ پس‌زمینه',
+          trigger: 'click',
+          mode: 'toggle',
+          durationMs: 300,
+          keyframes: [],
+          channelTracks: [
+            {
+              id: 'tr-bg-fill',
+              nodeId: boardId,
+              channel: 'fill',
+              keyframes: [
+                { id: 'bf1', timeMs: 0, value: '#FF0000', easing: 'ease-out' },
+                { id: 'bf2', timeMs: 300, value: '#0000FF', easing: 'ease-out' },
+              ],
+            },
+          ],
+        },
+        {
+          id: knobClipId,
+          name: 'حرکت دکمه',
+          trigger: 'click',
+          mode: 'toggle',
+          durationMs: 300,
+          hitTargetNodeId: knobId,
+          keyframes: [],
+          channelTracks: [
+            {
+              id: 'tr-k-x',
+              nodeId: knobId,
+              channel: 'x',
+              keyframes: [
+                { id: 'kx1', timeMs: 0, value: 120, easing: 'ease-out' },
+                { id: 'kx2', timeMs: 300, value: 200, easing: 'ease-out' },
+              ],
+            },
+            {
+              id: 'tr-k-fill',
+              nodeId: knobId,
+              channel: 'fill',
+              keyframes: [
+                { id: 'kf1', timeMs: 0, value: '#D9D9D9', easing: 'ease-out' },
+                { id: 'kf2', timeMs: 300, value: '#000000', easing: 'ease-out' },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    } as FrameNode,
+    rootId,
+  );
+
+  store.add(
+    withPathMirrors({
+      id: knobId,
+      type: 'path',
+      name: 'Knob',
+      parent: boardId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 120, y: 115 },
+      size: { width: 70, height: 70 },
+      rotation: 0,
+      opacity: 1,
+      fills: [{ type: 'solid', color: '#D9D9D9', opacity: 0.3 }],
+      strokes: [],
+      cornerRadius: 0,
+      contours: [
+        {
+          closed: true,
+          points: [
+            { x: 0, y: 35, handleIn: { x: 0, y: 35 + k }, handleOut: { x: 0, y: 35 - k } },
+            { x: 35, y: 0, handleIn: { x: 35 - k, y: 0 }, handleOut: { x: 35 + k, y: 0 } },
+            { x: 70, y: 35, handleIn: { x: 70, y: 35 - k }, handleOut: { x: 70, y: 35 + k } },
+            { x: 35, y: 70, handleIn: { x: 35 + k, y: 70 }, handleOut: { x: 35 - k, y: 70 } },
+          ],
+        },
+      ],
+      interactions: [
+        {
+          id: 'int-play-bg',
+          trigger: 'click',
+          action: 'play-motion',
+          targetId: boardId,
+          motionClipId: bgClipId,
+          transition: { type: 'instant', durationMs: 0, easing: 'linear' },
+        },
+      ],
+    }),
+    boardId,
+  );
+
+  store.add(
+    {
+      id: tintRectId,
+      type: 'rect',
+      name: 'TintTrack',
+      parent: boardId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 100, y: 100 },
+      size: { width: 180, height: 80 },
+      rotation: 0,
+      opacity: 1,
+      fills: [{ type: 'solid', color: '#112233', opacity: 0.4 }],
+      strokes: [],
+      cornerRadius: 40,
+      motion: {
+        trigger: 'click',
+        mode: 'toggle',
+        keyframes: [],
+        clips: [
+          {
+            id: 'clip-rect-tint',
+            name: 'Tint',
+            trigger: 'click',
+            mode: 'toggle',
+            durationMs: 250,
+            keyframes: [],
+            channelTracks: [
+              {
+                id: 'tr-r-fill',
+                nodeId: tintRectId,
+                channel: 'fill',
+                keyframes: [
+                  { id: 'rf1', timeMs: 0, value: '#112233', easing: 'ease-out' },
+                  { id: 'rf2', timeMs: 250, value: '#FF0000', easing: 'ease-out' },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    } as RectNode,
+    boardId,
+  );
+
+  // 1) Non-path rect fill opacity preserved in CSS keyframes
+  const tintClip = store.document.nodes[tintRectId]!.motion!.clips![0]!;
+  const tintCss = exportMotionClipCssDetailed(store.document.nodes, tintRectId, tintClip, {
+    stateDrivenInteractive: true,
+  })!;
+  assert.match(tintCss.css, /background-color:\s*rgba\(255,\s*0,\s*0,\s*0\.4\);/);
+
+  // 2) GSAP export preserves fill opacity on both path and rect
+  const knobClip = store.document.nodes[boardId]!.motion!.clips![1]!;
+  const gsapKnob = exportMotionToGsapTimeline(store.document.nodes, boardId, knobClip);
+  assert.match(gsapKnob, /rgba\(0, 0, 0, 0\.3\)/);
+  const gsapTint = exportMotionToGsapTimeline(store.document.nodes, tintRectId, tintClip);
+  assert.match(gsapTint, /rgba\(255, 0, 0, 0\.4\)/);
+
+  // 3) Persian clip names produce distinct clipKeys and play-motion resolves by clipId (bgClipId = 'clip')
+  const htmlBundle = generateCodeProject(store.document, {
+    format: 'html-css-js',
+    projectName: 'MultiClipToggle',
+  });
+  const html = htmlBundle.files.find((f) => f.path === 'index.html')!.content;
+  const scriptJs = htmlBundle.files.find((f) => f.path === 'script.js')!.content;
+  const stylesCss = htmlBundle.files.find((f) => f.path === 'styles.css')!.content;
+
+  // Background Red->Blue keyframes exist
+  assert.match(stylesCss, /background-color:\s*#0000FF;/i);
+  // Knob triggers BOTH its own clip and play-motion bg clip (deduplicated)
+  assert.match(html, /data-motion-click="clip\|[^"]+\|toggle,clip-2\|[^"]+\|toggle"/);
+  // Vanilla JS walks ALL ancestor [data-motion-click] elements
+  assert.match(scriptJs, /while \(motionClickEl\)/);
+  assert.match(scriptJs, /handledMotionSpecs/);
+
+  // 4) React live preview preserves multi-clip onClick and walks all ancestors
+  const reactBundle = generateCodeProject(store.document, {
+    format: 'react-tailwind',
+    projectName: 'MultiClipToggle',
+  });
+  const appTsx = reactBundle.files.find((f) => f.path === 'src/App.tsx')!.content;
+  const merged = mergeCodeBundleWithOverrides(reactBundle, { 'src/App.tsx': `${appTsx}\n` });
+  assert.match(merged.previewHtml, /data-react-toggle="[^"]*,[^"]*"/);
+  assert.match(merged.previewHtml, /while \(el\)/);
+  assert.match(merged.previewHtml, /seenToggle/);
 });
 

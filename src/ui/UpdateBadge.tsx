@@ -15,6 +15,7 @@ import {
   getLastAvailableUpdate,
   getUpdateInstallState,
   openExternalUpdateUrl,
+  relaunchSharedUpdateInstall,
   startSharedUpdateInstall,
   subscribeUpdateInstallState,
   type AvailableAppUpdate,
@@ -78,6 +79,12 @@ export function UpdateBadge() {
     if (activeUpdate === null) return;
     setDismissedTag(null);
     void startSharedUpdateInstall(activeUpdate);
+  }, [activeUpdate]);
+
+  const relaunchInstall = useCallback(() => {
+    if (activeUpdate === null) return;
+    setDismissedTag(null);
+    void relaunchSharedUpdateInstall(activeUpdate);
   }, [activeUpdate]);
 
   if (activeUpdate === null) return null;
@@ -170,20 +177,33 @@ export function UpdateBadge() {
       )}
 
       {phase === 'launching' && (
-        <div className="update-badge-row">
-          <span className="update-badge-ok">
-            <CheckCircle2 size={15} aria-hidden="true" />
-            <span>{t.updateBadge.launched}</span>
-          </span>
-          <button
-            type="button"
-            onClick={() => setDismissedTag(activeUpdate.tagName)}
-            aria-label={t.common.close}
-            className="update-badge-close"
-          >
-            <X size={13} aria-hidden="true" />
-          </button>
-        </div>
+        <>
+          <div className="update-badge-row">
+            <span className="update-badge-ok">
+              <CheckCircle2 size={15} aria-hidden="true" />
+              <span>{t.updateBadge.launched}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setDismissedTag(activeUpdate.tagName)}
+              aria-label={t.common.close}
+              className="update-badge-close"
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </div>
+          <div className="update-badge-actions">
+            <button
+              type="button"
+              onClick={relaunchInstall}
+              className="update-badge-action"
+              data-testid="app-update-relaunch"
+            >
+              <ArrowDownCircle size={11} aria-hidden="true" />
+              <span>{t.settings.installUpdate}</span>
+            </button>
+          </div>
+        </>
       )}
 
       {phase === 'error' && (

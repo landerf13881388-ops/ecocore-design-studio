@@ -17,6 +17,7 @@ import {
   openExternalUpdateUrl,
   readCurrentAppVersion,
   readUpdateRepository,
+  relaunchSharedUpdateInstall,
   startSharedUpdateInstall,
   subscribeUpdateInstallState,
   type AvailableAppUpdate,
@@ -212,8 +213,15 @@ export function WhatsNewDialog() {
   const startInstall = useCallback(() => {
     const update = payload?.update ?? null;
     if (update === null) return;
+    if (
+      installState.phase === 'launching' &&
+      installState.update?.tagName === update.tagName
+    ) {
+      void relaunchSharedUpdateInstall(update);
+      return;
+    }
     void startSharedUpdateInstall(update);
-  }, [payload]);
+  }, [installState.phase, installState.update?.tagName, payload]);
 
   if (!open || payload === null) return null;
 
@@ -373,7 +381,7 @@ export function WhatsNewDialog() {
                 <button
                   type="button"
                   className="about-updates-btn is-primary"
-                  disabled={installPhase === 'downloading' || installPhase === 'launching'}
+                  disabled={installPhase === 'downloading'}
                   onClick={startInstall}
                   data-testid="whats-new-install"
                 >
@@ -386,7 +394,7 @@ export function WhatsNewDialog() {
                     {installPhase === 'error'
                       ? `${t.whatsNew.retryBtn} v${payload.version}`
                       : installPhase === 'launching'
-                        ? t.whatsNew.launchedBtn
+                        ? t.settings.installUpdate
                         : `${t.whatsNew.installBtn} v${payload.version}`}
                   </span>
                 </button>

@@ -108,6 +108,7 @@ export interface UiDictionary {
     readonly downloadInstall: string;
     readonly downloading: string;
     readonly installerLaunched: string;
+    readonly installUpdate: string;
     readonly retryDownload: string;
     readonly openReleasePage: string;
   };
@@ -284,6 +285,7 @@ const EN: UiDictionary = {
     downloadInstall: 'Download & install',
     downloading: 'Downloading',
     installerLaunched: 'Installer launched — follow setup to finish updating.',
+    installUpdate: 'Install Update',
     retryDownload: 'Retry download',
     openReleasePage: 'Open release page',
   },
@@ -460,6 +462,7 @@ const FA: UiDictionary = {
     downloadInstall: 'دانلود و نصب',
     downloading: 'در حال دانلود',
     installerLaunched: 'نصاب اجرا شد — برای پایان، مراحل نصب را دنبال کنید.',
+    installUpdate: 'نصب آپدیت',
     retryDownload: 'تلاش مجدد',
     openReleasePage: 'باز کردن صفحه‌ی ریلیز',
   },
@@ -636,6 +639,7 @@ const AR: UiDictionary = {
     downloadInstall: 'تنزيل وتثبيت',
     downloading: 'جارٍ التنزيل',
     installerLaunched: 'تم تشغيل المثبّت — أكمل خطوات التثبيت.',
+    installUpdate: 'تثبيت التحديث',
     retryDownload: 'إعادة التنزيل',
     openReleasePage: 'فتح صفحة الإصدار',
   },
@@ -812,6 +816,7 @@ const ZH: UiDictionary = {
     downloadInstall: '下载并安装',
     downloading: '正在下载',
     installerLaunched: '安装程序已启动 —— 请按提示完成更新。',
+    installUpdate: '安装更新',
     retryDownload: '重新下载',
     openReleasePage: '打开发布页',
   },
@@ -988,6 +993,7 @@ const KO: UiDictionary = {
     downloadInstall: '다운로드 및 설치',
     downloading: '다운로드 중',
     installerLaunched: '설치 프로그램이 실행되었습니다 — 안내에 따라 완료하세요.',
+    installUpdate: '업데이트 설치',
     retryDownload: '다시 다운로드',
     openReleasePage: '릴리스 페이지 열기',
   },
@@ -1164,6 +1170,7 @@ const RU: UiDictionary = {
     downloadInstall: 'Скачать и установить',
     downloading: 'Загрузка',
     installerLaunched: 'Установщик запущен — следуйте инструкциям на экране.',
+    installUpdate: 'Установить обновление',
     retryDownload: 'Повторить загрузку',
     openReleasePage: 'Открыть страницу релиза',
   },

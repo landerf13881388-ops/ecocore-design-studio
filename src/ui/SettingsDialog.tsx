@@ -22,6 +22,7 @@ import {
   openExternalUpdateUrl,
   readCurrentAppVersion,
   readUpdateRepository,
+  relaunchSharedUpdateInstall,
   startSharedUpdateInstall,
   subscribeUpdateInstallState,
   type AvailableAppUpdate,
@@ -223,7 +224,7 @@ export function SettingsDialog({ open, initialSection = 'general', onClose }: Se
   onCloseRef.current = onClose;
 
   const handleCheckForUpdates = useCallback(async () => {
-    if (installState.phase === 'downloading' || installState.phase === 'launching') {
+    if (installState.phase === 'downloading') {
       return;
     }
     if (!isTauriRuntime()) {
@@ -251,6 +252,10 @@ export function SettingsDialog({ open, initialSection = 'general', onClose }: Se
 
   const handleInstallUpdate = useCallback((update: AvailableAppUpdate) => {
     void startSharedUpdateInstall(update);
+  }, []);
+
+  const handleRelaunchUpdate = useCallback((update: AvailableAppUpdate) => {
+    void relaunchSharedUpdateInstall(update);
   }, []);
 
   // Only initialize section & local snapshots when transitioning from closed -> open.
@@ -944,8 +949,7 @@ export function SettingsDialog({ open, initialSection = 'general', onClose }: Se
                         data-testid="settings-check-updates"
                         disabled={
                           updateState.kind === 'checking' ||
-                          updateState.kind === 'downloading' ||
-                          updateState.kind === 'launching'
+                          updateState.kind === 'downloading'
                         }
                         onClick={() => void handleCheckForUpdates()}
                         className="about-updates-btn"
@@ -1079,10 +1083,23 @@ export function SettingsDialog({ open, initialSection = 'general', onClose }: Se
                       className="about-updates-banner is-ok"
                       data-testid="settings-update-status"
                     >
-                      <span className="about-updates-inline">
-                        <CheckCircle2 size={15} aria-hidden="true" />
-                        <span>{t.settings.installerLaunched}</span>
-                      </span>
+                      <div className="about-updates-row">
+                        <span className="about-updates-inline">
+                          <CheckCircle2 size={15} aria-hidden="true" />
+                          <span>{t.settings.installerLaunched}</span>
+                        </span>
+                        <div className="about-updates-actions">
+                          <button
+                            type="button"
+                            data-testid="settings-relaunch-update"
+                            onClick={() => void handleRelaunchUpdate(updateState.update)}
+                            className="about-updates-btn is-primary is-sm"
+                          >
+                            <ArrowDownCircle size={13} aria-hidden="true" />
+                            <span>{t.settings.installUpdate}</span>
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   ) : null}
 

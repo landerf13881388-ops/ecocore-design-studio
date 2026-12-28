@@ -241,6 +241,17 @@ function mirrorTracksForReverse(
   });
 }
 
+function applyNodeFillOpacity(color: string, liveNode: SceneNode | undefined): string {
+  if (!liveNode || liveNode.type === 'text' || liveNode.fills.length === 0) {
+    return color;
+  }
+  const alpha = liveNode.fills[0]?.opacity ?? 1;
+  if (alpha < 0.999 && color.trim().startsWith('#')) {
+    return colorWithAlphaCss(color, alpha);
+  }
+  return color;
+}
+
 function buildKeyframesCssBlock(
   animName: string,
   nodeTracks: readonly MotionChannelTrack[],
@@ -334,10 +345,10 @@ function buildKeyframesCssBlock(
         if (liveNode?.type === 'text') {
           decls.push(`    color: ${sf};`);
         } else if (liveNode?.type === 'path') {
-          pathFillDecl = `    fill: ${sf};`;
+          pathFillDecl = `    fill: ${applyNodeFillOpacity(sf, liveNode)};`;
         } else {
           decls.push(`    background-image: none;`);
-          decls.push(`    background-color: ${sf};`);
+          decls.push(`    background-color: ${applyNodeFillOpacity(sf, liveNode)};`);
         }
       } else if (sf !== null && isGradientPaintValue(sf) && liveNode?.type !== 'path') {
         decls.push(`    background-image: ${formatCssGradient(sf)};`);
@@ -419,6 +430,7 @@ function buildKeyframesCssBlock(
 }
 
 export interface ExportedMotionClipCss {
+  readonly clipId: string;
   readonly clipKey: string;
   readonly clipName: string;
   readonly ownerNodeId: NodeId;
@@ -673,6 +685,7 @@ export function exportMotionClipCssDetailed(
   }
 
   return {
+    clipId: clip.id,
     clipKey,
     clipName: clip.name,
     ownerNodeId: rootId,
@@ -1489,7 +1502,8 @@ export function exportMotionToGsapTimeline(
       if (fillTrack !== undefined && liveNode?.type !== 'path') {
         const s = sampleChannelTrackAtTime(fillTrack, ms);
         if (typeof s === 'string') {
-          vars[liveNode?.type === 'text' ? 'color' : 'backgroundColor'] = s;
+          vars[liveNode?.type === 'text' ? 'color' : 'backgroundColor'] =
+            liveNode?.type === 'text' ? s : applyNodeFillOpacity(s, liveNode);
         }
       }
       return vars;
@@ -1498,7 +1512,7 @@ export function exportMotionToGsapTimeline(
     const buildPathFillAt = (ms: number): string | null => {
       if (liveNode?.type !== 'path' || fillTrack === undefined) return null;
       const s = sampleChannelTrackAtTime(fillTrack, ms);
-      return typeof s === 'string' ? s : null;
+      return typeof s === 'string' ? applyNodeFillOpacity(s, liveNode) : null;
     };
 
     lines.push(`  // Layer: ${layerName}`);
