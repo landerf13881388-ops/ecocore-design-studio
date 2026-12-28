@@ -168,4 +168,26 @@ describe('desktop-notifications', () => {
     requestDesktopNotificationPermission(MockNotification);
     expect(MockNotification.requestPermission).toHaveBeenCalledTimes(1);
   });
+
+  it('invokes native_notify directly in Tauri runtime without requiring browser permission', () => {
+    const invokeSpy = vi.fn(async () => true);
+    expect(
+      sendDesktopNotification(
+        { title: 'EcoBot', body: 'تمام شد', icon: '/icon.png' },
+        { isTauri: true, invoker: invokeSpy, inactive: false },
+      ),
+    ).toBe(false);
+    expect(invokeSpy).not.toHaveBeenCalled();
+
+    expect(
+      sendDesktopNotification(
+        { title: 'EcoBot', body: 'تمام شد', icon: '/icon.png' },
+        { isTauri: true, invoker: invokeSpy, inactive: true, api: null },
+      ),
+    ).toBe(true);
+    expect(invokeSpy).toHaveBeenCalledWith('native_notify', {
+      title: 'EcoBot',
+      body: 'تمام شد',
+    });
+  });
 });

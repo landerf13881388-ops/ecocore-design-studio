@@ -224,6 +224,17 @@ const TW_BLURS: Readonly<Record<string, string>> = {
   'backdrop-blur-3xl': 'blur(64px)',
 };
 
+const TW_LAYER_BLURS: Readonly<Record<string, string>> = {
+  'blur-none': 'none',
+  'blur-sm': 'blur(4px)',
+  blur: 'blur(8px)',
+  'blur-md': 'blur(12px)',
+  'blur-lg': 'blur(16px)',
+  'blur-xl': 'blur(24px)',
+  'blur-2xl': 'blur(40px)',
+  'blur-3xl': 'blur(64px)',
+};
+
 const TW_GRADIENT_DIRS: Readonly<Record<string, string>> = {
   'bg-gradient-to-t': 'to top',
   'bg-gradient-to-tr': 'to top right',
@@ -361,6 +372,7 @@ export function tailwindClassToDecl(rawCls: string): string | null {
   if (cls === 'object-contain') return 'object-fit: contain;';
 
   if (TW_SHADOWS[cls]) return `box-shadow: ${TW_SHADOWS[cls]};`;
+  if (TW_LAYER_BLURS[cls]) return `filter: ${TW_LAYER_BLURS[cls]};`;
   if (TW_BLURS[cls]) return `backdrop-filter: ${TW_BLURS[cls]}; -webkit-backdrop-filter: ${TW_BLURS[cls]};`;
   if (TW_GRADIENT_DIRS[cls]) {
     return `background-image: linear-gradient(${TW_GRADIENT_DIRS[cls]}, var(--tw-gradient-stops, var(--tw-gradient-from, #1e1b4b), var(--tw-gradient-to, #0f172a)));`;
@@ -496,6 +508,12 @@ export function tailwindClassToDecl(rawCls: string): string | null {
   }
   if (cls.startsWith('shadow-[') && cls.endsWith(']')) {
     return `box-shadow: ${cls.slice(8, -1).replace(/_/g, ' ')};`;
+  }
+  if (cls.startsWith('drop-shadow-[') && cls.endsWith(']')) {
+    return `filter: drop-shadow(${cls.slice(13, -1).replace(/_/g, ' ')});`;
+  }
+  if (cls.startsWith('blur-[') && cls.endsWith(']')) {
+    return `filter: blur(${cls.slice(6, -1)});`;
   }
   if (cls.startsWith('backdrop-blur-[') && cls.endsWith(']')) {
     const inner = cls.slice(15, -1);

@@ -1,6 +1,7 @@
 mod crc32;
 mod native_file;
 mod native_http;
+mod native_notify;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -47,6 +48,7 @@ pub fn run() {
       native_http::native_download_and_launch_installer,
       native_http::native_cleanup_update_temp,
       native_http::native_open_url,
+      native_notify::native_notify,
     ])
     .run(tauri::generate_context!())
     .expect("error while building tauri application");

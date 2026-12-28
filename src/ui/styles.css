@@ -25226,17 +25226,37 @@ button.ef-preview-source-tag:hover {
 
 .img-editor-btn.is-primary {
   background: var(--brand-grad);
+  background-color: var(--brand);
   border-color: transparent;
   color: #ffffff;
   font-weight: 600;
   box-shadow: 0 2px 10px rgba(124, 58, 237, 0.35);
 }
 
-.img-editor-btn.is-primary:hover:not(:disabled) {
+.img-editor-btn.is-primary:hover:not(:disabled),
+.img-editor-btn.is-primary:focus-visible:not(:disabled) {
   background: var(--brand-grad);
+  background-color: var(--brand);
   border-color: transparent;
   color: #ffffff;
-  filter: brightness(1.08);
+  filter: brightness(1.06);
+}
+
+[data-theme='light'] .img-editor-btn.is-primary {
+  background: var(--brand-grad);
+  background-color: var(--brand);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 2px 10px rgba(59, 110, 245, 0.28);
+}
+
+[data-theme='light'] .img-editor-btn.is-primary:hover:not(:disabled),
+[data-theme='light'] .img-editor-btn.is-primary:focus-visible:not(:disabled) {
+  background: var(--brand-grad);
+  background-color: var(--brand);
+  border-color: transparent;
+  color: #ffffff;
+  filter: brightness(0.92);
 }
 
 .img-editor-btn.is-danger-outline {
@@ -25249,6 +25269,12 @@ button.ef-preview-source-tag:hover {
   background: rgba(239, 68, 68, 0.2);
   border-color: rgba(239, 68, 68, 0.58);
   color: var(--danger);
+}
+
+[data-theme='light'] .img-editor-btn.is-danger-outline:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(220, 38, 38, 0.6);
+  color: #b91c1c;
 }
 
 .img-editor-btn.is-full {
@@ -25854,10 +25880,21 @@ button.ef-preview-source-tag:hover {
   white-space: nowrap;
 }
 
+.img-editor-seg button:hover:not(.is-active) {
+  color: var(--text);
+  background: var(--tint-soft);
+}
+
 .img-editor-seg button.is-active {
   background: var(--surface-3);
   color: var(--text);
   font-weight: 600;
+}
+
+[data-theme='light'] .img-editor-seg button.is-active {
+  background: #ffffff;
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(20, 24, 34, 0.12);
 }
 
 .img-editor-format-row {

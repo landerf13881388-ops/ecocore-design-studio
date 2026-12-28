@@ -23,6 +23,7 @@ import {
   parsePreviewHtmlFallback,
 } from './syncToDesign';
 import { getMotionClips } from '../prototype/motion';
+import { exportMotionClipCssDetailed } from '../prototype/motionExport';
 import {
   composeSceneWithEcoFlow,
   createEcoFlowRuntimeState,
@@ -3221,5 +3222,156 @@ test('codegen preserves linear/radial gradient fidelity, circular ellipses, corn
   );
 });
 
+test('ellipse nodes never lose circular border-radius in EcoMotion or EcoFlow, solid fill transitions clear gradients, and tailwindLite compiles blur/drop-shadow', () => {
+  // tailwindLite layer blur & arbitrary drop-shadow utilities
+  assert.equal(tailwindClassToDecl('blur-[12px]'), 'filter: blur(12px);');
+  assert.equal(tailwindClassToDecl('blur-md'), 'filter: blur(12px);');
+  assert.equal(
+    tailwindClassToDecl('drop-shadow-[0_2px_6px_rgba(34,211,238,0.5)]'),
+    'filter: drop-shadow(0 2px 6px rgba(34,211,238,0.5));',
+  );
 
+  // EcoMotion CSS keyframes: never emit border-radius: 0px on ellipse, and clear background-image on solid fill
+  const store = makeBaseDoc();
+  const rootId = store.document.rootId;
+  const boardId = createId('frame');
+  store.add(
+    {
+      id: boardId,
+      type: 'frame',
+      name: 'ToggleBoard',
+      parent: rootId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 0, y: 0 },
+      size: { width: 320, height: 180 },
+      rotation: 0,
+      opacity: 1,
+      fills: [{ type: 'solid', color: '#000000', opacity: 1 }],
+      strokes: [],
+      cornerRadius: 0,
+      isArtboard: true,
+      clipsContent: true,
+    } as FrameNode,
+    rootId,
+  );
+  const knobId = createId('ellipse');
+  store.add(
+    {
+      id: knobId,
+      type: 'ellipse',
+      name: 'ToggleKnob',
+      parent: boardId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 20, y: 10 },
+      size: { width: 64, height: 64 },
+      rotation: 0,
+      opacity: 1,
+      fills: [
+        {
+          type: 'gradient',
+          opacity: 1,
+          gradient: { type: 'radial', center: { x: 0.5, y: 0.5 }, radius: 0.5 },
+          stops: [
+            { position: 0, color: '#8BF2FF', alpha: 1 },
+            { position: 1, color: '#6E9CFF', alpha: 1 },
+          ],
+        },
+      ],
+      strokes: [],
+      cornerRadius: 0,
+    } as EllipseNode,
+    boardId,
+  );
+  const exported = exportMotionClipCssDetailed(
+    store.document.nodes,
+    knobId,
+    {
+      id: 'clip-toggle',
+      name: 'Toggle',
+      trigger: 'click',
+      mode: 'toggle',
+      durationMs: 300,
+      keyframes: [],
+      channelTracks: [
+        {
+          id: 'tr-rad',
+          nodeId: knobId,
+          channel: 'cornerRadius',
+          keyframes: [
+            { id: 'k1', timeMs: 0, value: 0, easing: 'ease-out' },
+            { id: 'k2', timeMs: 300, value: 0, easing: 'ease-out' },
+          ],
+        },
+        {
+          id: 'tr-fill',
+          nodeId: knobId,
+          channel: 'fill',
+          keyframes: [
+            { id: 'f1', timeMs: 0, value: '#8BF2FF', easing: 'ease-out' },
+            { id: 'f2', timeMs: 300, value: '#E845F4', easing: 'ease-out' },
+          ],
+        },
+      ],
+    },
+    { stateDrivenInteractive: true },
+  );
+  assert.ok(exported !== null);
+  assert.doesNotMatch(exported.css, /border-radius:\s*0px/);
+  assert.match(exported.css, /background-image:\s*none;/);
+  assert.match(exported.css, /background-color:\s*#E845F4;/);
 
+  // EcoFlow set-style runtime guards both vanilla JS and React outputs
+  store.setEcoFlowGraph({
+    ...store.ecoFlow,
+    nodes: [
+      {
+        id: 'ef-ev',
+        kind: 'layer-event',
+        x: 0,
+        y: 0,
+        config: { targetNodeId: knobId, event: 'click' },
+      },
+      {
+        id: 'ef-style',
+        kind: 'set-style',
+        x: 240,
+        y: 0,
+        config: {
+          targetNodeId: knobId,
+          applyFill: true,
+          fillColor: '#E845F4',
+          applyCornerRadius: true,
+          cornerRadius: 0,
+        },
+      },
+    ],
+    edges: [
+      {
+        id: 'ef-edge-1',
+        fromNodeId: 'ef-ev',
+        fromPort: 'trigger',
+        toNodeId: 'ef-style',
+        toPort: 'trigger',
+      },
+    ],
+  });
+  const efHtmlBundle = generateCodeProject(store.document, {
+    format: 'html-css-js',
+    projectName: 'ToggleFlow',
+  });
+  const scriptJs = efHtmlBundle.files.find((f) => f.path === 'script.js')!.content;
+  assert.match(scriptJs, /meta\.type !== "ellipse"/);
+  assert.match(scriptJs, /dest\.style\.backgroundImage = "none"/);
+
+  const efReactBundle = generateCodeProject(store.document, {
+    format: 'react-tailwind',
+    projectName: 'ToggleFlow',
+  });
+  const appTsx = efReactBundle.files.find((f) => f.path === 'src/App.tsx')!.content;
+  assert.match(appTsx, /meta\.type !== "ellipse"/);
+  assert.match(appTsx, /nextSt\.backgroundImage = "none"/);
+});

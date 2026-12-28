@@ -184,6 +184,7 @@ function groupClipTracksByNode(
     for (const [id, firstNode] of Object.entries(first.nodes)) {
       const synthetic: MotionChannelTrack[] = [];
       for (const ch of ['x', 'y', 'width', 'height', 'rotation', 'opacity', 'fill', 'cornerRadius'] as const) {
+        if (ch === 'cornerRadius' && firstNode.type === 'ellipse') continue;
         const kfs: MotionChannelKeyframe[] = [];
         let changed = false;
         const v0 = extractChannelValue(firstNode, ch);
@@ -324,13 +325,17 @@ function buildKeyframesCssBlock(
     if (fillTrack !== undefined) {
       const sf = sampleChannelTrackAtTime(fillTrack, ms);
       if (typeof sf === 'string') {
-        const prop = liveNode?.type === 'text' ? 'color' : 'background-color';
-        decls.push(`    ${prop}: ${sf};`);
+        if (liveNode?.type === 'text') {
+          decls.push(`    color: ${sf};`);
+        } else {
+          decls.push(`    background-image: none;`);
+          decls.push(`    background-color: ${sf};`);
+        }
       } else if (sf !== null && isGradientPaintValue(sf)) {
         decls.push(`    background-image: ${formatCssGradient(sf)};`);
       }
     }
-    if (radTrack !== undefined) {
+    if (radTrack !== undefined && liveNode?.type !== 'ellipse') {
       const sr = sampleChannelTrackAtTime(radTrack, ms);
       if (typeof sr === 'number') decls.push(`    border-radius: ${Math.round(sr * 100) / 100}px;`);
     }
@@ -1267,7 +1272,9 @@ export function exportMotionToFramerMotion(
     assignChannel('opacity', sampleScalar(opTrack, (v) => v));
     assignChannel('width', sampleScalar(wTrack, (v) => v));
     assignChannel('height', sampleScalar(hTrack, (v) => v));
-    assignChannel('borderRadius', sampleScalar(radTrack, (v) => v));
+    if (liveNode?.type !== 'ellipse') {
+      assignChannel('borderRadius', sampleScalar(radTrack, (v) => v));
+    }
 
     const trInfo = resolvePrimaryTransition(nodeTracks);
     const transitionObj: Record<string, unknown> = trInfo.isSpring
@@ -1428,7 +1435,7 @@ export function exportMotionToGsapTimeline(
         const s = sampleChannelTrackAtTime(hTrack, ms);
         if (typeof s === 'number') vars['height'] = round3(s);
       }
-      if (radTrack !== undefined) {
+      if (radTrack !== undefined && liveNode?.type !== 'ellipse') {
         const s = sampleChannelTrackAtTime(radTrack, ms);
         if (typeof s === 'number') vars['borderRadius'] = round3(s);
       }

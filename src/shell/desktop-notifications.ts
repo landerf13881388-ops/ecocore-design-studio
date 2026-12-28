@@ -1,4 +1,6 @@
+import { invoke } from '@tauri-apps/api/core';
 import type { EcoBotStateSnapshot } from '../engine/agent/types';
+import { isTauriRuntime } from './native-project-file';
 
 export interface DesktopNotificationPayload {
   readonly title: string;
@@ -173,11 +175,30 @@ export function sendDesktopNotification(
   deps: {
     readonly api?: NotificationCtorLike | null;
     readonly inactive?: boolean;
+    readonly isTauri?: boolean;
+    readonly invoker?: (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
     readonly onFocus?: () => void;
   } = {},
 ): boolean {
   const inactive = deps.inactive ?? isAppWindowInactive();
   if (!inactive) return false;
+
+  const runningInTauri = deps.isTauri ?? isTauriRuntime();
+  if (runningInTauri) {
+    try {
+      const call = deps.invoker ?? invoke;
+      void call('native_notify', {
+        title: payload.title,
+        body: payload.body,
+      }).catch(() => {
+        // Ignore native toast dispatch failures.
+      });
+      return true;
+    } catch {
+      // Fall through to Web Notification API if available.
+    }
+  }
+
   const api = deps.api === undefined ? getNotificationApi() : deps.api;
   if (!api || api.permission !== 'granted') return false;
   try {
