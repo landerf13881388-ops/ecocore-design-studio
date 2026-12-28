@@ -122,16 +122,51 @@ function paintToCss(paint: Paint, size: { width: number; height: number }): stri
 }
 
 function gradientToCss(paint: GradientPaint, size: { width: number; height: number }): string {
-  const stops = sortedGradientStops(paint.stops)
+  const ordered = sortedGradientStops(paint.stops);
+  const stops = ordered
     .map((s) => `${stopCss({ ...s, alpha: s.alpha * paint.opacity })} ${round2(s.position * 100)}%`)
     .join(', ');
   if (paint.gradient.type === 'radial') {
     const cx = round2(paint.gradient.center.x * 100);
     const cy = round2(paint.gradient.center.y * 100);
+    const radiusPx = paint.gradient.radius * Math.hypot(size.width, size.height);
+    if (radiusPx > 1e-6 && Number.isFinite(radiusPx)) {
+      return `radial-gradient(circle ${px(radiusPx)} at ${cx}% ${cy}%, ${stops})`;
+    }
     return `radial-gradient(circle at ${cx}% ${cy}%, ${stops})`;
   }
-  const deg = round2(linearAngleDeg(paint.gradient, size));
+  const rawDeg = linearAngleDeg(paint.gradient, size) + 90;
+  const deg = round2(((rawDeg % 360) + 360) % 360);
   return `linear-gradient(${deg}deg, ${stops})`;
+}
+
+function buildSvgGradientDef(
+  paint: GradientPaint,
+  size: { width: number; height: number },
+  gradId: string,
+  jsxAttrs: boolean,
+): string {
+  const stops = sortedGradientStops(paint.stops)
+    .map((s) => {
+      const alpha = round2(Math.max(0, Math.min(1, s.alpha * paint.opacity)));
+      const offset = round2(Math.max(0, Math.min(1, s.position)) * 100);
+      return jsxAttrs
+        ? `<stop offset="${offset}%" stopColor="${escapeAttr(s.color)}" stopOpacity={${alpha}} />`
+        : `<stop offset="${offset}%" stop-color="${escapeAttr(s.color)}" stop-opacity="${alpha}" />`;
+    })
+    .join('');
+  if (paint.gradient.type === 'radial') {
+    const cx = round2(paint.gradient.center.x * size.width);
+    const cy = round2(paint.gradient.center.y * size.height);
+    const r = round2(Math.max(0.01, paint.gradient.radius * Math.hypot(size.width, size.height)));
+    return `<radialGradient id="${escapeAttr(gradId)}" gradientUnits="userSpaceOnUse" cx="${cx}" cy="${cy}" r="${r}">${stops}</radialGradient>`;
+  }
+  const { start, end } = paint.gradient;
+  const x1 = round2(start.x * size.width);
+  const y1 = round2(start.y * size.height);
+  const x2 = round2(end.x * size.width);
+  const y2 = round2(end.y * size.height);
+  return `<linearGradient id="${escapeAttr(gradId)}" gradientUnits="userSpaceOnUse" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}">${stops}</linearGradient>`;
 }
 
 function contoursToSvgPathD(contours: readonly PathContour[]): string {
@@ -956,15 +991,20 @@ function computeCssDeclarations(
   }
 
   // Stroke (non-text, non-path, non-line)
+  let outsideStrokeShadow: string | null = null;
   if (activeStroke && activeStroke.width > 0) {
     const strokeColor = resolveTokenRef(node, 'stroke.color', tokenMap) ?? activeStroke.color;
     const strokeW = resolveTokenRef(node, 'stroke.width', tokenMap) ?? px(activeStroke.width);
-    css['border'] = `${strokeW} solid ${strokeColor}`;
+    if (activeStroke.align === 'outside') {
+      outsideStrokeShadow = `0 0 0 ${strokeW} ${strokeColor}`;
+    } else {
+      css['border'] = `${strokeW} solid ${strokeColor}`;
+    }
   }
 
   // Corner Radius
   if (node.type === 'ellipse') {
-    css['border-radius'] = '9999px';
+    css['border-radius'] = '50%';
   } else if (node.type !== 'text' && node.type !== 'line' && node.type !== 'path') {
     const tokenRadius = resolveTokenRef(node, 'cornerRadius', tokenMap);
     if (tokenRadius) {
@@ -973,6 +1013,8 @@ function computeCssDeclarations(
       const [tl, tr, br, bl] = node.cornerRadii;
       if (tl > 0 || tr > 0 || br > 0 || bl > 0) {
         css['border-radius'] = `${px(tl)} ${px(tr)} ${px(br)} ${px(bl)}`;
+      } else if (node.cornerRadius > 0) {
+        css['border-radius'] = px(node.cornerRadius);
       }
     } else if (node.cornerRadius > 0) {
       css['border-radius'] = px(node.cornerRadius);
@@ -989,7 +1031,18 @@ function computeCssDeclarations(
   }
 
   // Effects
-  Object.assign(css, formatEffectsCss(node.effects));
+  const effectsCss = formatEffectsCss(node.effects);
+  if (node.type === 'path' && node.effects?.dropShadow?.visible) {
+    const s = node.effects.dropShadow;
+    delete effectsCss['box-shadow'];
+    const dsFilter = `drop-shadow(${px(s.x)} ${px(s.y)} ${px(s.blur)} ${hexToRgba(s.color, s.opacity)})`;
+    effectsCss['filter'] = effectsCss['filter'] ? `${effectsCss['filter']} ${dsFilter}` : dsFilter;
+  } else if (outsideStrokeShadow) {
+    effectsCss['box-shadow'] = effectsCss['box-shadow']
+      ? `${outsideStrokeShadow}, ${effectsCss['box-shadow']}`
+      : outsideStrokeShadow;
+  }
+  Object.assign(css, effectsCss);
 
   // Typography
   if (node.type === 'text') {
@@ -1260,15 +1313,21 @@ function cssDeclsToTailwind(
   }
 
   // Strokes
+  let outsideStrokeShadow: string | null = null;
   if (activeStroke && activeStroke.width > 0) {
     const strokeColor = resolveTokenRef(node, 'stroke.color', tokenMap) ?? activeStroke.color;
     const strokeW = resolveTokenRef(node, 'stroke.width', tokenMap) ?? px(activeStroke.width);
-    tw.push('border-solid', `border-[${strokeW}]`, `border-[${strokeColor}]`);
+    if (activeStroke.align === 'outside') {
+      outsideStrokeShadow = `0 0 0 ${strokeW} ${strokeColor}`;
+    } else {
+      tw.push('border-solid', `border-[${strokeW}]`, `border-[${strokeColor}]`);
+    }
   }
 
   // Radii
   if (node.type === 'ellipse') {
-    tw.push('rounded-full');
+    const isCircle = Math.abs(node.size.width - node.size.height) < 0.5;
+    tw.push(isCircle ? 'rounded-full' : 'rounded-[50%]');
   } else if (node.type !== 'text' && node.type !== 'line' && node.type !== 'path') {
     const tokenRadius = resolveTokenRef(node, 'cornerRadius', tokenMap);
     if (tokenRadius) {
@@ -1277,6 +1336,8 @@ function cssDeclsToTailwind(
       const [tl, tr, br, bl] = node.cornerRadii;
       if (tl > 0 || tr > 0 || br > 0 || bl > 0) {
         style['borderRadius'] = `${px(tl)} ${px(tr)} ${px(br)} ${px(bl)}`;
+      } else if (node.cornerRadius > 0) {
+        tw.push(`rounded-[${px(node.cornerRadius)}]`);
       }
     } else if (node.cornerRadius > 0) {
       tw.push(`rounded-[${px(node.cornerRadius)}]`);
@@ -1292,12 +1353,26 @@ function cssDeclsToTailwind(
   }
 
   // Effects
-  if (node.effects?.dropShadow?.visible) {
+  const hasLayerBlur = Boolean(node.effects?.layerBlur?.visible && node.effects.layerBlur.radius > 0);
+  if (node.type === 'path' && node.effects?.dropShadow?.visible) {
     const s = node.effects.dropShadow;
-    style['boxShadow'] = `${px(s.x)} ${px(s.y)} ${px(s.blur)} ${hexToRgba(s.color, s.opacity)}`;
-  }
-  if (node.effects?.layerBlur?.visible && node.effects.layerBlur.radius > 0) {
-    tw.push(`blur-[${px(node.effects.layerBlur.radius)}]`);
+    const dsFilter = `drop-shadow(${px(s.x)} ${px(s.y)} ${px(s.blur)} ${hexToRgba(s.color, s.opacity)})`;
+    style['filter'] = hasLayerBlur
+      ? `blur(${px(node.effects!.layerBlur!.radius)}) ${dsFilter}`
+      : dsFilter;
+  } else {
+    const shadowParts: string[] = [];
+    if (outsideStrokeShadow) shadowParts.push(outsideStrokeShadow);
+    if (node.effects?.dropShadow?.visible) {
+      const s = node.effects.dropShadow;
+      shadowParts.push(`${px(s.x)} ${px(s.y)} ${px(s.blur)} ${hexToRgba(s.color, s.opacity)}`);
+    }
+    if (shadowParts.length > 0) {
+      style['boxShadow'] = shadowParts.join(', ');
+    }
+    if (hasLayerBlur) {
+      tw.push(`blur-[${px(node.effects!.layerBlur!.radius)}]`);
+    }
   }
   if (node.effects?.backgroundBlur?.visible && node.effects.backgroundBlur.radius > 0) {
     const bg = node.effects.backgroundBlur;
@@ -1671,7 +1746,13 @@ export function generateCodeProject(
     if (node.type === 'path') {
       const d = contoursToSvgPathD(node.contours);
       const fillPaint = node.fills[0];
-      const fill = fillPaint ? paintToCss(fillPaint, node.size) : 'none';
+      const isGradFill = fillPaint !== undefined && fillPaint.type === 'gradient';
+      const gradId = `${cls}-grad`;
+      const fill = !fillPaint
+        ? 'none'
+        : isGradFill
+          ? `url(#${gradId})`
+          : paintToCss(fillPaint, node.size);
       const stroke = node.strokes[0];
       const strokeColor = stroke ? stroke.color : 'none';
       const strokeWidth = stroke ? round2(stroke.width) : 0;
@@ -1679,6 +1760,9 @@ export function generateCodeProject(
       const h = Math.max(1, round2(node.size.height));
       return [
         `${indent}<svg ${attrs.join(' ')} viewBox="0 0 ${w} ${h}" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="${escapeAttr(node.name)}">`,
+        ...(isGradFill
+          ? [`${indent}  <defs>${buildSvgGradientDef(fillPaint, node.size, gradId, false)}</defs>`]
+          : []),
         `${indent}  <path d="${d}" fill="${escapeAttr(fill)}"${strokeWidth > 0 ? ` stroke="${escapeAttr(strokeColor)}" stroke-width="${strokeWidth}"` : ''} />`,
         `${indent}</svg>`,
       ].join('\n');
@@ -2289,7 +2373,13 @@ export function generateCodeProject(
     if (node.type === 'path') {
       const d = contoursToSvgPathD(node.contours);
       const fillPaint = node.fills[0];
-      const fill = fillPaint ? paintToCss(fillPaint, node.size) : 'none';
+      const isGradFill = fillPaint !== undefined && fillPaint.type === 'gradient';
+      const gradId = `${getNodeClassName(node)}-grad`;
+      const fill = !fillPaint
+        ? 'none'
+        : isGradFill
+          ? `url(#${gradId})`
+          : paintToCss(fillPaint, node.size);
       const stroke = node.strokes[0];
       const strokeColor = stroke ? stroke.color : 'none';
       const strokeWidth = stroke ? round2(stroke.width) : 0;
@@ -2297,6 +2387,9 @@ export function generateCodeProject(
       const h = Math.max(1, round2(node.size.height));
       return [
         `${indent}<svg ${attrs.join(' ')} viewBox="0 0 ${w} ${h}" fill="none" aria-label="${escapeAttr(node.name)}">`,
+        ...(isGradFill
+          ? [`${indent}  <defs>${buildSvgGradientDef(fillPaint, node.size, gradId, true)}</defs>`]
+          : []),
         `${indent}  <path d="${d}" fill="${escapeAttr(fill)}"${strokeWidth > 0 ? ` stroke="${escapeAttr(strokeColor)}" strokeWidth={${strokeWidth}}` : ''} />`,
         `${indent}</svg>`,
       ].join('\n');

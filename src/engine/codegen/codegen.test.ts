@@ -2,8 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DocumentStore } from '../document/store';
 import { createDocument } from '../document/document';
-import { createId } from '../scene/ids';
-import { withPathMirrors, type FrameNode, type PathNode, type TextNode } from '../scene/node';
+import { createId, type NodeId } from '../scene/ids';
+import {
+  withPathMirrors,
+  type EllipseNode,
+  type FrameNode,
+  type PathNode,
+  type RectNode,
+  type TextNode,
+} from '../scene/node';
 import { generateCodeProject } from './generator';
 import { tailwindClassToDecl } from './tailwindLite';
 import { buildProjectZip } from './zip';
@@ -2974,6 +2981,244 @@ test('Codegen v75: suppresses static input placeholder text in HTML+React export
   assert.match(css, /\.ec-emailplaceholder\s*\{[^}]*visibility:\s*hidden;[^}]*opacity:\s*0;/);
   assert.match(css, /\.ec-sendlabel\s*\{[^}]*width:\s*fit-content;/);
   assert.match(js, /typeof cfg\.template === "string"/);
+});
+
+test('codegen preserves linear/radial gradient fidelity, circular ellipses, cornerRadii fallback, outside strokes, SVG path gradients, and React inline gradient previews', () => {
+  const store = makeBaseDoc();
+  const rootId = store.document.rootId;
+  const boardId = createId('frame');
+  store.add(
+    {
+      id: boardId,
+      type: 'frame',
+      name: 'ToggleBoard',
+      parent: rootId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 0, y: 0 },
+      size: { width: 320, height: 180 },
+      rotation: 0,
+      opacity: 1,
+      fills: [{ type: 'solid', color: '#000000', opacity: 1 }],
+      strokes: [],
+      cornerRadius: 0,
+      isArtboard: true,
+      clipsContent: true,
+    } as FrameNode,
+    rootId,
+  );
+
+  // Horizontal left->right gradient (0deg math => 90deg CSS) + all-zero cornerRadii fallback
+  store.add(
+    {
+      id: createId('rect'),
+      type: 'rect',
+      name: 'PillTrack',
+      parent: boardId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 40, y: 40 },
+      size: { width: 200, height: 80 },
+      rotation: 0,
+      opacity: 1,
+      fills: [
+        {
+          type: 'gradient',
+          opacity: 1,
+          gradient: { type: 'linear', start: { x: 0, y: 0.5 }, end: { x: 1, y: 0.5 } },
+          stops: [
+            { position: 0, color: '#59C2D1', alpha: 1 },
+            { position: 1, color: '#4F7CF4', alpha: 1 },
+          ],
+        },
+      ],
+      strokes: [{ color: '#1E3A8A', width: 2, align: 'outside' }],
+      cornerRadius: 40,
+      cornerRadii: [0, 0, 0, 0],
+      effects: {
+        dropShadow: { visible: true, x: 0, y: 4, blur: 12, color: '#000000', opacity: 0.4 },
+      },
+    } as RectNode,
+    boardId,
+  );
+
+  // Vertical top->bottom gradient (90deg math => 180deg CSS)
+  store.add(
+    {
+      id: createId('rect'),
+      type: 'rect',
+      name: 'VertBar',
+      parent: boardId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 10, y: 10 },
+      size: { width: 20, height: 100 },
+      rotation: 0,
+      opacity: 1,
+      fills: [
+        {
+          type: 'gradient',
+          opacity: 1,
+          gradient: { type: 'linear', start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } },
+          stops: [
+            { position: 0, color: '#ffffff', alpha: 1 },
+            { position: 1, color: '#000000', alpha: 1 },
+          ],
+        },
+      ],
+      strokes: [],
+      cornerRadius: 0,
+    } as RectNode,
+    boardId,
+  );
+
+  // Circular knob with radial gradient
+  store.add(
+    {
+      id: createId('ellipse'),
+      type: 'ellipse',
+      name: 'KnobCircle',
+      parent: boardId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 168, y: 48 },
+      size: { width: 64, height: 64 },
+      rotation: 0,
+      opacity: 1,
+      fills: [
+        {
+          type: 'gradient',
+          opacity: 1,
+          gradient: { type: 'radial', center: { x: 0.5, y: 0.5 }, radius: 0.5 },
+          stops: [
+            { position: 0, color: '#8BF5FF', alpha: 1 },
+            { position: 1, color: '#5882FA', alpha: 1 },
+          ],
+        },
+      ],
+      strokes: [],
+      cornerRadius: 0,
+    } as EllipseNode,
+    boardId,
+  );
+
+  // Oval ellipse
+  store.add(
+    {
+      id: createId('ellipse'),
+      type: 'ellipse',
+      name: 'OvalShape',
+      parent: boardId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 10, y: 130 },
+      size: { width: 80, height: 32 },
+      rotation: 0,
+      opacity: 1,
+      fills: [{ type: 'solid', color: '#38BDF8', opacity: 1 }],
+      strokes: [],
+      cornerRadius: 0,
+    } as EllipseNode,
+    boardId,
+  );
+
+  // Vector path with gradient fill + dropShadow
+  store.add(
+    withPathMirrors({
+      id: createId('path'),
+      type: 'path',
+      name: 'VecBadge',
+      parent: boardId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 250, y: 20 },
+      size: { width: 40, height: 40 },
+      rotation: 0,
+      opacity: 1,
+      fills: [
+        {
+          type: 'gradient',
+          opacity: 1,
+          gradient: { type: 'linear', start: { x: 0, y: 0 }, end: { x: 1, y: 1 } },
+          stops: [
+            { position: 0, color: '#22D3EE', alpha: 1 },
+            { position: 1, color: '#6366F1', alpha: 1 },
+          ],
+        },
+      ],
+      strokes: [],
+      cornerRadius: 0,
+      contours: [
+        {
+          closed: true,
+          points: [
+            { x: 20, y: 0 },
+            { x: 40, y: 20 },
+            { x: 20, y: 40 },
+            { x: 0, y: 20 },
+          ],
+        },
+      ],
+      points: [],
+      closed: true,
+      effects: {
+        dropShadow: { visible: true, x: 0, y: 2, blur: 6, color: '#22D3EE', opacity: 0.5 },
+      },
+    } as PathNode),
+    boardId,
+  );
+  void (boardId as NodeId);
+
+  const htmlBundle = generateCodeProject(store.document, {
+    format: 'html-css-js',
+    projectName: 'ToggleCheck',
+  });
+  const css = htmlBundle.files.find((f) => f.path === 'styles.css')!.content;
+  const html = htmlBundle.files.find((f) => f.path === 'index.html')!.content;
+
+  // Horizontal gradient => 90deg, Vertical => 180deg
+  assert.match(css, /\.ec-pilltrack\s*\{[^}]*linear-gradient\(90deg,/);
+  assert.match(css, /\.ec-vertbar\s*\{[^}]*linear-gradient\(180deg,/);
+  // All-zero cornerRadii falls back to positive cornerRadius
+  assert.match(css, /\.ec-pilltrack\s*\{[^}]*border-radius:\s*40px;/);
+  // Outside stroke emitted as box-shadow spread ring combined with dropShadow
+  assert.match(css, /\.ec-pilltrack\s*\{[^}]*box-shadow:\s*0 0 0 2px #1E3A8A,\s*0 4px 12px rgba\(0, 0, 0, 0\.4\);/);
+  // Radial gradient emits explicit diagonal radius (0.5 * hypot(64,64) = 45.25px)
+  assert.match(css, /\.ec-knobcircle\s*\{[^}]*radial-gradient\(circle 45\.25px at 50% 50%,/);
+  // Ellipses use border-radius: 50%
+  assert.match(css, /\.ec-knobcircle\s*\{[^}]*border-radius:\s*50%;/);
+  assert.match(css, /\.ec-ovalshape\s*\{[^}]*border-radius:\s*50%;/);
+  // Vector path uses SVG <defs><linearGradient> + filter: drop-shadow (never invalid fill or square box-shadow)
+  assert.match(html, /<defs><linearGradient id="ec-vecbadge-grad" gradientUnits="userSpaceOnUse"/);
+  assert.match(html, /<path [^>]*fill="url\(#ec-vecbadge-grad\)"/);
+  assert.match(css, /\.ec-vecbadge\s*\{[^}]*filter:\s*drop-shadow\(0 2px 6px rgba\(34, 211, 238, 0\.5\)\);/);
+  assert.doesNotMatch(css, /\.ec-vecbadge\s*\{[^}]*box-shadow:/);
+
+  const reactBundle = generateCodeProject(store.document, {
+    format: 'react-tailwind',
+    projectName: 'ToggleCheck',
+  });
+  const appTsx = reactBundle.files.find((f) => f.path === 'src/App.tsx')!.content;
+  assert.match(appTsx, /linear-gradient\(90deg,/);
+  assert.match(appTsx, /rounded-\[40px\]/);
+  assert.match(appTsx, /rounded-full/);
+  assert.match(appTsx, /rounded-\[50%\]/);
+  assert.match(appTsx, /<defs><linearGradient id="ec-vecbadge-grad"/);
+
+  // Edited React preview must preserve commas inside linear-gradient(...) and rgba(...)
+  const edited = mergeCodeBundleWithOverrides(reactBundle, {
+    'src/App.tsx': `${appTsx}\n// edited`,
+  });
+  assert.match(
+    edited.previewHtml,
+    /background:\s*linear-gradient\(90deg,\s*rgba\(89, 194, 209, 1\) 0%,\s*rgba\(79, 124, 244, 1\) 100%\);/,
+  );
 });
 
 

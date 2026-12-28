@@ -155,6 +155,12 @@ import type { MenuSectionDefinition } from './MenuBar';
 import { ShortcutOverlay } from './ShortcutOverlay';
 import { SettingsDialog, type SettingsSectionId } from './SettingsDialog';
 import { EcoBotChatPanel } from './EcoBotChatPanel';
+import appIconUrl from './assets/app-icon.png';
+import {
+  requestDesktopNotificationPermission,
+  resolveEcoBotBackgroundNotification,
+  sendDesktopNotification,
+} from '../shell/desktop-notifications';
 import {
   resolveTopBarEcoBotTransition,
   type EcoBotHudMode,
@@ -3070,11 +3076,30 @@ export function EditorShell({
     const initial = stateStore.getSnapshot();
     let prevBusy = initial.activeTurnId !== null;
     let prevMsgCount = initial.messages.length;
+    let prevLastMsgId =
+      initial.messages.length > 0 ? initial.messages[initial.messages.length - 1]!.id : null;
+    let prevPendingApprovalId = initial.pendingApproval?.id ?? null;
     let prevMutatedTurnId = initial.lastMutatedTurnId;
 
     const unsubscribe = stateStore.subscribe((snap) => {
       const nowBusy = snap.activeTurnId !== null;
       const wasBusy = prevBusy;
+      const notificationPayload = resolveEcoBotBackgroundNotification(
+        {
+          busy: wasBusy,
+          msgCount: prevMsgCount,
+          lastMsgId: prevLastMsgId,
+          pendingApprovalId: prevPendingApprovalId,
+        },
+        snap,
+        appIconUrl,
+      );
+      if (notificationPayload !== null) {
+        sendDesktopNotification(notificationPayload);
+      }
+      prevPendingApprovalId = snap.pendingApproval?.id ?? null;
+      prevLastMsgId =
+        snap.messages.length > 0 ? snap.messages[snap.messages.length - 1]!.id : null;
       if (nowBusy !== prevBusy) {
         prevBusy = nowBusy;
       }
@@ -3232,6 +3257,7 @@ export function EditorShell({
     (prompt: string, includeContext: boolean) => {
       const orchestrator = ecoBotOrchestratorRef.current;
       if (orchestrator === null) return;
+      requestDesktopNotificationPermission();
       void orchestrator.sendUserMessage(prompt, undefined, buildEcoBotContextNote(includeContext));
     },
     [buildEcoBotContextNote],
@@ -3241,6 +3267,7 @@ export function EditorShell({
     (messageId: string, newPrompt: string, includeContext: boolean) => {
       const orchestrator = ecoBotOrchestratorRef.current;
       if (orchestrator === null) return;
+      requestDesktopNotificationPermission();
       void orchestrator.editAndResendMessage(
         messageId,
         newPrompt,
@@ -3254,6 +3281,7 @@ export function EditorShell({
     (turnId: string, includeContext: boolean) => {
       const orchestrator = ecoBotOrchestratorRef.current;
       if (orchestrator === null) return;
+      requestDesktopNotificationPermission();
       void orchestrator.retryTurn(turnId, buildEcoBotContextNote(includeContext));
     },
     [buildEcoBotContextNote],

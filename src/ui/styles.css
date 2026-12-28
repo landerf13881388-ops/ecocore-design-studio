@@ -25217,6 +25217,13 @@ button.ef-preview-source-tag:hover {
   color: var(--accent-text);
 }
 
+.img-editor-btn.is-active:hover:not(:disabled) {
+  background: var(--brand-soft);
+  border-color: rgba(124, 58, 237, 0.65);
+  color: var(--accent-text);
+  filter: brightness(1.04);
+}
+
 .img-editor-btn.is-primary {
   background: var(--brand-grad);
   border-color: transparent;
@@ -25226,6 +25233,9 @@ button.ef-preview-source-tag:hover {
 }
 
 .img-editor-btn.is-primary:hover:not(:disabled) {
+  background: var(--brand-grad);
+  border-color: transparent;
+  color: #ffffff;
   filter: brightness(1.08);
 }
 
@@ -25237,6 +25247,8 @@ button.ef-preview-source-tag:hover {
 
 .img-editor-btn.is-danger-outline:hover:not(:disabled) {
   background: rgba(239, 68, 68, 0.2);
+  border-color: rgba(239, 68, 68, 0.58);
+  color: var(--danger);
 }
 
 .img-editor-btn.is-full {

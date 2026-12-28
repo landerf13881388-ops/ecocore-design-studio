@@ -159,10 +159,46 @@ function buildEditedReactPreviewHtml(
     .replace(/\bonPointerUp=\{\(\)\s*=>\s*\{[\s\S]*?\}\}/g, '')
     .replace(/\bonPointerLeave=\{\(\)\s*=>\s*\{[\s\S]*?\}\}/g, '')
     .replace(/\bstyle=\{\{([\s\S]*?)\}\}/g, (_all, body: string) => {
-      const cssProps = body
-        .split(',')
-        .map((pair) => pair.trim())
-        .filter(Boolean)
+      const pairs: string[] = [];
+      let cur = '';
+      let parenDepth = 0;
+      let quote: '"' | "'" | null = null;
+      for (let i = 0; i < body.length; i += 1) {
+        const ch = body[i]!;
+        if (quote !== null) {
+          cur += ch;
+          if (ch === '\\' && i + 1 < body.length) {
+            cur += body[i + 1]!;
+            i += 1;
+          } else if (ch === quote) {
+            quote = null;
+          }
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          quote = ch;
+          cur += ch;
+          continue;
+        }
+        if (ch === '(') {
+          parenDepth += 1;
+          cur += ch;
+          continue;
+        }
+        if (ch === ')') {
+          parenDepth = Math.max(0, parenDepth - 1);
+          cur += ch;
+          continue;
+        }
+        if (ch === ',' && parenDepth === 0) {
+          if (cur.trim()) pairs.push(cur.trim());
+          cur = '';
+          continue;
+        }
+        cur += ch;
+      }
+      if (cur.trim()) pairs.push(cur.trim());
+      const cssProps = pairs
         .map((pair) => {
           const colonIdx = pair.indexOf(':');
           if (colonIdx < 0) return '';

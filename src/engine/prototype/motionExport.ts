@@ -78,7 +78,8 @@ function formatCssGradient(paint: GradientPaint): string {
     const cy = Math.round(paint.gradient.center.y * 1000) / 10;
     return `radial-gradient(circle at ${cx}% ${cy}%, ${stops})`;
   }
-  const deg = Math.round(linearAngleDeg(paint.gradient, { width: 100, height: 100 }) * 10) / 10;
+  const rawDeg = linearAngleDeg(paint.gradient, { width: 100, height: 100 }) + 90;
+  const deg = Math.round((((rawDeg % 360) + 360) % 360) * 10) / 10;
   return `linear-gradient(${deg}deg, ${stops})`;
 }
 
