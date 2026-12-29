@@ -331,7 +331,11 @@ function buildEditedReactPreviewHtml(
         const attr = \`data-motion-\${key}\`;
         const next = owner.getAttribute(attr) === "forward" ? "reverse" : "forward";
         owner.setAttribute(attr, next);
-        el.setAttribute("aria-pressed", String(next === "forward"));
+        document.querySelectorAll("[data-react-toggle]").forEach((cand) => {
+          if (splitKeys(cand.getAttribute("data-react-toggle")).includes(key)) {
+            cand.setAttribute("aria-pressed", String(next === "forward"));
+          }
+        });
         if (!ecToggled.includes(key)) ecToggled.push(key);
       }
       el = el.parentElement ? el.parentElement.closest("[data-react-toggle]") : null;
