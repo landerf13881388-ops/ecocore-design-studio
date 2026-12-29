@@ -19,6 +19,7 @@ import type { NodeId } from '../engine/scene/ids';
 import type { SceneNode } from '../engine/scene/node';
 import {
   buildProjectZipBlob,
+  extractDataUrlsToZipEntries,
   generateCodeProject,
   mergeCodeBundleWithOverrides,
   type CodegenFileLanguage,
@@ -51,6 +52,7 @@ export interface CodeWorkspaceProps {
   readonly activeFilePath: string | null;
   readonly onActiveFilePathChange: (path: string) => void;
   readonly resolveAssetUrl?: (assetId: string) => string | null | undefined;
+  readonly loadAssetDataUrl?: (assetId: string) => Promise<string | null>;
   readonly onBackToDesign?: () => void;
   readonly onNotify?: (message: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
 }
@@ -137,6 +139,7 @@ export function CodeWorkspace({
   activeFilePath,
   onActiveFilePathChange,
   resolveAssetUrl,
+  loadAssetDataUrl,
   onBackToDesign,
   onNotify,
 }: CodeWorkspaceProps) {
@@ -191,6 +194,81 @@ export function CodeWorkspace({
     return doc.nodes[scope] ? scope : null;
   }, [doc.nodes, scope, selectedNodeId]);
 
+  const referencedAssetIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const node of Object.values(doc.nodes)) {
+      if (node && node.type === 'image' && typeof node.assetId === 'string' && node.assetId.length > 0) {
+        ids.add(node.assetId);
+      }
+    }
+    return [...ids];
+  }, [doc.nodes]);
+
+  const [dataUrlCache, setDataUrlCache] = useState<Record<string, string>>({});
+  const dataUrlCacheRef = useRef<Record<string, string>>({});
+  const [failedAssetIds, setFailedAssetIds] = useState<Record<string, boolean>>({});
+  const loadingAssetsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!loadAssetDataUrl || referencedAssetIds.length === 0) return;
+    let cancelled = false;
+    const pending = referencedAssetIds.filter(
+      (id) => !dataUrlCacheRef.current[id] && !failedAssetIds[id] && !loadingAssetsRef.current.has(id),
+    );
+    if (pending.length === 0) return;
+    for (const id of pending) loadingAssetsRef.current.add(id);
+
+    void Promise.all(
+      pending.map(async (id) => {
+        try {
+          const url = await loadAssetDataUrl(id);
+          return { id, url };
+        } catch {
+          return { id, url: null };
+        } finally {
+          loadingAssetsRef.current.delete(id);
+        }
+      }),
+    ).then((results) => {
+      if (cancelled) return;
+      const nextLoaded: Record<string, string> = {};
+      const nextFailed: Record<string, boolean> = {};
+      for (const item of results) {
+        if (item.url && item.url.startsWith('data:')) {
+          nextLoaded[item.id] = item.url;
+        } else {
+          nextFailed[item.id] = true;
+        }
+      }
+      if (Object.keys(nextLoaded).length > 0) {
+        dataUrlCacheRef.current = { ...dataUrlCacheRef.current, ...nextLoaded };
+        setDataUrlCache(dataUrlCacheRef.current);
+      }
+      if (Object.keys(nextFailed).length > 0) {
+        setFailedAssetIds((prev) => ({ ...prev, ...nextFailed }));
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [failedAssetIds, loadAssetDataUrl, referencedAssetIds]);
+
+  const effectiveResolveAssetUrl = useMemo(() => {
+    if (loadAssetDataUrl) {
+      return (assetId: string): string | undefined => dataUrlCache[assetId] ?? undefined;
+    }
+    if (resolveAssetUrl) {
+      return (assetId: string): string | undefined => resolveAssetUrl(assetId) ?? undefined;
+    }
+    return undefined;
+  }, [dataUrlCache, loadAssetDataUrl, resolveAssetUrl]);
+
+  const loadingImageCount = useMemo(() => {
+    if (!loadAssetDataUrl) return 0;
+    return referencedAssetIds.filter((id) => !dataUrlCache[id] && !failedAssetIds[id]).length;
+  }, [dataUrlCache, failedAssetIds, loadAssetDataUrl, referencedAssetIds]);
+
   const baseBundle = useMemo(
     () =>
       generateCodeProject(doc, {
@@ -199,11 +277,9 @@ export function CodeWorkspace({
         targetNodeId: effectiveTargetId,
         includeTokens,
         includeAnimations,
-        ...(resolveAssetUrl
-          ? { resolveAssetUrl: (assetId: string) => resolveAssetUrl(assetId) ?? undefined }
-          : {}),
+        ...(effectiveResolveAssetUrl ? { resolveAssetUrl: effectiveResolveAssetUrl } : {}),
       }),
-    [doc, format, documentName, effectiveTargetId, includeTokens, includeAnimations, resolveAssetUrl],
+    [doc, format, documentName, effectiveTargetId, includeTokens, includeAnimations, effectiveResolveAssetUrl],
   );
 
   const merged = useMemo(
@@ -252,6 +328,26 @@ export function CodeWorkspace({
 
   const nativeArtboardW = Math.max(320, Math.min(3840, Math.round(activePreviewNode?.size.width ?? 1280)));
   const nativeArtboardH = Math.max(240, Math.min(3840, Math.round(activePreviewNode?.size.height ?? 800)));
+
+  const isImageOnlyArtboard = useMemo(() => {
+    if (!activePreviewNode) return false;
+    let leafCount = 0;
+    let imageLeafCount = 0;
+    const visit = (node: SceneNode) => {
+      if (!node.visible) return;
+      if (node.type === 'frame' || node.type === 'group') {
+        for (const cid of node.children) {
+          const child = doc.nodes[cid];
+          if (child) visit(child);
+        }
+        return;
+      }
+      leafCount += 1;
+      if (node.type === 'image') imageLeafCount += 1;
+    };
+    visit(activePreviewNode);
+    return leafCount > 0 && leafCount === imageLeafCount;
+  }, [activePreviewNode, doc.nodes]);
 
   // Keep activeFilePath valid when format switches
   useEffect(() => {
@@ -316,12 +412,12 @@ export function CodeWorkspace({
   };
 
   const handleDownloadZip = () => {
-    const blob = buildProjectZipBlob(
-      merged.files.map((f) => ({ path: f.path, content: f.content })),
-    );
+    const rawEntries = merged.files.map((f) => ({ path: f.path, content: f.content }));
+    const entries = extractDataUrlsToZipEntries(rawEntries, format);
+    const blob = buildProjectZipBlob(entries);
     const suffix = format === 'react-tailwind' ? 'react-tailwind' : 'html-css-js';
     downloadBlobFile(`${baseBundle.slug}-${suffix}.zip`, blob);
-    onNotify?.(`Exported ${baseBundle.slug}-${suffix}.zip (${merged.files.length} files)`, 'success');
+    onNotify?.(`Exported ${baseBundle.slug}-${suffix}.zip (${entries.length} files)`, 'success');
   };
 
   const handleFormatSwitch = (nextFormat: CodegenFormat) => {
@@ -752,6 +848,28 @@ export function CodeWorkspace({
               </div>
 
               <div className="cw-bar-right">
+                {loadingImageCount > 0 && (
+                  <span
+                    className="cw-badge"
+                    title={dir === 'rtl' ? 'در حال بارگذاری تصاویر برای پیش‌نمایش' : 'Loading inline images for live preview'}
+                    data-testid="code-images-loading"
+                  >
+                    {dir === 'rtl' ? `بارگذاری تصویر (${loadingImageCount})…` : `Loading images (${loadingImageCount})…`}
+                  </span>
+                )}
+                {isImageOnlyArtboard && loadingImageCount === 0 && (
+                  <span
+                    className="cw-badge"
+                    title={
+                      dir === 'rtl'
+                        ? 'این آرت‌بورد فقط شامل لایه تصویر است؛ کد خروجی آن‌ها را به صورت <img> موقعیت‌بندی‌شده همراه فایل دارایی داخل ZIP می‌سازد.'
+                        : 'Image-only artboard: exported code wraps these layers as positioned <img> elements with bundled assets in the ZIP.'
+                    }
+                    data-testid="code-image-only-badge"
+                  >
+                    {dir === 'rtl' ? 'فقط تصویر' : 'Image-only'}
+                  </span>
+                )}
                 <div className="cw-seg" role="group" aria-label="Preview viewport">
                   <button
                     type="button"

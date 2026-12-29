@@ -13,6 +13,7 @@ import {
   MockEcoBotProvider,
   resolveDisplaySegments,
   sanitizeModelHistory,
+  type EcoBotExportRequest,
   type EcoBotModelHistoryItem,
   type EcoBotModelTurnRequest,
   type EcoBotState,
@@ -2106,4 +2107,133 @@ test('EcoBot App-Engine Tools: documents new nodes and builds + simulates Real L
   assert.equal((qaSim.textInputs as Record<string, string>)[qInput], '');
 });
 
+test('EcoBot Interleaved Thinking Blocks: emits separate Thinking blocks before and after tools without merging', async () => {
+  const store = new DocumentStore();
+  const stateStore = new EcoBotStateStore({ enabled: true, autonomy: 'full' });
 
+  const provider = new MockEcoBotProvider([
+    [
+      { type: 'thinking', text: 'First I should inspect the project summary.' },
+      { type: 'text-delta', delta: 'بذار اول پروژه رو بررسی کنم.' },
+      {
+        type: 'tool-calls',
+        calls: [{ id: 't1', name: 'get_workspace_summary', args: {} }],
+      },
+      { type: 'done', fullText: 'بذار اول پروژه رو بررسی کنم.' },
+    ],
+    [
+      { type: 'thinking', text: 'Now that I know the project name, I can reply clearly.' },
+      { type: 'text-delta', delta: 'پروژه آماده است!' },
+      { type: 'done', fullText: 'پروژه آماده است!' },
+    ],
+  ]);
+
+  const orchestrator = new EcoBotOrchestrator({ store, stateStore, provider });
+  const outcome = await orchestrator.sendUserMessage('بررسی کن');
+  assert.equal(outcome.ok, true);
+
+  const snap = stateStore.getSnapshot();
+  const assistantMsg = snap.messages.find((m) => m.role === 'assistant')!;
+  const turnActs = snap.activities.filter((a) => a.turnId === assistantMsg.turnId);
+  const resolved = resolveDisplaySegments(assistantMsg, turnActs);
+
+  assert.deepEqual(
+    resolved.map((s) => s.type),
+    ['thinking', 'text', 'tools', 'thinking', 'text'],
+  );
+  assert.equal(resolved[0]?.text, 'First I should inspect the project summary.');
+  assert.equal(resolved[0]?.active, false);
+  assert.equal(resolved[3]?.text, 'Now that I know the project name, I can reply clearly.');
+  assert.equal(resolved[3]?.active, false);
+  assert.notEqual(resolved[0]?.id, resolved[3]?.id);
+
+  // Legacy saved message with only thinkingText still resolves a thinking block at top
+  const legacyResolved = resolveDisplaySegments(
+    {
+      ...assistantMsg,
+      segments: [{ id: 'legacy_txt', type: 'text', text: 'Hello' }],
+      thinkingText: 'Legacy thought',
+    },
+    [],
+  );
+  assert.deepEqual(
+    legacyResolved.map((s) => s.type),
+    ['thinking', 'text'],
+  );
+  assert.equal(legacyResolved[0]?.text, 'Legacy thought');
+});
+
+test('EcoBot Project Awareness & Export Tool: reads real project name/recent projects and exports to requested folder', async () => {
+  const { createEcoBotToolRegistry, findRegisteredTool } = await import('./tools');
+  const store = new DocumentStore();
+  let capturedExportReq: EcoBotExportRequest | null = null;
+  const bridge = {
+    getProjectInfo: () => ({
+      name: 'Nilofar',
+      fileName: 'Nilofar.studio',
+      documentName: 'Untitled',
+      isDirty: true,
+      isDesktopApp: true,
+    }),
+    listRecentProjects: async () => [
+      {
+        id: 'rec-1',
+        name: 'Nilofar',
+        fileName: 'Nilofar.studio',
+        lastOpenedAt: 1000,
+        lastSavedAt: 900,
+        state: 'ready',
+      },
+      {
+        id: 'rec-2',
+        name: 'Shop UI',
+        fileName: 'Shop UI.studio',
+        lastOpenedAt: 800,
+        lastSavedAt: 700,
+        state: 'ready',
+      },
+    ],
+    exportProject: async (req: EcoBotExportRequest) => {
+      capturedExportReq = req;
+      return {
+        ok: true,
+        mode: 'native-folder' as const,
+        outputDir: String(req.outputDir ?? 'Desktop'),
+        files: [{ fileName: 'Artboard-1.png', bytes: 12345, format: 'png' as const }],
+      };
+    },
+  };
+
+  const registry = createEcoBotToolRegistry();
+  const summaryRes = await findRegisteredTool(registry, 'get_workspace_summary')!.execute(
+    { store, bridge },
+    {},
+    'c_sum',
+  );
+  assert.equal(summaryRes.ok, true);
+  assert.equal(summaryRes.data?.projectName, 'Nilofar');
+  assert.equal(summaryRes.data?.projectFileName, 'Nilofar.studio');
+  assert.equal(summaryRes.data?.isDirty, true);
+
+  const listRes = await findRegisteredTool(registry, 'list_projects')!.execute(
+    { store, bridge },
+    {},
+    'c_list',
+  );
+  assert.equal(listRes.ok, true);
+  assert.equal((listRes.data?.recentProjects as unknown[]).length, 2);
+
+  const expRes = await findRegisteredTool(registry, 'export_project')!.execute(
+    { store, bridge },
+    { format: 'png', scale: 2, transparent: true, outputDir: 'Desktop/Exports' },
+    'c_exp',
+  );
+  assert.equal(expRes.ok, true);
+  assert.ok(capturedExportReq !== null);
+  const req = capturedExportReq as EcoBotExportRequest;
+  assert.equal(req.format, 'png');
+  assert.equal(req.scale, 2);
+  assert.equal(req.transparent, true);
+  assert.equal(req.outputDir, 'Desktop/Exports');
+  assert.equal(expRes.data?.outputDir, 'Desktop/Exports');
+});

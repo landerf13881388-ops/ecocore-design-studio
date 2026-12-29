@@ -195,6 +195,8 @@ import { shouldUseDirectDesktopEcoBot } from '../engine/agent/nativeHttp';
 import '../shell/native-http';
 import { resolveExportRegion } from '../engine/export/bounds';
 import { renderExportToCanvas } from '../engine/export/raster';
+import { buildExportPayload, buildFramesToPdfPayload, sanitizeExportBase } from '../engine/export';
+import { downloadBlobFile } from './download';
 import { LayersPanel } from './LayersPanel';
 import { AssetsPanel } from './AssetsPanel';
 import type { InsertPresetId } from './insert-presets';
@@ -230,6 +232,7 @@ import { planIncrementalContainerWrite } from '../engine';
 import {
   formatInvokeError,
   isTauriRuntime,
+  nativeExportBridge,
   nativeProjectFileBridge,
   type NativeProjectFileRef,
   type NativeTailWritePlan,
@@ -2609,6 +2612,7 @@ export function EditorShell({
     ecoBotStateStoreRef.current = new EcoBotStateStore(ecoBotConfig);
   }
   const ecoBotServerProvidersRef = useRef<Map<string, boolean> | null>(null);
+  const codeAssetDataUrlCacheRef = useRef<Map<string, string>>(new Map());
   const ecoBotOrchestratorRef = useRef<EcoBotOrchestrator | null>(null);
   if (ecoBotOrchestratorRef.current === null) {
     const bridge: EcoBotWorkspaceBridge = {
@@ -2668,7 +2672,10 @@ export function EditorShell({
         const base = generateCodeProject(store.document, {
           format: fmt,
           projectName: projectFileNameRef.current.replace(/\.(studio|json|zip)$/i, '') || 'EcoCore App',
-          resolveAssetUrl: (assetId) => store.assetStore.getObjectUrl(assetId) ?? undefined,
+          resolveAssetUrl: (assetId) =>
+            codeAssetDataUrlCacheRef.current.get(assetId) ??
+            store.assetStore.getObjectUrl(assetId) ??
+            undefined,
         });
         const merged = mergeCodeBundleWithOverrides(base, codeOverridesRef.current[fmt]);
         return {
@@ -2700,6 +2707,179 @@ export function EditorShell({
           return typeof window !== 'undefined' && window.localStorage.getItem('studio.smart-bg-model-cached.v1') === '1';
         } catch {
           return false;
+        }
+      },
+      getProjectInfo: () => {
+        const rawFileName = projectFileNameRef.current || `${store.document.name}.studio`;
+        const cleanName = rawFileName.replace(/\.(studio|json|zip)$/i, '').trim() || store.document.name;
+        return {
+          name: cleanName,
+          fileName: rawFileName,
+          documentName: store.document.name,
+          isDirty: store.isDirty,
+          isDesktopApp: isTauriRuntime(),
+        };
+      },
+      listRecentProjects: async () => {
+        if (!isTauriRuntime()) return [];
+        try {
+          const items = await nativeProjectFileBridge.listRecentProjects();
+          return items.map((item) => ({
+            id: item.recordId,
+            name: item.displayName,
+            fileName: item.fileName,
+            lastOpenedAt: item.lastOpenedAt,
+            lastSavedAt: item.lastSavedAt,
+            state: item.state,
+          }));
+        } catch {
+          return [];
+        }
+      },
+      exportProject: async (req) => {
+        const currentDoc = store.document;
+        const rawProjectName =
+          projectFileNameRef.current.replace(/\.(studio|json|zip)$/i, '').trim() || currentDoc.name || 'export';
+        const resolveImageSource = (assetId: string) =>
+          codeAssetDataUrlCacheRef.current.get(assetId) ?? store.assetStore.getObjectUrl(assetId);
+        const allArtboards = collectArtboardIds(currentDoc.nodes, currentDoc.rootId);
+        const requestedBoardIds =
+          req.artboardIds && req.artboardIds.length > 0
+            ? req.artboardIds.filter((id) => currentDoc.nodes[id] !== undefined)
+            : allArtboards;
+
+        const payloads: { readonly bytes: Uint8Array; readonly mime: string; readonly fileName: string }[] = [];
+        try {
+          if (req.scope === 'frames-pdf') {
+            const pdfPayload = await buildFramesToPdfPayload(
+              {
+                nodes: currentDoc.nodes,
+                rootId: currentDoc.rootId,
+                artboards: requestedBoardIds,
+                selection: [...selectionRef.current],
+              },
+              requestedBoardIds,
+              {
+                fileName: sanitizeExportBase(req.fileName ?? rawProjectName),
+                variables: currentDoc.variables,
+                resolveImageSource,
+                title: rawProjectName,
+              },
+            );
+            payloads.push(pdfPayload);
+          } else if (req.scope === 'selection') {
+            const selIds = [...selectionRef.current];
+            if (selIds.length === 0) {
+              return { ok: false, mode: isTauriRuntime() ? 'native-folder' : 'browser-download', files: [], error: 'Nothing is currently selected to export.' };
+            }
+            const payload = await buildExportPayload(
+              {
+                nodes: currentDoc.nodes,
+                rootId: currentDoc.rootId,
+                artboards: allArtboards,
+                selection: selIds,
+              },
+              {
+                scope: 'selection',
+                format: req.format,
+                scale: req.scale,
+                quality: req.quality,
+                transparent: req.transparent,
+                fileName: sanitizeExportBase(req.fileName ?? `${rawProjectName}-selection`),
+              },
+              {
+                variables: currentDoc.variables,
+                resolveImageSource,
+                title: rawProjectName,
+              },
+            );
+            payloads.push(payload);
+          } else {
+            const targets = requestedBoardIds;
+            if (targets.length === 0) {
+              return { ok: false, mode: isTauriRuntime() ? 'native-folder' : 'browser-download', files: [], error: 'No artboards found to export.' };
+            }
+            for (let i = 0; i < targets.length; i += 1) {
+              const boardId = targets[i]!;
+              const boardNode = currentDoc.nodes[boardId];
+              const baseName =
+                targets.length === 1 && req.fileName
+                  ? sanitizeExportBase(req.fileName)
+                  : req.fileName
+                    ? `${sanitizeExportBase(req.fileName)}-${i + 1}`
+                    : sanitizeExportBase(boardNode?.name || `${rawProjectName}-${i + 1}`);
+              const payload = await buildExportPayload(
+                {
+                  nodes: currentDoc.nodes,
+                  rootId: currentDoc.rootId,
+                  artboards: allArtboards,
+                  selection: [boardId],
+                },
+                {
+                  scope: 'artboard',
+                  format: req.format,
+                  scale: req.scale,
+                  quality: req.quality,
+                  transparent: req.transparent,
+                  fileName: baseName,
+                },
+                {
+                  variables: currentDoc.variables,
+                  resolveImageSource,
+                  title: boardNode?.name ?? rawProjectName,
+                },
+              );
+              payloads.push(payload);
+            }
+          }
+
+          if (isTauriRuntime()) {
+            const folder = req.outputDir
+              ? await nativeExportBridge.beginFolder(req.outputDir)
+              : await nativeExportBridge.pickFolder();
+            if (folder === null) {
+              return { ok: false, mode: 'native-folder', files: [], error: 'Export cancelled by user.' };
+            }
+            const written: { readonly fileName: string; readonly bytes: number; readonly format: 'png' | 'jpeg' | 'svg' | 'pdf' }[] = [];
+            for (const payload of payloads) {
+              const staged = await nativeExportBridge.stageFile(folder, payload.fileName);
+              await nativeExportBridge.writeTarget(staged, payload.bytes);
+              written.push({
+                fileName: staged.fileName,
+                bytes: payload.bytes.byteLength,
+                format: req.format,
+              });
+            }
+            return {
+              ok: true,
+              mode: 'native-folder',
+              outputDir: req.outputDir ?? folder.fileName,
+              files: written,
+            };
+          }
+
+          const downloaded: { readonly fileName: string; readonly bytes: number; readonly format: 'png' | 'jpeg' | 'svg' | 'pdf' }[] = [];
+          for (const payload of payloads) {
+            const arrayBuf = payload.bytes.slice().buffer;
+            downloadBlobFile(payload.fileName, new Blob([arrayBuf], { type: payload.mime }));
+            downloaded.push({
+              fileName: payload.fileName,
+              bytes: payload.bytes.byteLength,
+              format: req.format,
+            });
+          }
+          return {
+            ok: true,
+            mode: 'browser-download',
+            files: downloaded,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            mode: isTauriRuntime() ? 'native-folder' : 'browser-download',
+            files: [],
+            error: formatInvokeError(err),
+          };
         }
       },
       editImageLayer: async (req: EcoBotImageEditRequest): Promise<EcoBotImageEditResult> => {
@@ -3295,8 +3475,36 @@ export function EditorShell({
     stateStore.setMood(focused ? 'listening' : 'idle');
   }, []);
 
+  const handleLoadCodeAssetDataUrl = useCallback(
+    async (assetId: string): Promise<string | null> => {
+      const cached = codeAssetDataUrlCacheRef.current.get(assetId);
+      if (cached) return cached;
+      const blob = await store.assetStore.materializedSource(assetId);
+      if (!blob) return null;
+      const dataUrl = await new Promise<string | null>((resolve) => {
+        if (typeof FileReader === 'undefined') {
+          resolve(null);
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(blob);
+      });
+      if (dataUrl && dataUrl.startsWith('data:')) {
+        codeAssetDataUrlCacheRef.current.set(assetId, dataUrl);
+        return dataUrl;
+      }
+      return null;
+    },
+    [store],
+  );
+
   const handleResolveCodeAssetUrl = useCallback(
-    (assetId: string) => store.assetStore.getObjectUrl(assetId) ?? undefined,
+    (assetId: string) =>
+      codeAssetDataUrlCacheRef.current.get(assetId) ??
+      store.assetStore.getObjectUrl(assetId) ??
+      undefined,
     [store],
   );
 
@@ -6506,6 +6714,7 @@ export function EditorShell({
             activeFilePath={codeActiveFilePath}
             onActiveFilePathChange={handleChangeCodeActiveFilePath}
             resolveAssetUrl={handleResolveCodeAssetUrl}
+            loadAssetDataUrl={handleLoadCodeAssetDataUrl}
             onBackToDesign={handleBackToDesign}
             onNotify={notify}
           />

@@ -2565,11 +2565,18 @@ export function generateCodeProject(
     stateDeclarations.push(
       '  const [motionStates, setMotionStates] = useState<Record<string, "forward" | "reverse">>({});',
       '  const toggleMotionClip = (clipKey: string) => {',
-      '    setMotionStates((prev) => {',
-      '      const next = prev[clipKey] === "forward" ? "reverse" : "forward";',
-      ...(reactEcoFlow.usesEcoFlow ? ['      efRtRef.current.motionStates[clipKey] = next;'] : []),
-      '      return { ...prev, [clipKey]: next };',
-      '    });',
+      ...(reactEcoFlow.usesEcoFlow
+        ? [
+            '    const next: "forward" | "reverse" = efRtRef.current.motionStates[clipKey] === "forward" ? "reverse" : "forward";',
+            '    efRtRef.current.motionStates[clipKey] = next;',
+            '    setMotionStates((prev) => ({ ...prev, [clipKey]: next }));',
+          ]
+        : [
+            '    setMotionStates((prev) => ({',
+            '      ...prev,',
+            '      [clipKey]: prev[clipKey] === "forward" ? "reverse" : "forward",',
+            '    }));',
+          ]),
       '  };',
       '  const triggerMotionClip = (clipKey: string) => {',
       ...(reactEcoFlow.usesEcoFlow ? ['    efRtRef.current.motionStates[clipKey] = "forward";'] : []),

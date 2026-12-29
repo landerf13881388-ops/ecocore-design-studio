@@ -110,20 +110,19 @@ function buildEditedReactPreviewHtml(
   appTsx: string,
   extraCss: string,
   projectName: string,
+  basePreviewHtml?: string,
 ): string {
   // Extract JSX inside component `return ( ... );` without breaking on nested `)` inside handlers
   let markup = extractComponentReturnJsx(appTsx);
 
-  // Unwrap `{activeScreen === "..." && ( ... )}` conditional blocks cleanly (keep first screen)
+  // Convert `{activeScreen === "..." && ( ... )}` conditional blocks into toggleable screen wrappers
   let keptFirstScreen = false;
   markup = markup.replace(
-    /\{activeScreen\s*===\s*["'][^"']+["']\s*&&\s*\(([\s\S]*?)\)\s*\}/g,
-    (_m, inner: string) => {
-      if (!keptFirstScreen) {
-        keptFirstScreen = true;
-        return inner;
-      }
-      return '';
+    /\{activeScreen\s*===\s*["']([^"']+)["']\s*&&\s*\(([\s\S]*?)\)\s*\}/g,
+    (_m, screenId: string, inner: string) => {
+      const isFirst = !keptFirstScreen;
+      keptFirstScreen = true;
+      return `<section class="ec-screen${isFirst ? ' is-active' : ''}" data-screen-id="${screenId}"${isFirst ? '' : ' hidden'}>${inner}</section>`;
     },
   );
   // Strip `{activeOverlay === "..." && ( ... )}` blocks in static edited preview
@@ -136,6 +135,14 @@ function buildEditedReactPreviewHtml(
       const cleanedInner = /\{[^}]+\}/.test(inner.trim()) ? '' : inner;
       const hasId = /\bid=/.test(attrs);
       return `<${tag} data-initially-hidden="true"${hasId ? '' : ` id="${varName}"`}${attrs}>${cleanedInner}</${tag}>`;
+    },
+  );
+  // Unwrap `{textOverrides["nodeId"] ?? "fallback"}` expressions to their initial fallback text
+  markup = markup.replace(
+    /\{textOverrides\[["'][^"']+["']\]\s*\?\?\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')\}/g,
+    (_m, dq: string | undefined, sq: string | undefined) => {
+      const raw = dq ?? sq ?? '';
+      return raw.replace(/\\"/g, '"').replace(/\\'/g, "'").replace(/\\\\/g, '\\');
     },
   );
   // Replace bare `{stateVar}` text interpolations inside paragraphs/headings with clean empty/sample text
@@ -156,6 +163,8 @@ function buildEditedReactPreviewHtml(
       const onceKeys: string[] = [];
       const toggleRe = /toggleMotionClip\(["']([^"']+)["']\)/g;
       const onceRe = /triggerMotionClip\(["']([^"']+)["']\)/g;
+      const navMatch = /setActiveScreen\(["']([^"']+)["']\)/.exec(body);
+      const textMatch = /setTextOverrides\([\s\S]*?["']([^"']+)["']\s*:\s*["']([^"']*)["']/.exec(body);
       let m: RegExpExecArray | null;
       while ((m = toggleRe.exec(body)) !== null) {
         if (m[1] && !toggleKeys.includes(m[1])) toggleKeys.push(m[1]);
@@ -164,6 +173,8 @@ function buildEditedReactPreviewHtml(
         if (m[1] && !onceKeys.includes(m[1])) onceKeys.push(m[1]);
       }
       const out: string[] = [];
+      if (navMatch?.[1]) out.push(`data-react-nav="${navMatch[1]}"`);
+      if (textMatch?.[1]) out.push(`data-react-text-target="${textMatch[1]}" data-react-text-value="${textMatch[2] ?? ''}"`);
       if (toggleKeys.length > 0) out.push(`data-react-toggle="${toggleKeys.join(',')}"`);
       if (onceKeys.length > 0) out.push(`data-react-once="${onceKeys.join(',')}"`);
       return out.join(' ');
@@ -274,6 +285,26 @@ function buildEditedReactPreviewHtml(
   document.addEventListener("click", (e) => {
     const start = e.target instanceof Element ? e.target : null;
     if (!start) return;
+    const navEl = start.closest("[data-react-nav]");
+    if (navEl) {
+      const screenId = navEl.getAttribute("data-react-nav");
+      if (screenId) {
+        document.querySelectorAll("[data-screen-id]").forEach((el) => {
+          const match = el.getAttribute("data-screen-id") === screenId;
+          el.hidden = !match;
+          el.classList.toggle("is-active", match);
+        });
+      }
+    }
+    const textEl = start.closest("[data-react-text-target]");
+    if (textEl) {
+      const tid = textEl.getAttribute("data-react-text-target");
+      const val = textEl.getAttribute("data-react-text-value") ?? "";
+      if (tid) {
+        const dest = document.querySelector(\`[data-node-id="\${tid}"]\`);
+        if (dest) dest.textContent = val;
+      }
+    }
     const seenOnce = new Set();
     let onceEl = start.closest("[data-react-once]");
     while (onceEl) {
@@ -341,6 +372,18 @@ function buildEditedReactPreviewHtml(
   });
 })();`;
 
+  // Preserve EcoFlow/vanilla runtime script from the base previewHtml when present
+  const baseScriptMatch = basePreviewHtml
+    ? /<script\b[^>]*>([\s\S]*?)<\/script>/i.exec(basePreviewHtml)
+    : null;
+  const hasEcoFlowScript = Boolean(baseScriptMatch?.[1]?.includes('EF_NODES'));
+  const combinedScript = hasEcoFlowScript
+    ? `${baseScriptMatch![1]}\n${miniRuntime.replace(
+        '    const seenOnce = new Set();',
+        '    if (true) return;\n    const seenOnce = new Set();',
+      )}`
+    : miniRuntime;
+
   return [
     '<!doctype html>',
     '<html lang="en">',
@@ -355,13 +398,14 @@ function buildEditedReactPreviewHtml(
     '::-webkit-scrollbar-track { background: transparent; }',
     '::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.28); border-radius: 999px; }',
     `html, body { margin: 0; padding: 0; min-height: 100%; background: ${previewPageBg}; font-family: system-ui, -apple-system, sans-serif; }`,
+    '.ec-screen[hidden] { display: none !important; }',
     extraCss,
     generatedUtilityCss.join('\n'),
     '    </style>',
     '  </head>',
     '  <body>',
     markup,
-    `    <script>${miniRuntime}</script>`,
+    `    <script>${combinedScript}</script>`,
     '  </body>',
     '</html>',
   ].join('\n');
@@ -527,7 +571,12 @@ export function mergeCodeBundleWithOverrides(
   if (appFile && appFile.modified) {
     return {
       files: mergedFiles,
-      previewHtml: buildEditedReactPreviewHtml(appFile.content, cssExtra, bundle.projectName),
+      previewHtml: buildEditedReactPreviewHtml(
+        appFile.content,
+        cssExtra,
+        bundle.projectName,
+        bundle.previewHtml,
+      ),
       modifiedCount,
     };
   }

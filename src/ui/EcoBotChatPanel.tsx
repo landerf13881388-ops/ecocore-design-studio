@@ -1770,9 +1770,9 @@ const EcoBotMessageRow = memo(function EcoBotMessageRow({
             {(() => {
               const lastSegment = displaySegments[displaySegments.length - 1];
               const tailIsToolGroup = lastSegment?.type === 'tools';
-              const hasThinkingTrace = (msg.thinkingText?.trim().length ?? 0) > 0;
+              const hasThinkingSegment = displaySegments.some((s) => s.type === 'thinking');
               const isThinkingNow = msg.streaming === true && liveStatusText === 'Thinking…';
-              const showThinkingBlock = hasThinkingTrace || isThinkingNow;
+              const showStandaloneThinking = !hasThinkingSegment && isThinkingNow;
               const showTailLiveStatus =
                 msg.streaming === true &&
                 !tailIsToolGroup &&
@@ -1798,16 +1798,18 @@ const EcoBotMessageRow = memo(function EcoBotMessageRow({
 
               return (
                 <div className="ecobot-turn-timeline" data-testid="ecobot-turn-timeline">
-                  {showThinkingBlock ? (
-                    <EcoBotThinkingBlock
-                      thinkingText={msg.thinkingText ?? ''}
-                      durationMs={msg.thinkingDurationMs}
-                      isThinkingNow={isThinkingNow}
-                    />
-                  ) : null}
-
                   {displaySegments.map((seg, segIdx) => {
                     const isLast = segIdx === displaySegments.length - 1;
+                    if (seg.type === 'thinking') {
+                      return (
+                        <EcoBotThinkingBlock
+                          key={seg.id}
+                          thinkingText={seg.text ?? ''}
+                          durationMs={seg.durationMs}
+                          isThinkingNow={msg.streaming === true && (seg.active === true || (isLast && isThinkingNow))}
+                        />
+                      );
+                    }
                     if (seg.type === 'tools' && seg.activities) {
                       return (
                         <EcoBotToolGroupBlock
@@ -1824,6 +1826,14 @@ const EcoBotMessageRow = memo(function EcoBotMessageRow({
                       </div>
                     );
                   })}
+
+                  {showStandaloneThinking ? (
+                    <EcoBotThinkingBlock
+                      thinkingText=""
+                      durationMs={msg.thinkingDurationMs}
+                      isThinkingNow
+                    />
+                  ) : null}
 
                   {showTailLiveStatus ? (
                     <EcoBotLiveStatusBadge label={liveStatusText || 'Working…'} />

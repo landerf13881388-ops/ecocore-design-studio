@@ -18,6 +18,8 @@ import {
 import {
   appendActivityToSegments,
   appendTextDeltaToSegments,
+  appendThinkingDeltaToSegments,
+  finalizeActiveThinkingSegment,
   flattenSegmentsText,
   stripPlaceholderOrErrorFromSegments,
 } from './timelineSegments';
@@ -735,12 +737,20 @@ export class EcoBotOrchestrator {
     let accumulatedThinking = '';
     let thinkingStartedAt: number | null = null;
     let thinkingDurationMs = 0;
+    let roundThinkingDurationMs = 0;
     let lastThinkingFlushAt = 0;
     const flushThinkingTiming = (): void => {
       if (thinkingStartedAt !== null) {
-        thinkingDurationMs += Math.max(0, Date.now() - thinkingStartedAt);
+        const deltaMs = Math.max(0, Date.now() - thinkingStartedAt);
+        thinkingDurationMs += deltaMs;
+        roundThinkingDurationMs += deltaMs;
         thinkingStartedAt = null;
       }
+      currentSegments = finalizeActiveThinkingSegment(
+        currentSegments,
+        roundThinkingDurationMs > 0 ? roundThinkingDurationMs : undefined,
+      );
+      roundThinkingDurationMs = 0;
     };
     let aborted = false;
     let pausedAtStepLimit = false;
@@ -1068,23 +1078,38 @@ export class EcoBotOrchestrator {
               if (isThinkingHeartbeatStatus(delta)) {
                 this.stateStore.setMood('thinking', delta.trim(), displayPrompt);
               } else {
+                const now = Date.now();
+                const isNewThinkingBlock =
+                  thinkingStartedAt === null ||
+                  currentSegments[currentSegments.length - 1]?.type !== 'thinking';
                 if (thinkingStartedAt === null) {
-                  thinkingStartedAt = Date.now();
+                  thinkingStartedAt = now;
+                  roundThinkingDurationMs = 0;
                   this.stateStore.setMood('thinking', 'Thinking…', displayPrompt);
                 }
                 if (delta.length > 0 && accumulatedThinking.length < 24_000) {
                   accumulatedThinking = (accumulatedThinking + delta).slice(0, 24_000);
-                  const now = Date.now();
-                  if (now - lastThinkingFlushAt >= 40) {
+                  const roundElapsed =
+                    roundThinkingDurationMs +
+                    (thinkingStartedAt !== null ? Math.max(0, now - thinkingStartedAt) : 0);
+                  currentSegments = appendThinkingDeltaToSegments(
+                    currentSegments,
+                    delta,
+                    () => createEcoBotId('ebseg'),
+                    roundElapsed,
+                  );
+                  if (isNewThinkingBlock || now - lastThinkingFlushAt >= 40) {
                     lastThinkingFlushAt = now;
                     const liveThinking = accumulatedThinking;
                     const elapsed =
                       thinkingDurationMs +
                       (thinkingStartedAt !== null ? Math.max(0, now - thinkingStartedAt) : 0);
+                    const liveSegments = currentSegments;
                     this.stateStore.updateMessage(assistantMsgId, (prev) => ({
                       ...prev,
                       thinkingText: liveThinking,
                       thinkingDurationMs: elapsed,
+                      segments: liveSegments,
                     }));
                   }
                 }
@@ -1093,15 +1118,16 @@ export class EcoBotOrchestrator {
               if (typeof event.delta === 'string' && event.delta.length > 0) {
                 if (thinkingStartedAt !== null) {
                   flushThinkingTiming();
-                  if (accumulatedThinking.trim().length > 0) {
-                    const finalThinking = accumulatedThinking;
-                    const finalDuration = thinkingDurationMs;
-                    this.stateStore.updateMessage(assistantMsgId, (prev) => ({
-                      ...prev,
-                      thinkingText: finalThinking,
-                      thinkingDurationMs: finalDuration,
-                    }));
-                  }
+                  const finalThinking = accumulatedThinking;
+                  const finalDuration = thinkingDurationMs;
+                  const flushedSegments = currentSegments;
+                  this.stateStore.updateMessage(assistantMsgId, (prev) => ({
+                    ...prev,
+                    ...(finalThinking.trim().length > 0
+                      ? { thinkingText: finalThinking, thinkingDurationMs: finalDuration }
+                      : {}),
+                    segments: flushedSegments,
+                  }));
                 }
                 if (!announcedWriting) {
                   announcedWriting = true;
@@ -1121,15 +1147,16 @@ export class EcoBotOrchestrator {
             } else if (event.type === 'tool-calls') {
               if (thinkingStartedAt !== null) {
                 flushThinkingTiming();
-                if (accumulatedThinking.trim().length > 0) {
-                  const finalThinking = accumulatedThinking;
-                  const finalDuration = thinkingDurationMs;
-                  this.stateStore.updateMessage(assistantMsgId, (prev) => ({
-                    ...prev,
-                    thinkingText: finalThinking,
-                    thinkingDurationMs: finalDuration,
-                  }));
-                }
+                const finalThinking = accumulatedThinking;
+                const finalDuration = thinkingDurationMs;
+                const flushedSegments = currentSegments;
+                this.stateStore.updateMessage(assistantMsgId, (prev) => ({
+                  ...prev,
+                  ...(finalThinking.trim().length > 0
+                    ? { thinkingText: finalThinking, thinkingDurationMs: finalDuration }
+                    : {}),
+                  segments: flushedSegments,
+                }));
               }
               if (Array.isArray(event.calls)) {
                 stepToolCalls = event.calls.map((c) => ({

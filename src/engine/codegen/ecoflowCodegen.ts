@@ -2034,7 +2034,7 @@ export function buildEcoFlowCodegenData(
       '          const exp = String(cfg.key || "").trim().toLowerCase();',
       '          const norm = String(keyVal || "").toLowerCase();',
       '          if (!exp || norm === exp || (exp === "space" && (keyVal === " " || norm === "space"))) other.push({ nodeId: node.id, portId: "trigger" });',
-      '        } else if (hitId && typeof cfg.targetNodeId === "string" && cfg.targetNodeId === hitId) {',
+      '        } else if (hitId && typeof cfg.targetNodeId === "string" && efMatchesLayer(hitId, cfg.targetNodeId)) {',
       '          other.push({ nodeId: node.id, portId: "trigger" });',
       '        }',
       '      }',

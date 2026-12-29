@@ -1,5 +1,5 @@
 export { generateCodeProject } from './generator';
-export { buildProjectZip, buildProjectZipBlob } from './zip';
+export { buildProjectZip, buildProjectZipBlob, extractDataUrlsToZipEntries } from './zip';
 export type { ZipEntryInput } from './zip';
 export {
   countLines,

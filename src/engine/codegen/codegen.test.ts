@@ -13,7 +13,7 @@ import {
 } from '../scene/node';
 import { generateCodeProject } from './generator';
 import { tailwindClassToDecl } from './tailwindLite';
-import { buildProjectZip } from './zip';
+import { buildProjectZip, extractDataUrlsToZipEntries } from './zip';
 import { mergeCodeBundleWithOverrides, patchCodeContent } from './overrides';
 import {
   applyCapturedTreeToDocument,
@@ -3824,5 +3824,203 @@ test('multi-clip & ancestor click toggles fire together, match clipId on Persian
   assert.match(merged.previewHtml, /data-react-toggle="[^"]*,[^"]*"/);
   assert.match(merged.previewHtml, /while \(el\)/);
   assert.match(merged.previewHtml, /seenToggle/);
+});
+
+test('Toggle-driven EcoFlow scene/color/text effects work synchronously in React and edited preview, and data:image URLs extract cleanly to ZIP assets', () => {
+  const store = makeBaseDoc();
+  const boardA = createId('frame');
+  const boardB = createId('frame');
+  const toggleBtn = createId('frame');
+  const boxLayer = createId('rect');
+  const labelLayer = createId('text');
+
+  store.add(
+    {
+      id: boardA,
+      type: 'frame',
+      name: 'SceneA',
+      parent: store.document.rootId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 0, y: 0 },
+      size: { width: 400, height: 300 },
+      rotation: 0,
+      opacity: 1,
+      fills: [{ type: 'solid', color: '#111827', opacity: 1 }],
+      strokes: [],
+      cornerRadius: 0,
+      isArtboard: true,
+      clipsContent: true,
+    } as FrameNode,
+    store.document.rootId,
+  );
+  store.add(
+    {
+      id: boardB,
+      type: 'frame',
+      name: 'SceneB',
+      parent: store.document.rootId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 500, y: 0 },
+      size: { width: 400, height: 300 },
+      rotation: 0,
+      opacity: 1,
+      fills: [{ type: 'solid', color: '#0f172a', opacity: 1 }],
+      strokes: [],
+      cornerRadius: 0,
+      isArtboard: true,
+      clipsContent: true,
+    } as FrameNode,
+    store.document.rootId,
+  );
+  store.add(
+    {
+      id: toggleBtn,
+      type: 'frame',
+      name: 'PowerToggle',
+      parent: boardA,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 20, y: 20 },
+      size: { width: 100, height: 48 },
+      rotation: 0,
+      opacity: 1,
+      fills: [{ type: 'solid', color: '#334155', opacity: 1 }],
+      strokes: [],
+      cornerRadius: 24,
+      isArtboard: false,
+      clipsContent: false,
+      motion: {
+        trigger: 'click',
+        mode: 'toggle',
+        keyframes: [],
+        clips: [
+          {
+            id: 'power-clip',
+            name: 'PowerToggle',
+            trigger: 'click',
+            mode: 'toggle',
+            durationMs: 250,
+            keyframes: [],
+            channelTracks: [
+              {
+                id: 'tr1',
+                nodeId: toggleBtn,
+                channel: 'x',
+                keyframes: [
+                  { id: 'k0', timeMs: 0, value: 20, easing: 'linear' },
+                  { id: 'k1', timeMs: 250, value: 60, easing: 'ease-out' },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    } as FrameNode,
+    boardA,
+  );
+  store.add(
+    {
+      id: boxLayer,
+      type: 'rect',
+      name: 'StatusBox',
+      parent: boardA,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 20, y: 90 },
+      size: { width: 120, height: 60 },
+      rotation: 0,
+      opacity: 1,
+      fills: [{ type: 'solid', color: '#ef4444', opacity: 1 }],
+      strokes: [],
+      cornerRadius: 12,
+    } as RectNode,
+    boardA,
+  );
+  store.add(
+    {
+      id: labelLayer,
+      type: 'text',
+      name: 'StatusLabel',
+      parent: boardA,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 20, y: 170 },
+      size: { width: 160, height: 32 },
+      rotation: 0,
+      opacity: 1,
+      fills: [],
+      strokes: [],
+      cornerRadius: 0,
+      text: 'OFF',
+      autoSize: 'auto-width',
+      fontFamily: 'Inter',
+      fontSize: 18,
+      fontWeight: 600,
+      lineHeight: 1.2,
+      letterSpacing: 0,
+      textAlign: 'left',
+      color: '#ffffff',
+    } as TextNode,
+    boardA,
+  );
+
+  store.setEcoFlowGraph({
+    nodes: [
+      { id: 'card1' as NodeId, kind: 'ecomotion-card', x: 0, y: 0, config: { sourceNodeId: toggleBtn, clipId: 'power-clip' } },
+      { id: 'colOn' as NodeId, kind: 'set-style', x: 200, y: 0, config: { targetNodeId: boxLayer, applyFill: true, fillColor: '#22c55e' } },
+      { id: 'txtOn' as NodeId, kind: 'set-text', x: 200, y: 100, config: { targetNodeId: labelLayer, text: 'ON' } },
+      { id: 'txtOff' as NodeId, kind: 'set-text', x: 200, y: 200, config: { targetNodeId: labelLayer, text: 'OFF' } },
+      { id: 'navB' as NodeId, kind: 'navigate', x: 400, y: 0, config: { targetArtboardId: boardB, mode: 'navigate' } },
+    ],
+    edges: [
+      { id: 'e1' as NodeId, fromNodeId: 'card1' as NodeId, fromPort: 'onOn', toNodeId: 'colOn' as NodeId, toPort: 'run' },
+      { id: 'e2' as NodeId, fromNodeId: 'card1' as NodeId, fromPort: 'onOn', toNodeId: 'txtOn' as NodeId, toPort: 'run' },
+      { id: 'e3' as NodeId, fromNodeId: 'card1' as NodeId, fromPort: 'onOff', toNodeId: 'txtOff' as NodeId, toPort: 'run' },
+      { id: 'e4' as NodeId, fromNodeId: 'colOn' as NodeId, fromPort: 'done', toNodeId: 'navB' as NodeId, toPort: 'run' },
+    ],
+    groups: [],
+  });
+
+  const reactBundle = generateCodeProject(store.document, {
+    format: 'react-tailwind',
+    projectName: 'SyncToggleTest',
+  });
+  const appTsx = reactBundle.files.find((f) => f.path === 'src/App.tsx')!.content;
+
+  // Synchronous efRtRef update must appear BEFORE setMotionStates inside toggleMotionClip
+  const toggleIdx = appTsx.indexOf('const toggleMotionClip =');
+  assert.ok(toggleIdx >= 0);
+  const toggleSnippet = appTsx.slice(toggleIdx, toggleIdx + 320);
+  const refWriteIdx = toggleSnippet.indexOf('efRtRef.current.motionStates[clipKey] = next;');
+  const setStateIdx = toggleSnippet.indexOf('setMotionStates(');
+  assert.ok(refWriteIdx >= 0 && setStateIdx >= 0 && refWriteIdx < setStateIdx, 'efRtRef must update synchronously before setMotionStates');
+  assert.match(appTsx, /efMatchesLayer\(hitId, cfg\.targetNodeId\)/);
+
+  // Edited React live preview preserves multi-screen data-screen-id + EcoFlow script without double toggle
+  const mergedReact = mergeCodeBundleWithOverrides(reactBundle, { 'src/App.tsx': `${appTsx}\n` });
+  assert.match(mergedReact.previewHtml, new RegExp(`data-screen-id="${boardA}"`));
+  assert.match(mergedReact.previewHtml, new RegExp(`data-screen-id="${boardB}"`));
+  assert.match(mergedReact.previewHtml, /EF_NODES/);
+  assert.match(mergedReact.previewHtml, /if \(true\) return;/);
+  assert.doesNotMatch(mergedReact.previewHtml, /\{textOverrides\[/);
+  assert.match(mergedReact.previewHtml, />OFF</);
+
+  // Data URL extraction converts inline data:image/png into deduplicated ZIP assets
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const extractedReact = extractDataUrlsToZipEntries(
+    [{ path: 'src/App.tsx', content: `<img src="${tinyPng}" /><img src="${tinyPng}" />` }],
+    'react-tailwind',
+  );
+  assert.equal(extractedReact.length, 2, 'Duplicate inline images should deduplicate to one asset');
+  assert.equal(extractedReact[0]!.content, '<img src="./assets/asset-1.png" /><img src="./assets/asset-1.png" />');
+  assert.equal(extractedReact[1]!.path, 'public/assets/asset-1.png');
+  assert.ok(extractedReact[1]!.content instanceof Uint8Array && extractedReact[1]!.content.byteLength > 0);
 });
 

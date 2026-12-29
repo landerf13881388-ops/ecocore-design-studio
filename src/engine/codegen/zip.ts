@@ -127,3 +127,70 @@ export function buildProjectZip(entries: readonly ZipEntryInput[]): Uint8Array<A
 export function buildProjectZipBlob(entries: readonly ZipEntryInput[]): Blob {
   return new Blob([buildProjectZip(entries)], { type: 'application/zip' });
 }
+
+const DATA_IMAGE_URL_RE = /data:image\/([a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)/g;
+
+function extForImageMimeSubtype(subtype: string): string {
+  const lower = subtype.toLowerCase();
+  if (lower === 'jpeg' || lower === 'jpg') return 'jpg';
+  if (lower === 'svg+xml') return 'svg';
+  if (lower === 'webp') return 'webp';
+  if (lower === 'gif') return 'gif';
+  if (lower === 'avif') return 'avif';
+  return 'png';
+}
+
+function decodeBase64Bytes(b64: string): Uint8Array | null {
+  try {
+    if (typeof atob === 'function') {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) {
+        out[i] = bin.charCodeAt(i);
+      }
+      return out;
+    }
+    if (typeof Buffer !== 'undefined') {
+      return new Uint8Array(Buffer.from(b64, 'base64'));
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Extracts inline `data:image/...;base64,...` strings from generated code files
+ * into deduplicated binary asset files inside the exported ZIP archive.
+ */
+export function extractDataUrlsToZipEntries(
+  entries: readonly ZipEntryInput[],
+  format: 'react-tailwind' | 'html-css-js',
+): ZipEntryInput[] {
+  const assetPrefix = format === 'react-tailwind' ? 'public/assets' : 'assets';
+  const urlToAssetPath = new Map<string, string>();
+  const assetEntries: ZipEntryInput[] = [];
+  let counter = 1;
+
+  const rewritten = entries.map((entry) => {
+    if (typeof entry.content !== 'string' || !entry.content.includes('data:image/')) {
+      return entry;
+    }
+    const nextContent = entry.content.replace(DATA_IMAGE_URL_RE, (full, subtype: string, b64: string) => {
+      const cached = urlToAssetPath.get(full);
+      if (cached) return cached;
+      const bytes = decodeBase64Bytes(b64);
+      if (!bytes || bytes.length === 0) return full;
+      const ext = extForImageMimeSubtype(subtype);
+      const fileName = `asset-${counter}.${ext}`;
+      counter += 1;
+      assetEntries.push({ path: `${assetPrefix}/${fileName}`, content: bytes });
+      const refPath = `./assets/${fileName}`;
+      urlToAssetPath.set(full, refPath);
+      return refPath;
+    });
+    return { ...entry, content: nextContent };
+  });
+
+  return [...rewritten, ...assetEntries];
+}

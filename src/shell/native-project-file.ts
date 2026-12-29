@@ -603,6 +603,14 @@ export const nativeExportBridge = {
     return { token: picked.token, fileName: picked.fileName };
   },
 
+  /** Validates/creates a specific folder path on disk for direct export (no picker). */
+  async beginFolder(directoryPath: string): Promise<NativeExportTarget> {
+    const target = await invoke<NativeInvokeFileRef>('native_begin_export_folder', {
+      directoryPath,
+    });
+    return { token: target.token, fileName: target.fileName };
+  },
+
   /** Registers `folder/<fileName>` (sanitized on the Rust side) for writing. */
   async stageFile(batch: NativeExportTarget, fileName: string): Promise<NativeExportTarget> {
     const staged = await invoke<NativeInvokeFileRef>('native_stage_export_file', {

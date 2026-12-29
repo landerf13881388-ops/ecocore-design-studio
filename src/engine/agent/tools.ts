@@ -1374,17 +1374,210 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
           nodeCount: doc.ecoFlow?.nodes.length ?? 0,
           edgeCount: doc.ecoFlow?.edges.length ?? 0,
         };
-        return okResult(callId, 'get_workspace_summary', `Found ${artboards.length} artboard(s), ${ecoFlow.nodeCount} EcoFlow node(s)`, {
-          documentName: doc.name,
-          rootId: doc.rootId,
-          activeTab: bridge.getActiveTab?.() ?? 'design',
-          presentOpen: bridge.isPresentOpen?.() ?? false,
-          selectedIds,
-          artboards,
-          variables,
-          motionAssets,
-          ecoFlow,
-        });
+        const projectInfo = bridge.getProjectInfo?.();
+        const projectName =
+          projectInfo?.name && projectInfo.name.trim().length > 0
+            ? projectInfo.name.trim()
+            : doc.name;
+        const projectFileName = projectInfo?.fileName ?? `${doc.name}.studio`;
+        return okResult(
+          callId,
+          'get_workspace_summary',
+          `Project "${projectName}" (${projectFileName}) · ${artboards.length} artboard(s), ${ecoFlow.nodeCount} EcoFlow node(s)`,
+          {
+            projectName,
+            projectFileName,
+            documentName: doc.name,
+            isDirty: projectInfo?.isDirty ?? false,
+            isDesktopApp: projectInfo?.isDesktopApp ?? false,
+            rootId: doc.rootId,
+            activeTab: bridge.getActiveTab?.() ?? 'design',
+            presentOpen: bridge.isPresentOpen?.() ?? false,
+            selectedIds,
+            artboards,
+            variables,
+            motionAssets,
+            ecoFlow,
+          },
+        );
+      },
+    },
+    {
+      declaration: {
+        name: 'list_projects',
+        category: 'inspect',
+        description:
+          'Returns the currently open project name/file name plus the list of recent projects known to EcoCore Design Studio.',
+        mutatesDocument: false,
+        runningLabelFa: 'در حال دریافت لیست پروژه‌ها...',
+        runningLabelEn: 'Listing studio projects...',
+        parameters: { type: 'object', properties: {} },
+      },
+      execute: async ({ store, bridge }, _args, callId) => {
+        const info = bridge.getProjectInfo?.();
+        const current = {
+          name: info?.name ?? store.document.name,
+          fileName: info?.fileName ?? `${store.document.name}.studio`,
+          documentName: store.document.name,
+          isDirty: info?.isDirty ?? false,
+          isDesktopApp: info?.isDesktopApp ?? false,
+        };
+        let recent: readonly {
+          readonly id: string;
+          readonly name: string;
+          readonly fileName: string;
+          readonly lastOpenedAt: number;
+          readonly lastSavedAt: number | null;
+          readonly state: string;
+        }[] = [];
+        try {
+          recent = (await bridge.listRecentProjects?.()) ?? [];
+        } catch {
+          recent = [];
+        }
+        return okResult(
+          callId,
+          'list_projects',
+          `Current project: "${current.name}" · ${recent.length} recent project(s)`,
+          {
+            currentProject: current,
+            recentProjects: recent.slice(0, 25),
+          },
+        );
+      },
+    },
+    {
+      declaration: {
+        name: 'export_project',
+        category: 'present',
+        description:
+          'Exports the current project (all artboards, specific artboard(s), current selection, or multi-page frames PDF) to PNG, JPEG, SVG, or PDF. On the desktop app, pass outputDir (e.g. "Desktop", "Documents/Exports", or an absolute path like "C:\\\\Users\\\\Me\\\\Desktop\\\\Out") to save directly to that folder without a picker.',
+        mutatesDocument: false,
+        timeoutMs: 120_000,
+        runningLabelFa: 'در حال خروجی گرفتن از پروژه...',
+        runningLabelEn: 'Exporting project...',
+        parameters: {
+          type: 'object',
+          properties: {
+            scope: {
+              type: 'string',
+              enum: ['all-artboards', 'artboard', 'selection', 'frames-pdf'],
+              description: 'What to export (default: all-artboards).',
+            },
+            artboardIds: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Optional artboard IDs when scope is "artboard" or "frames-pdf".',
+            },
+            format: {
+              type: 'string',
+              enum: ['png', 'jpeg', 'svg', 'pdf'],
+              description: 'Output file format (default: png).',
+            },
+            scale: {
+              type: 'number',
+              description: 'Export scale multiplier (0.5–4, default: 1).',
+            },
+            quality: {
+              type: 'number',
+              description: 'JPEG quality 0.1–1.0 (default: 0.92).',
+            },
+            transparent: {
+              type: 'boolean',
+              description: 'Transparent background for PNG exports (default: false).',
+            },
+            fileName: {
+              type: 'string',
+              description: 'Optional custom base file name (defaults to project/artboard name).',
+            },
+            outputDir: {
+              type: 'string',
+              description: 'Target folder path on desktop (e.g. "Desktop", "Downloads/MyExports", or full absolute path). If omitted, opens folder picker on desktop or downloads in browser.',
+            },
+          },
+        },
+      },
+      execute: async ({ bridge }, args, callId) => {
+        if (!bridge.exportProject) {
+          return errResult(
+            callId,
+            'export_project',
+            'Export bridge is unavailable in this environment.',
+          );
+        }
+        const rawScope = typeof args.scope === 'string' ? args.scope : 'all-artboards';
+        const scope =
+          rawScope === 'artboard' ||
+          rawScope === 'selection' ||
+          rawScope === 'frames-pdf' ||
+          rawScope === 'all-artboards'
+            ? rawScope
+            : 'all-artboards';
+        const rawFormat = typeof args.format === 'string' ? args.format.toLowerCase() : 'png';
+        const format =
+          rawFormat === 'jpeg' || rawFormat === 'svg' || rawFormat === 'pdf' || rawFormat === 'png'
+            ? rawFormat
+            : rawFormat === 'jpg'
+              ? 'jpeg'
+              : 'png';
+        const scaleRaw = typeof args.scale === 'number' && Number.isFinite(args.scale) ? args.scale : 1;
+        const scale = Math.min(4, Math.max(0.5, scaleRaw));
+        const qualityRaw =
+          typeof args.quality === 'number' && Number.isFinite(args.quality) ? args.quality : 0.92;
+        const quality = Math.min(1, Math.max(0.1, qualityRaw));
+        const transparent = args.transparent === true;
+        const artboardIds = Array.isArray(args.artboardIds)
+          ? args.artboardIds.filter((x): x is NodeId => typeof x === 'string' && x.length > 0)
+          : undefined;
+        const fileName =
+          typeof args.fileName === 'string' && args.fileName.trim().length > 0
+            ? args.fileName.trim()
+            : undefined;
+        const outputDir =
+          typeof args.outputDir === 'string' && args.outputDir.trim().length > 0
+            ? args.outputDir.trim()
+            : undefined;
+
+        try {
+          const result = await bridge.exportProject({
+            scope,
+            ...(artboardIds && artboardIds.length > 0 ? { artboardIds } : {}),
+            format,
+            scale,
+            quality,
+            transparent,
+            ...(fileName ? { fileName } : {}),
+            ...(outputDir ? { outputDir } : {}),
+          });
+          if (!result.ok) {
+            return errResult(
+              callId,
+              'export_project',
+              result.error ?? 'Project export failed.',
+            );
+          }
+          const summaryDir = result.outputDir ? ` to ${result.outputDir}` : '';
+          return okResult(
+            callId,
+            'export_project',
+            `Exported ${result.files.length} ${format.toUpperCase()} file(s)${summaryDir}`,
+            {
+              ok: true,
+              mode: result.mode,
+              outputDir: result.outputDir ?? null,
+              format,
+              scale,
+              transparent,
+              files: result.files,
+            },
+          );
+        } catch (err) {
+          return errResult(
+            callId,
+            'export_project',
+            err instanceof Error ? err.message : String(err),
+          );
+        }
       },
     },
     {

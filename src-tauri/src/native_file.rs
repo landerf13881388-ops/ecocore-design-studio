@@ -1736,6 +1736,74 @@ pub fn native_begin_export_batch(
   Ok(Some(batch))
 }
 
+fn resolve_export_folder_path(raw: &str) -> Result<PathBuf, String> {
+  let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
+  if trimmed.is_empty() {
+    return Err("Export folder path cannot be empty".to_owned());
+  }
+  let home_dir = std::env::var_os("USERPROFILE")
+    .or_else(|| std::env::var_os("HOME"))
+    .map(PathBuf::from);
+  let lower = trimmed.to_ascii_lowercase();
+  let candidate = if lower == "desktop" || lower.starts_with("desktop/") || lower.starts_with("desktop\\") {
+    let base = home_dir
+      .ok_or_else(|| "Could not determine user home folder for Desktop".to_owned())?
+      .join("Desktop");
+    let rest = trimmed[7..].trim_start_matches(['/', '\\']);
+    if rest.is_empty() { base } else { base.join(rest) }
+  } else if lower == "documents" || lower.starts_with("documents/") || lower.starts_with("documents\\") {
+    let base = home_dir
+      .ok_or_else(|| "Could not determine user home folder for Documents".to_owned())?
+      .join("Documents");
+    let rest = trimmed[9..].trim_start_matches(['/', '\\']);
+    if rest.is_empty() { base } else { base.join(rest) }
+  } else if lower == "downloads" || lower.starts_with("downloads/") || lower.starts_with("downloads\\") {
+    let base = home_dir
+      .ok_or_else(|| "Could not determine user home folder for Downloads".to_owned())?
+      .join("Downloads");
+    let rest = trimmed[9..].trim_start_matches(['/', '\\']);
+    if rest.is_empty() { base } else { base.join(rest) }
+  } else if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+    let base = home_dir
+      .ok_or_else(|| "Could not determine user home folder".to_owned())?;
+    base.join(rest)
+  } else {
+    PathBuf::from(trimmed)
+  };
+
+  if !candidate.is_absolute() {
+    return Err("Export folder path must be absolute (or start with Desktop, Documents, Downloads, or ~/)".to_owned());
+  }
+  for comp in candidate.components() {
+    if matches!(comp, std::path::Component::ParentDir) {
+      return Err("Export folder path must not contain '..' traversal segments".to_owned());
+    }
+  }
+  if candidate.parent().is_none() {
+    return Err("Exporting directly to a filesystem root directory is not allowed".to_owned());
+  }
+  Ok(candidate)
+}
+
+/// Validates and registers a user-specified export directory (creating it if
+/// missing) so automated exports (e.g. from EcoBot) reuse the same atomic
+/// `native_stage_export_file` + `native_write_project` pipeline.
+#[tauri::command]
+pub fn native_begin_export_folder(
+  state: State<'_, NativeFileState>,
+  directory_path: String,
+) -> Result<NativeProjectFileRef, String> {
+  let directory = resolve_export_folder_path(&directory_path)?;
+  if directory.exists() && !directory.is_dir() {
+    return Err(format!("Path {} exists and is not a folder", directory.display()));
+  }
+  if !directory.exists() {
+    fs::create_dir_all(&directory)
+      .map_err(|err| format!("Could not create export folder {}: {err}", directory.display()))?;
+  }
+  state.register_path(directory)
+}
+
 #[cfg(windows)]
 fn pick_export_folder() -> Result<Option<PathBuf>, String> {
   Ok(FileDialog::new()

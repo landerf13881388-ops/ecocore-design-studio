@@ -34,6 +34,7 @@ pub fn run() {
       native_file::native_move_recent_project,
       native_file::native_delete_recent_project,
       native_file::native_begin_export_batch,
+      native_file::native_begin_export_folder,
       native_file::native_stage_export_file,
       native_file::autosave_write_payload,
       native_file::autosave_write_payload_tail,

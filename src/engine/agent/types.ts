@@ -148,6 +148,13 @@ export interface EcoBotActivityItem {
 export type EcoBotMessageSegment =
   | {
       readonly id: string;
+      readonly type: 'thinking';
+      readonly text: string;
+      readonly durationMs?: number;
+      readonly active?: boolean;
+    }
+  | {
+      readonly id: string;
       readonly type: 'text';
       readonly text: string;
     }
@@ -261,6 +268,49 @@ export interface EcoBotWorkspaceBridge {
   } | null>;
   readonly editImageLayer?: (request: EcoBotImageEditRequest) => Promise<EcoBotImageEditResult>;
   readonly isSmartBgModelCached?: () => boolean;
+  readonly getProjectInfo?: () => EcoBotProjectInfo;
+  readonly listRecentProjects?: () => Promise<readonly EcoBotRecentProjectSummary[]>;
+  readonly exportProject?: (request: EcoBotExportRequest) => Promise<EcoBotExportResult>;
+}
+
+export interface EcoBotProjectInfo {
+  readonly name: string;
+  readonly fileName: string;
+  readonly documentName: string;
+  readonly isDirty: boolean;
+  readonly isDesktopApp: boolean;
+}
+
+export interface EcoBotRecentProjectSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly fileName: string;
+  readonly lastOpenedAt: number;
+  readonly lastSavedAt: number | null;
+  readonly state: string;
+}
+
+export interface EcoBotExportRequest {
+  readonly scope: 'all-artboards' | 'artboard' | 'selection' | 'frames-pdf';
+  readonly artboardIds?: readonly NodeId[];
+  readonly format: 'png' | 'jpeg' | 'svg' | 'pdf';
+  readonly scale: number;
+  readonly quality: number;
+  readonly transparent: boolean;
+  readonly fileName?: string;
+  readonly outputDir?: string;
+}
+
+export interface EcoBotExportResult {
+  readonly ok: boolean;
+  readonly mode: 'native-folder' | 'browser-download';
+  readonly outputDir?: string;
+  readonly files: readonly {
+    readonly fileName: string;
+    readonly bytes: number;
+    readonly format: 'png' | 'jpeg' | 'svg' | 'pdf';
+  }[];
+  readonly error?: string;
 }
 
 export interface EcoBotImageEditRequest {

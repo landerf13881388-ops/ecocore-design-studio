@@ -13,6 +13,58 @@ import type {
  * - Text emitted after tools always starts a fresh prose block below that tool block.
  */
 
+export function appendThinkingDeltaToSegments(
+  segments: readonly EcoBotMessageSegment[],
+  delta: string,
+  makeId: () => string,
+  durationMs?: number,
+): readonly EcoBotMessageSegment[] {
+  if (delta.length === 0) return segments;
+  const last = segments[segments.length - 1];
+  if (last !== undefined && last.type === 'thinking') {
+    const next = segments.slice();
+    next[next.length - 1] = {
+      ...last,
+      text: (last.text + delta).slice(0, 24_000),
+      active: true,
+      ...(durationMs !== undefined ? { durationMs } : {}),
+    };
+    return next;
+  }
+  return [
+    ...segments,
+    {
+      id: makeId(),
+      type: 'thinking',
+      text: delta.slice(0, 24_000),
+      active: true,
+      ...(durationMs !== undefined ? { durationMs } : {}),
+    },
+  ];
+}
+
+export function finalizeActiveThinkingSegment(
+  segments: readonly EcoBotMessageSegment[],
+  durationMs?: number,
+): readonly EcoBotMessageSegment[] {
+  if (segments.length === 0) return segments;
+  let changed = false;
+  const next = segments.map((seg, idx) => {
+    if (seg.type !== 'thinking') return seg;
+    const isLast = idx === segments.length - 1;
+    if (!seg.active && !(isLast && durationMs !== undefined && seg.durationMs !== durationMs)) {
+      return seg;
+    }
+    changed = true;
+    return {
+      ...seg,
+      active: false,
+      ...(isLast && durationMs !== undefined ? { durationMs } : {}),
+    };
+  });
+  return changed ? next : segments;
+}
+
 export function appendTextDeltaToSegments(
   segments: readonly EcoBotMessageSegment[],
   delta: string,
@@ -104,14 +156,17 @@ export function stripPlaceholderOrErrorFromSegments(
 
 export interface ResolvedDisplaySegment {
   readonly id: string;
-  readonly type: 'text' | 'tools';
+  readonly type: 'thinking' | 'text' | 'tools';
   readonly text?: string;
+  readonly durationMs?: number;
+  readonly active?: boolean;
   readonly activities?: readonly EcoBotActivityItem[];
 }
 
 /**
  * Resolves chronological segments for rendering in `EcoBotChatPanel`, with
- * graceful backward-compatible fallback for older saved messages without `segments`.
+ * graceful backward-compatible fallback for older saved messages without `segments`
+ * or without interleaved `thinking` segments.
  */
 export function resolveDisplaySegments(
   message: EcoBotMessage,
@@ -125,8 +180,20 @@ export function resolveDisplaySegments(
   if (Array.isArray(message.segments) && message.segments.length > 0) {
     const usedActivityIds = new Set<string>();
     const resolved: ResolvedDisplaySegment[] = [];
+    let hasThinkingSeg = false;
     for (const seg of message.segments) {
-      if (seg.type === 'text') {
+      if (seg.type === 'thinking') {
+        if (seg.text.trim().length > 0 || seg.active === true) {
+          hasThinkingSeg = true;
+          resolved.push({
+            id: seg.id,
+            type: 'thinking',
+            text: seg.text,
+            ...(seg.durationMs !== undefined ? { durationMs: seg.durationMs } : {}),
+            ...(seg.active !== undefined ? { active: seg.active } : {}),
+          });
+        }
+      } else if (seg.type === 'text') {
         if (seg.text.trim().length > 0) {
           resolved.push({
             id: seg.id,
@@ -153,6 +220,17 @@ export function resolveDisplaySegments(
       }
     }
 
+    // Legacy fallback: older turns stored a single top-level thinkingText without thinking segments
+    if (!hasThinkingSeg && (message.thinkingText?.trim().length ?? 0) > 0) {
+      resolved.unshift({
+        id: `${message.id}_legacy_thinking`,
+        type: 'thinking',
+        text: message.thinkingText ?? '',
+        ...(message.thinkingDurationMs !== undefined ? { durationMs: message.thinkingDurationMs } : {}),
+        active: false,
+      });
+    }
+
     // Include any orphan activities not referenced in segments (defensive safety)
     const orphanActivities = turnActivities.filter((a) => !usedActivityIds.has(a.id));
     if (orphanActivities.length > 0) {
@@ -167,6 +245,15 @@ export function resolveDisplaySegments(
 
   // Legacy fallback for conversations saved prior to chronological segments
   const legacy: ResolvedDisplaySegment[] = [];
+  if ((message.thinkingText?.trim().length ?? 0) > 0) {
+    legacy.push({
+      id: `${message.id}_legacy_thinking`,
+      type: 'thinking',
+      text: message.thinkingText ?? '',
+      ...(message.thinkingDurationMs !== undefined ? { durationMs: message.thinkingDurationMs } : {}),
+      active: false,
+    });
+  }
   if (turnActivities.length > 0) {
     legacy.push({
       id: `${message.id}_legacy_tools`,
@@ -203,6 +290,10 @@ function livePhraseForActivity(act: EcoBotActivityItem): string {
   switch (act.toolName) {
     case 'get_workspace_summary':
       return 'Analyzing project environment…';
+    case 'list_projects':
+      return 'Listing studio projects…';
+    case 'export_project':
+      return 'Exporting project files…';
     case 'inspect_node_tree':
       return 'Reading layer hierarchy…';
     case 'capture_artboard_snapshot':
@@ -277,6 +368,10 @@ function settledSinglePhrase(act: EcoBotActivityItem): string {
   switch (act.toolName) {
     case 'get_workspace_summary':
       return 'Analyzed project environment';
+    case 'list_projects':
+      return 'Listed studio projects';
+    case 'export_project':
+      return 'Exported project files';
     case 'inspect_node_tree':
       return 'Inspected layer hierarchy';
     case 'capture_artboard_snapshot':
