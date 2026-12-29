@@ -1,6 +1,7 @@
 import type { DocumentStore } from '../document/store';
 import { sanitizeToolCallArgs } from './argSanitizer';
 import { sanitizeModelHistory } from './historySanitizer';
+import { auditIssueKey, auditProject, formatAuditIssuesForPrompt } from './projectAudit';
 import { buildEcoBotSystemPrompt, isImmediateBuildDelegationPrompt } from './providers';
 import {
   EcoBotStateStore,
@@ -116,6 +117,8 @@ export interface EcoBotOrchestratorOptions {
   readonly tools?: readonly EcoBotRegisteredTool[];
   /** Optional pre-flight readiness check; return a user-facing error message if not ready. */
   readonly checkReady?: (config: EcoBotConfig) => string | null;
+  /** Runs the deterministic post-edit Quality Gate (max 1 auto-repair pass). Defaults to true. */
+  readonly runQualityGate?: boolean;
 }
 
 export interface EcoBotTurnOutcome {
@@ -170,6 +173,7 @@ export class EcoBotOrchestrator {
   private readonly bridge: EcoBotWorkspaceBridge;
   private readonly registry: readonly EcoBotRegisteredTool[];
   private readonly checkReady: ((config: EcoBotConfig) => string | null) | undefined;
+  private readonly runQualityGate: boolean;
   private modelHistory: EcoBotModelHistoryItem[] = [];
   private readonly turnHistoryIndex = new Map<string, number>();
   private readonly turnCommittedSteps = new Map<string, number>();
@@ -183,6 +187,7 @@ export class EcoBotOrchestrator {
     this.bridge = options.bridge ?? {};
     this.registry = options.tools ?? createEcoBotToolRegistry();
     this.checkReady = options.checkReady;
+    this.runQualityGate = options.runQualityGate !== false;
   }
 
   setProvider(provider: EcoBotModelProvider): void {
@@ -729,6 +734,22 @@ export class EcoBotOrchestrator {
     let committedStepsThisRun = 0;
     let mutatedThisRun = false;
     let toolCallsExecuted = 0;
+    let qualityGateRetried = false;
+    const qualityGateEnabled = this.runQualityGate;
+    const baselineErrorKeys = new Set<string>();
+    if (qualityGateEnabled) {
+      const baseCode = this.bridge.getCodeState?.();
+      const baseAudit = auditProject(this.store.document, {
+        ...(this.bridge.hasAsset !== undefined ? { hasAsset: this.bridge.hasAsset } : {}),
+        ...(baseCode !== undefined ? { codeFiles: baseCode.files } : {}),
+        maxIssues: 200,
+      });
+      for (const issue of baseAudit.issues) {
+        if (issue.severity === 'error') {
+          baselineErrorKeys.add(auditIssueKey(issue));
+        }
+      }
+    }
     let currentSegments: readonly EcoBotMessageSegment[] = params.initialSegments;
     let accumulatedText =
       params.initialSegments.length > 0
@@ -1216,8 +1237,70 @@ export class EcoBotOrchestrator {
           });
         }
 
-        // No tool calls means the assistant has completed its turn.
+        // No tool calls means the assistant is ready to finish — run deterministic Quality Gate first.
         if (stepToolCalls.length === 0) {
+          if (qualityGateEnabled && mutatedThisRun) {
+            const postCode = this.bridge.getCodeState?.();
+            const postAudit = auditProject(this.store.document, {
+              ...(this.bridge.hasAsset !== undefined ? { hasAsset: this.bridge.hasAsset } : {}),
+              ...(postCode !== undefined ? { codeFiles: postCode.files } : {}),
+              maxIssues: 200,
+            });
+            const newErrors = postAudit.issues.filter(
+              (issue) => issue.severity === 'error' && !baselineErrorKeys.has(auditIssueKey(issue)),
+            );
+            if (newErrors.length > 0) {
+              const gateActivityId = createEcoBotId('ebact');
+              const gateStartedAt = Date.now();
+              if (!qualityGateRetried) {
+                qualityGateRetried = true;
+                this.stateStore.addActivity({
+                  id: gateActivityId,
+                  turnId,
+                  category: 'inspect',
+                  label: `Quality gate: fixing ${newErrors.length} issue(s)…`,
+                  detail: newErrors[0]?.message ?? 'Detected newly introduced errors.',
+                  status: 'success',
+                  startedAt: gateStartedAt,
+                  finishedAt: Date.now(),
+                });
+                currentSegments = appendActivityToSegments(currentSegments, gateActivityId, () =>
+                  createEcoBotId('ebseg'),
+                );
+                this.stateStore.updateMessage(assistantMsgId, (prev) => ({
+                  ...prev,
+                  segments: currentSegments,
+                }));
+                this.modelHistory.push({
+                  role: 'user',
+                  text:
+                    `[Quality Gate] Automated project audit detected ${newErrors.length} newly introduced error(s). ` +
+                    `Fix them concisely now (1 repair pass) and verify cleanly before replying:\n` +
+                    formatAuditIssuesForPrompt(newErrors, 10),
+                });
+                nextStepStatus = 'Repairing quality issues…';
+                this.stateStore.setMood('inspecting', nextStepStatus, displayPrompt);
+                continue;
+              }
+              this.stateStore.addActivity({
+                id: gateActivityId,
+                turnId,
+                category: 'inspect',
+                label: `Quality gate: ${newErrors.length} issue(s) remain`,
+                detail: formatAuditIssuesForPrompt(newErrors, 3),
+                status: 'error',
+                startedAt: gateStartedAt,
+                finishedAt: Date.now(),
+              });
+              currentSegments = appendActivityToSegments(currentSegments, gateActivityId, () =>
+                createEcoBotId('ebseg'),
+              );
+              this.stateStore.updateMessage(assistantMsgId, (prev) => ({
+                ...prev,
+                segments: currentSegments,
+              }));
+            }
+          }
           break;
         }
 

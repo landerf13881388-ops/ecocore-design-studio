@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import type { OpenTrace, OpenTraceStage } from './open-trace';
 import { createOpenTrace } from './open-trace';
 import { computeHistoryRestoredSelection } from './historySelection';
+import { renderCodeAssetToPng } from './code-asset-renderer';
 import type {
   AlignmentOperation,
   SpacingAxis,
@@ -3190,6 +3191,45 @@ export function EditorShell({
           trimmedToSubject,
           appliedAdjustments,
         };
+      },
+      hasAsset: (assetId) => store.assetStore.has(assetId),
+      renderCodeAsset: async (req) => {
+        try {
+          const rendered = await renderCodeAssetToPng(req);
+          const registered = await store.assetStore.register(rendered.blob, {
+            mime: rendered.mime,
+            width: rendered.width,
+            height: rendered.height,
+          });
+          const addedEntries = store.addToLibrary(
+            [
+              {
+                assetId: registered.assetId,
+                name: req.name,
+                mime: registered.mime,
+                width: registered.width,
+                height: registered.height,
+                byteLength: registered.byteLength,
+              },
+            ],
+            'EcoBot: Add rendered asset',
+          );
+          return {
+            ok: true,
+            assetId: registered.assetId,
+            name: req.name,
+            mime: registered.mime,
+            width: registered.width,
+            height: registered.height,
+            byteLength: registered.byteLength,
+            addedToLibrary: addedEntries.length > 0,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to render code asset.',
+          };
+        }
       },
     };
     ecoBotOrchestratorRef.current = new EcoBotOrchestrator({

@@ -5,4 +5,5 @@ export * from './tools';
 export * from './providers';
 export * from './historySanitizer';
 export * from './modelFilter';
+export * from './projectAudit';
 export * from './orchestrator';

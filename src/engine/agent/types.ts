@@ -267,10 +267,34 @@ export interface EcoBotWorkspaceBridge {
     readonly flowPattern: 'calculator' | 'counter' | 'login' | 'form' | 'chat' | 'events' | 'none';
   } | null>;
   readonly editImageLayer?: (request: EcoBotImageEditRequest) => Promise<EcoBotImageEditResult>;
+  readonly renderCodeAsset?: (request: EcoBotRenderCodeAssetRequest) => Promise<EcoBotRenderCodeAssetResult>;
+  readonly hasAsset?: (assetId: string) => boolean;
   readonly isSmartBgModelCached?: () => boolean;
   readonly getProjectInfo?: () => EcoBotProjectInfo;
   readonly listRecentProjects?: () => Promise<readonly EcoBotRecentProjectSummary[]>;
   readonly exportProject?: (request: EcoBotExportRequest) => Promise<EcoBotExportResult>;
+}
+
+export interface EcoBotRenderCodeAssetRequest {
+  readonly name: string;
+  readonly mode: 'svg' | 'html';
+  readonly code: string;
+  readonly width: number;
+  readonly height: number;
+  readonly scale: number;
+  readonly backgroundColor?: string;
+}
+
+export interface EcoBotRenderCodeAssetResult {
+  readonly ok: boolean;
+  readonly error?: string;
+  readonly assetId?: string;
+  readonly name?: string;
+  readonly mime?: string;
+  readonly width?: number;
+  readonly height?: number;
+  readonly byteLength?: number;
+  readonly addedToLibrary?: boolean;
 }
 
 export interface EcoBotProjectInfo {

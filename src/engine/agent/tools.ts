@@ -34,6 +34,7 @@ import type { PrototypeEasing } from '../prototype/prototype';
 import {
   createEllipse,
   createFrame,
+  createImage,
   createLine,
   createRect,
   createText,
@@ -91,6 +92,7 @@ import type {
   EcoBotWorkspaceBridge,
   EcoBotWorkspaceTab,
 } from './types';
+import { auditProject, type ProjectAuditDomain } from './projectAudit';
 
 export interface EcoBotToolContext {
   readonly store: DocumentStore;
@@ -4592,6 +4594,266 @@ export function createEcoBotToolRegistry(): readonly EcoBotRegisteredTool[] {
             alignY,
             before,
             after: { x: nextX, y: nextY, width: nextW, height: nextH },
+          },
+        );
+      },
+    },
+    {
+      declaration: {
+        name: 'audit_project',
+        category: 'inspect',
+        description:
+          'Runs a fast deterministic audit across Design (empty artboards, invalid sizes, missing image assets, text clipping, outside-bounds layers, duplicate siblings), EcoMotion (deleted track/preset/hit targets, invalid duration, empty clips, duplicate channels, nested click conflicts, invisible triggers), EcoFlow (unwired nodes, overlapping cards, dangling edges, invalid ports, deleted targets/variables/clips, duplicate motion cards, immediate feedback cycles), and EcoCode (balanced JS/TS/CSS syntax, HTML tag sanity, missing ./assets/ or stale blob: URLs, duplicate data-node-id). Use before finalizing complex work or to diagnose project bugs.',
+        mutatesDocument: false,
+        runningLabelFa: 'در حال بررسی کامل پروژه…',
+        runningLabelEn: 'Auditing project…',
+        parameters: {
+          type: 'object',
+          properties: {
+            domains: {
+              type: 'array',
+              description: 'Optional subset of domains to audit: design, ecomotion, ecoflow, ecocode.',
+              items: {
+                type: 'string',
+                enum: ['design', 'ecomotion', 'ecoflow', 'ecocode'],
+              },
+            },
+            focus_node_id: {
+              type: 'string',
+              description: 'Optional node/artboard ID to scope Design and EcoMotion checks.',
+            },
+            max_issues: {
+              type: 'integer',
+              description: 'Maximum number of issues returned (default 40, max 200).',
+            },
+          },
+        },
+      },
+      execute: (ctx, args, callId) => {
+        const rawDomains = asStringArray(args.domains);
+        const validDomains = new Set<ProjectAuditDomain>(['design', 'ecomotion', 'ecoflow', 'ecocode']);
+        const domains = rawDomains
+          ? rawDomains.filter((d): d is ProjectAuditDomain => validDomains.has(d as ProjectAuditDomain))
+          : undefined;
+        const focusNodeId = asString(args.focus_node_id);
+        const maxIssuesRaw = asNumber(args.max_issues);
+        const maxIssues =
+          maxIssuesRaw !== undefined ? Math.max(1, Math.min(200, Math.round(maxIssuesRaw))) : 40;
+        const codeState = ctx.bridge.getCodeState?.();
+        const report = auditProject(ctx.store.document, {
+          ...(domains !== undefined && domains.length > 0 ? { domains } : {}),
+          ...(focusNodeId !== undefined ? { focusNodeId } : {}),
+          maxIssues,
+          ...(ctx.bridge.hasAsset !== undefined ? { hasAsset: ctx.bridge.hasAsset } : {}),
+          ...(codeState !== undefined ? { codeFiles: codeState.files } : {}),
+        });
+        return okResult(callId, 'audit_project', report.summary, {
+          ok: report.ok,
+          counts: report.counts,
+          byDomain: report.byDomain,
+          truncated: report.truncated,
+          issues: report.issues,
+        });
+      },
+    },
+    {
+      declaration: {
+        name: 'render_code_asset',
+        category: 'design',
+        description:
+          'Renders procedural SVG or sandboxed HTML/Canvas code into a crisp PNG asset (ideal for rich visuals hard to hand-build with simple shapes, such as realistic night skies, moons, aurora borealis, starfields, atmospheric gradients, or procedural textures). Automatically saves the PNG into the existing Assets panel (document library) and optionally places it as an image layer on an artboard.',
+        mutatesDocument: true,
+        runningLabelFa: 'در حال ساخت تصویر با کد و ذخیره در Assets…',
+        runningLabelEn: 'Rendering visual asset to Assets…',
+        timeoutMs: 30000,
+        parameters: {
+          type: 'object',
+          properties: {
+            name: {
+              type: 'string',
+              description: 'Friendly asset & layer name (e.g. "Aurora Night Sky").',
+            },
+            mode: {
+              type: 'string',
+              enum: ['svg', 'html'],
+              description: 'Use "svg" for crisp vector/gradient/filter scenes (no scripts execute) or "html" for Canvas 2D/procedural scenes rendered in a strict sandbox.',
+            },
+            code: {
+              type: 'string',
+              description: 'Complete SVG markup (for mode="svg") or HTML/script containing a <canvas> (for mode="html").',
+            },
+            width: {
+              type: 'integer',
+              description: 'Logical width in pixels (16–2048). Defaults to target artboard width or 800.',
+            },
+            height: {
+              type: 'integer',
+              description: 'Logical height in pixels (16–2048). Defaults to target artboard height or 600.',
+            },
+            scale: {
+              type: 'number',
+              description: 'Pixel density scale factor between 1 and 2 (default 2).',
+            },
+            background_color: {
+              type: 'string',
+              description: 'Optional fallback background color (hex/css color). Omit for transparent PNG.',
+            },
+            placement: {
+              type: 'string',
+              enum: ['background', 'center', 'library-only'],
+              description: 'Where to place the rendered PNG: "background" (back of artboard, full size), "center" (centered on artboard), or "library-only" (save in Assets panel without placing). Default: "center".',
+            },
+            artboard_id: {
+              type: 'string',
+              description: 'Optional target artboard ID for placement and default sizing.',
+            },
+          },
+          required: ['name', 'mode', 'code'],
+        },
+      },
+      execute: async (ctx, args, callId) => {
+        if (ctx.bridge.renderCodeAsset === undefined) {
+          return errResult(
+            callId,
+            'render_code_asset',
+            'Code-to-PNG asset rendering is not available in this environment.',
+          );
+        }
+        const name = asString(args.name) ?? 'Generated Asset';
+        const modeRaw = asString(args.mode)?.toLowerCase();
+        if (modeRaw !== 'svg' && modeRaw !== 'html') {
+          return errResult(callId, 'render_code_asset', 'mode must be "svg" or "html".');
+        }
+        const code = asRawString(args.code)?.trim() ?? '';
+        if (code.length === 0) {
+          return errResult(callId, 'render_code_asset', 'code must be a non-empty SVG or HTML string.');
+        }
+
+        const placementRaw = asString(args.placement)?.toLowerCase() ?? 'center';
+        const placement: 'background' | 'center' | 'library-only' =
+          placementRaw === 'background' || placementRaw === 'library-only'
+            ? placementRaw
+            : 'center';
+
+        const doc = ctx.store.document;
+        const rootNode = doc.nodes[doc.rootId];
+        const requestedArtboardId = asString(args.artboard_id);
+        let targetArtboard: SceneNode | undefined;
+        if (requestedArtboardId !== undefined) {
+          const candidate = doc.nodes[requestedArtboardId as NodeId];
+          if (candidate === undefined || candidate.type !== 'frame') {
+            return errResult(
+              callId,
+              'render_code_asset',
+              `Target artboard "${requestedArtboardId}" was not found.`,
+            );
+          }
+          targetArtboard = candidate;
+        } else if (rootNode !== undefined) {
+          for (const childId of rootNode.children) {
+            const child = doc.nodes[childId];
+            if (child !== undefined && child.type === 'frame') {
+              targetArtboard = child;
+              break;
+            }
+          }
+        }
+
+        const defaultW = targetArtboard ? Math.round(targetArtboard.size.width) : 800;
+        const defaultH = targetArtboard ? Math.round(targetArtboard.size.height) : 600;
+        const width = Math.max(16, Math.min(2048, Math.round(asNumber(args.width) ?? defaultW)));
+        const height = Math.max(16, Math.min(2048, Math.round(asNumber(args.height) ?? defaultH)));
+        const scale = Math.max(1, Math.min(2, Number(asNumber(args.scale) ?? 2)));
+        const backgroundColor = asString(args.background_color);
+
+        const rendered = await ctx.bridge.renderCodeAsset({
+          name,
+          mode: modeRaw,
+          code,
+          width,
+          height,
+          scale,
+          ...(backgroundColor !== undefined ? { backgroundColor } : {}),
+        });
+
+        if (!rendered.ok || !rendered.assetId) {
+          return errResult(
+            callId,
+            'render_code_asset',
+            rendered.error ?? 'Failed to render code asset into PNG.',
+          );
+        }
+
+        let placedNodeId: NodeId | null = null;
+        if (placement !== 'library-only') {
+          if (targetArtboard === undefined) {
+            return okResult(
+              callId,
+              'render_code_asset',
+              `Rendered "${name}" (${rendered.width ?? width}×${rendered.height ?? height} PNG) and saved it to Assets. No artboard exists yet to place it on.`,
+              {
+                assetId: rendered.assetId,
+                name: rendered.name ?? name,
+                width: rendered.width ?? width,
+                height: rendered.height ?? height,
+                byteLength: rendered.byteLength ?? 0,
+                addedToLibrary: rendered.addedToLibrary ?? true,
+                placement: 'library-only',
+                placedNodeId: null,
+              },
+            );
+          }
+
+          const boardW = targetArtboard.size.width;
+          const boardH = targetArtboard.size.height;
+          const isBg = placement === 'background';
+          const fitScale = isBg
+            ? 1
+            : Math.min(1, (boardW * 0.9) / width, (boardH * 0.9) / height);
+          const layerW = isBg ? boardW : Math.max(1, Math.round(width * fitScale));
+          const layerH = isBg ? boardH : Math.max(1, Math.round(height * fitScale));
+          const layerX = isBg ? 0 : Math.round((boardW - layerW) / 2);
+          const layerY = isBg ? 0 : Math.round((boardH - layerH) / 2);
+
+          const imgNode = createImage({
+            name,
+            assetId: rendered.assetId,
+            assetMetadata: {
+              mime: rendered.mime ?? 'image/png',
+              byteLength: rendered.byteLength ?? 0,
+              width: rendered.width ?? width,
+              height: rendered.height ?? height,
+            },
+            fit: isBg ? 'cover' : 'contain',
+            position: { x: layerX, y: layerY },
+            size: { width: layerW, height: layerH },
+          });
+
+          const added = ctx.store.add(
+            imgNode,
+            targetArtboard.id,
+            isBg ? 0 : undefined,
+            `EcoBot: Render asset "${name}"`,
+          );
+          placedNodeId = added.id;
+        }
+
+        return okResult(
+          callId,
+          'render_code_asset',
+          placedNodeId !== null
+            ? `Rendered "${name}" (${rendered.width ?? width}×${rendered.height ?? height} PNG), saved to Assets, and placed on "${targetArtboard!.name}" (${placement}).`
+            : `Rendered "${name}" (${rendered.width ?? width}×${rendered.height ?? height} PNG) and saved to Assets.`,
+          {
+            assetId: rendered.assetId,
+            name: rendered.name ?? name,
+            width: rendered.width ?? width,
+            height: rendered.height ?? height,
+            byteLength: rendered.byteLength ?? 0,
+            addedToLibrary: rendered.addedToLibrary ?? true,
+            placement,
+            placedNodeId,
+            artboardId: targetArtboard?.id ?? null,
           },
         );
       },
