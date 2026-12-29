@@ -514,7 +514,9 @@ function collectInteractions(
           : ownerClips[0];
         if (matchedClip) {
           const prev = byNodeId.get(node.id)?.motionClickClips ?? [];
-          mergeMeta(node.id, { motionClickClips: [...prev, matchedClip] });
+          if (!prev.some((c) => c.clipKey === matchedClip.clipKey && c.ownerNodeId === matchedClip.ownerNodeId)) {
+            mergeMeta(node.id, { motionClickClips: [...prev, matchedClip] });
+          }
         }
       }
     }
@@ -526,7 +528,13 @@ function collectInteractions(
       const pressClips = triggerClips.filter((c) => c.trigger === 'press');
       if (clickClips.length > 0) {
         const prev = byNodeId.get(node.id)?.motionClickClips ?? [];
-        mergeMeta(node.id, { motionClickClips: [...prev, ...clickClips] });
+        const merged = [...prev];
+        for (const c of clickClips) {
+          if (!merged.some((p) => p.clipKey === c.clipKey && p.ownerNodeId === c.ownerNodeId)) {
+            merged.push(c);
+          }
+        }
+        mergeMeta(node.id, { motionClickClips: merged });
         count += clickClips.length;
       }
       if (hoverClips.length > 0) {
@@ -1997,7 +2005,7 @@ export function generateCodeProject(
     '      el.hidden = !match;',
     '      el.classList.toggle("is-active", match);',
     '    });',
-    '    window.scrollTo({ top: 0, behavior: "instant" });',
+    '    try { window.scrollTo({ top: 0, behavior: "instant" }); } catch (_e) {}',
     '  }',
     '',
     '  function openOverlay(overlayId) {',
@@ -2163,6 +2171,13 @@ export function generateCodeProject(
     '',
     '  document.addEventListener("keydown", (event) => {',
     '    if (event.key === "Escape") closeOverlays();',
+    '    if (event.key === "Enter" || event.key === " ") {',
+    '      const focused = document.activeElement instanceof Element ? document.activeElement : null;',
+    '      if (focused && focused.getAttribute("role") === "button" && focused.tagName !== "BUTTON" && focused.hasAttribute("data-motion-click")) {',
+    '        event.preventDefault();',
+    '        focused.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));',
+    '      }',
+    '    }',
     ...(ecoFlowData.hasActiveLogic
       ? [
           '    const activeEl = document.activeElement;',
@@ -2410,8 +2425,8 @@ export function generateCodeProject(
         toggledKeys.push(clip.clipKey);
         clickStmts.push(
           clip.hasReverse
-            ? `toggleMotionClip(${JSON.stringify(clip.clipKey)})`
-            : `triggerMotionClip(${JSON.stringify(clip.clipKey)})`,
+            ? `if (claimMotionEvent(e, ${JSON.stringify(clip.clipKey)})) toggleMotionClip(${JSON.stringify(clip.clipKey)})`
+            : `if (claimMotionEvent(e, ${JSON.stringify(clip.clipKey)})) triggerMotionClip(${JSON.stringify(clip.clipKey)})`,
         );
       }
     }
@@ -2428,7 +2443,8 @@ export function generateCodeProject(
       );
     }
     if (clickStmts.length > 0) {
-      attrs.push(`onClick={() => { ${clickStmts.join('; ')}; }}`);
+      const hasMotionClaim = clickStmts.some((s) => s.includes('claimMotionEvent('));
+      attrs.push(`onClick={(${hasMotionClaim ? 'e' : ''}) => { ${clickStmts.join('; ')}; }}`);
     }
 
     const enterStmts: string[] = [];
@@ -2564,6 +2580,16 @@ export function generateCodeProject(
   if (hasInteractiveMotion) {
     stateDeclarations.push(
       '  const [motionStates, setMotionStates] = useState<Record<string, "forward" | "reverse">>({});',
+      '  const motionEventClaimRef = useRef<{ ev: Event | null; keys: Set<string> }>({ ev: null, keys: new Set() });',
+      '  const claimMotionEvent = (e: { readonly nativeEvent: Event }, clipKey: string): boolean => {',
+      '    const ev = e.nativeEvent;',
+      '    if (motionEventClaimRef.current.ev !== ev) {',
+      '      motionEventClaimRef.current = { ev, keys: new Set() };',
+      '    }',
+      '    if (motionEventClaimRef.current.keys.has(clipKey)) return false;',
+      '    motionEventClaimRef.current.keys.add(clipKey);',
+      '    return true;',
+      '  };',
       '  const toggleMotionClip = (clipKey: string) => {',
       ...(reactEcoFlow.usesEcoFlow
         ? [
@@ -2631,9 +2657,16 @@ export function generateCodeProject(
 
   const appTsxLines: string[] = [];
   if (reactEcoFlow.usesEcoFlow && reactEcoFlow.hookImports.length > 0) {
-    appTsxLines.push(`import { ${reactEcoFlow.hookImports.join(', ')} } from 'react';`);
+    const mergedHooks = hasInteractiveMotion && !reactEcoFlow.hookImports.includes('useRef')
+      ? [...reactEcoFlow.hookImports, 'useRef']
+      : reactEcoFlow.hookImports;
+    appTsxLines.push(`import { ${mergedHooks.join(', ')} } from 'react';`);
   } else if (usesState) {
-    appTsxLines.push("import { useState } from 'react';");
+    appTsxLines.push(
+      hasInteractiveMotion
+        ? "import { useRef, useState } from 'react';"
+        : "import { useState } from 'react';",
+    );
   }
   if (includeTokens && tokens.entries.length > 0) appTsxLines.push("import './styles/tokens.css';");
   if (includeAnimations && motion.count > 0) appTsxLines.push("import './styles/animations.css';");

@@ -4008,7 +4008,7 @@ test('Toggle-driven EcoFlow scene/color/text effects work synchronously in React
   assert.match(mergedReact.previewHtml, new RegExp(`data-screen-id="${boardA}"`));
   assert.match(mergedReact.previewHtml, new RegExp(`data-screen-id="${boardB}"`));
   assert.match(mergedReact.previewHtml, /EF_NODES/);
-  assert.match(mergedReact.previewHtml, /if \(true\) return;/);
+  assert.match(mergedReact.previewHtml, /if \(start\.closest\("\[data-motion-click\]"\)\) return;/);
   assert.doesNotMatch(mergedReact.previewHtml, /\{textOverrides\[/);
   assert.match(mergedReact.previewHtml, />OFF</);
 
@@ -4023,4 +4023,179 @@ test('Toggle-driven EcoFlow scene/color/text effects work synchronously in React
   assert.equal(extractedReact[1]!.path, 'public/assets/asset-1.png');
   assert.ok(extractedReact[1]!.content instanceof Uint8Array && extractedReact[1]!.content.byteLength > 0);
 });
+
+test('EcoMotion stroke/strokeWidth keyframes (inside, outside box-shadow, SVG path, GSAP) and click-motion deduplication', () => {
+  const store = makeBaseDoc();
+  const boardId = 'artboard_stroke' as NodeId;
+  const outsideId = 'rect_outside' as NodeId;
+  const btnId = 'btn_toggle' as NodeId;
+
+  store.add(
+    {
+      id: boardId,
+      type: 'frame',
+      name: 'Desktop',
+      parent: store.document.rootId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 0, y: 0 },
+      size: { width: 800, height: 600 },
+      rotation: 0,
+      opacity: 1,
+      fills: [{ type: 'solid', color: '#000000', opacity: 1 }],
+      strokes: [{ color: '#EF4444', width: 3, align: 'inside' }],
+      cornerRadius: 20,
+      isArtboard: true,
+      clipsContent: true,
+      motion: {
+        trigger: 'click',
+        mode: 'toggle',
+        keyframes: [],
+        clips: [
+          {
+            id: 'clip-stroke',
+            name: 'Click Motion',
+            trigger: 'click',
+            mode: 'toggle',
+            durationMs: 300,
+            keyframes: [],
+            channelTracks: [
+              {
+                id: 'tr-b-stroke',
+                nodeId: boardId,
+                channel: 'stroke',
+                keyframes: [
+                  { id: 'bs0', timeMs: 0, value: '#EF4444', easing: 'ease-out' },
+                  { id: 'bs1', timeMs: 300, value: '#3B82F6', easing: 'ease-out' },
+                ],
+              },
+              {
+                id: 'tr-out-stroke',
+                nodeId: outsideId,
+                channel: 'stroke',
+                keyframes: [
+                  { id: 'os0', timeMs: 0, value: '#EF4444', easing: 'ease-out' },
+                  { id: 'os1', timeMs: 300, value: '#22C55E', easing: 'ease-out' },
+                ],
+              },
+              {
+                id: 'tr-btn-x',
+                nodeId: btnId,
+                channel: 'x',
+                keyframes: [
+                  { id: 'bx0', timeMs: 0, value: 100, easing: 'ease-out' },
+                  { id: 'bx1', timeMs: 300, value: 160, easing: 'ease-out' },
+                ],
+              },
+              {
+                id: 'tr-btn-stroke',
+                nodeId: btnId,
+                channel: 'stroke',
+                keyframes: [
+                  { id: 'ps0', timeMs: 0, value: '#EF4444', easing: 'ease-out' },
+                  { id: 'ps1', timeMs: 300, value: '#3B82F6', easing: 'ease-out' },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    } as FrameNode,
+    store.document.rootId,
+  );
+
+  store.add(
+    {
+      id: outsideId,
+      type: 'rect',
+      name: 'OutsideRing',
+      parent: boardId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 40, y: 40 },
+      size: { width: 120, height: 60 },
+      rotation: 0,
+      opacity: 1,
+      fills: [{ type: 'solid', color: '#111827', opacity: 1 }],
+      strokes: [{ color: '#EF4444', width: 2, align: 'outside' }],
+      cornerRadius: 12,
+    } as RectNode,
+    boardId,
+  );
+
+  const k = 25 * 0.5522847498;
+  store.add(
+    {
+      id: btnId,
+      type: 'path',
+      name: 'ToggleKnob',
+      parent: boardId,
+      children: [],
+      visible: true,
+      locked: false,
+      position: { x: 100, y: 120 },
+      size: { width: 50, height: 50 },
+      rotation: 0,
+      opacity: 1,
+      fills: [{ type: 'solid', color: '#D9D9D9', opacity: 0.3 }],
+      strokes: [{ color: '#EF4444', width: 2, align: 'center' }],
+      cornerRadius: 0,
+      closed: true,
+      points: [],
+      contours: [
+        {
+          closed: true,
+          points: [
+            { x: 0, y: 25, handleIn: { x: 0, y: 25 + k }, handleOut: { x: 0, y: 25 - k } },
+            { x: 25, y: 0, handleIn: { x: 25 - k, y: 0 }, handleOut: { x: 25 + k, y: 0 } },
+            { x: 50, y: 25, handleIn: { x: 50, y: 25 - k }, handleOut: { x: 50, y: 25 + k } },
+            { x: 25, y: 50, handleIn: { x: 25 + k, y: 50 }, handleOut: { x: 25 - k, y: 50 } },
+          ],
+        },
+      ],
+      interactions: [
+        {
+          id: 'i-dup',
+          trigger: 'click',
+          action: 'play-motion',
+          targetId: boardId,
+          motionClipId: 'clip-stroke',
+          transition: { type: 'instant', durationMs: 0, easing: 'linear' },
+        },
+      ],
+    } as unknown as PathNode,
+    boardId,
+  );
+
+  const htmlBundle = generateCodeProject(store.document, { format: 'html-css-js', projectName: 'StrokeMotion' });
+  const html = htmlBundle.files.find((f) => f.path === 'index.html')!.content;
+  const css = htmlBundle.files.find((f) => f.path === 'styles.css')!.content;
+
+  // 1) Inside stroke keyframes on artboard
+  assert.match(css, /@keyframes ecomotion-click-motion-desktop[\s\S]*?border-color:\s*#EF4444;/i);
+  assert.match(css, /@keyframes ecomotion-click-motion-desktop[\s\S]*?border-color:\s*#3B82F6;/i);
+  // 2) Outside stroke keyframes use box-shadow ring
+  assert.match(css, /@keyframes ecomotion-click-motion-outsidering[\s\S]*?box-shadow:\s*0 0 0 2px #22C55E;/i);
+  // 3) SVG path stroke keyframes animate > path
+  assert.match(css, /@keyframes ecomotion-click-motion-toggleknob-path-fill[\s\S]*?stroke:\s*#3B82F6;/i);
+  // 4) Duplicate motion clip trigger deduplicated on the button
+  assert.match(html, /data-motion-click="click-motion\|artboard_stroke\|toggle"/);
+  assert.doesNotMatch(html, /click-motion\|artboard_stroke\|toggle,click-motion\|artboard_stroke\|toggle/);
+
+  // 5) React uses claimMotionEvent to prevent bubbled double-toggle and imports useRef
+  const reactBundle = generateCodeProject(store.document, { format: 'react-tailwind', projectName: 'StrokeMotion' });
+  const appTsx = reactBundle.files.find((f) => f.path === 'src/App.tsx')!.content;
+  assert.match(appTsx, /import \{[^}]*useRef[^}]*\} from 'react';/);
+  assert.match(appTsx, /claimMotionEvent\(e, "click-motion"\)/);
+
+  // 6) GSAP export includes borderColor and path stroke
+  const clip = store.document.nodes[boardId]!.motion!.clips![0]!;
+  const gsapCode = exportMotionToGsapTimeline(store.document.nodes, boardId, clip);
+  assert.match(gsapCode, /"borderColor":"#3B82F6"/i);
+  assert.match(gsapCode, /"boxShadow":"0 0 0 2px #22C55E"/i);
+  assert.match(gsapCode, /"stroke":"#3B82F6"/i);
+});
+
 

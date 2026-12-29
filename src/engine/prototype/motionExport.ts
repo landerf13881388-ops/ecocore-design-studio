@@ -183,7 +183,7 @@ function groupClipTracksByNode(
     const first = snapshotKfs[0]!;
     for (const [id, firstNode] of Object.entries(first.nodes)) {
       const synthetic: MotionChannelTrack[] = [];
-      for (const ch of ['x', 'y', 'width', 'height', 'rotation', 'opacity', 'fill', 'cornerRadius'] as const) {
+      for (const ch of ['x', 'y', 'width', 'height', 'rotation', 'opacity', 'fill', 'stroke', 'strokeWidth', 'cornerRadius'] as const) {
         if (ch === 'cornerRadius' && (firstNode.type === 'ellipse' || firstNode.type === 'path')) continue;
         const kfs: MotionChannelKeyframe[] = [];
         let changed = false;
@@ -252,6 +252,10 @@ function applyNodeFillOpacity(color: string, liveNode: SceneNode | undefined): s
   return color;
 }
 
+function applyNodeStrokeOpacity(color: string, _liveNode: SceneNode | undefined): string {
+  return color;
+}
+
 function buildKeyframesCssBlock(
   animName: string,
   nodeTracks: readonly MotionChannelTrack[],
@@ -290,10 +294,17 @@ function buildKeyframesCssBlock(
   const hTrack = nodeTracks.find((t) => t.channel === 'height');
   const opTrack = nodeTracks.find((t) => t.channel === 'opacity');
   const fillTrack = nodeTracks.find((t) => t.channel === 'fill');
+  const strokeTrack = nodeTracks.find((t) => t.channel === 'stroke');
+  const strokeWidthTrack = nodeTracks.find((t) => t.channel === 'strokeWidth');
   const radTrack = nodeTracks.find((t) => t.channel === 'cornerRadius');
   const shadowTrack = nodeTracks.find((t) => t.channel === 'shadow');
   const layerBlurTrack = nodeTracks.find((t) => t.channel === 'layerBlur');
   const bgBlurTrack = nodeTracks.find((t) => t.channel === 'backgroundBlur');
+  const isOutsideStroke =
+    liveNode !== undefined &&
+    liveNode.type !== 'path' &&
+    liveNode.type !== 'text' &&
+    liveNode.strokes[0]?.align === 'outside';
 
   const keyframeLines: string[] = [];
   const pathFillKeyframeLines: string[] = [];
@@ -338,14 +349,14 @@ function buildKeyframesCssBlock(
       const so = sampleChannelTrackAtTime(opTrack, ms);
       if (typeof so === 'number') decls.push(`    opacity: ${Math.round(so * 1000) / 1000};`);
     }
-    let pathFillDecl: string | null = null;
+    const pathPaintDecls: string[] = [];
     if (fillTrack !== undefined) {
       const sf = sampleChannelTrackAtTime(fillTrack, ms);
       if (typeof sf === 'string') {
         if (liveNode?.type === 'text') {
           decls.push(`    color: ${sf};`);
         } else if (liveNode?.type === 'path') {
-          pathFillDecl = `    fill: ${applyNodeFillOpacity(sf, liveNode)};`;
+          pathPaintDecls.push(`    fill: ${applyNodeFillOpacity(sf, liveNode)};`);
         } else {
           decls.push(`    background-image: none;`);
           decls.push(`    background-color: ${applyNodeFillOpacity(sf, liveNode)};`);
@@ -354,19 +365,70 @@ function buildKeyframesCssBlock(
         decls.push(`    background-image: ${formatCssGradient(sf)};`);
       }
     }
+    let outsideStrokeRingCss: string | null = null;
+    if (strokeTrack !== undefined || strokeWidthTrack !== undefined) {
+      const rawStrokeColor =
+        strokeTrack !== undefined
+          ? sampleChannelTrackAtTime(strokeTrack, ms)
+          : liveNode?.strokes[0]?.color ?? '#FFFFFF';
+      const rawStrokeWidth =
+        strokeWidthTrack !== undefined
+          ? sampleChannelTrackAtTime(strokeWidthTrack, ms)
+          : liveNode?.strokes[0]?.width ?? 1;
+      const strokeColorCss =
+        typeof rawStrokeColor === 'string'
+          ? applyNodeStrokeOpacity(rawStrokeColor, liveNode)
+          : null;
+      const strokeWidthNum =
+        typeof rawStrokeWidth === 'number' && Number.isFinite(rawStrokeWidth)
+          ? Math.max(0, Math.round(rawStrokeWidth * 100) / 100)
+          : null;
+      if (liveNode?.type === 'path') {
+        if (strokeColorCss !== null) {
+          pathPaintDecls.push(`    stroke: ${strokeColorCss};`);
+        }
+        if (strokeWidthNum !== null) {
+          pathPaintDecls.push(`    stroke-width: ${strokeWidthNum}px;`);
+        }
+      } else if (liveNode?.type !== 'text') {
+        if (isOutsideStroke && strokeColorCss !== null) {
+          const ringW = strokeWidthNum ?? Math.max(0, liveNode?.strokes[0]?.width ?? 1);
+          outsideStrokeRingCss = ringW > 0 ? `0 0 0 ${ringW}px ${strokeColorCss}` : null;
+        } else {
+          if (strokeColorCss !== null || strokeWidthNum !== null) {
+            decls.push(`    border-style: solid;`);
+          }
+          if (strokeColorCss !== null) {
+            decls.push(`    border-color: ${strokeColorCss};`);
+          }
+          if (strokeWidthNum !== null) {
+            decls.push(`    border-width: ${strokeWidthNum}px;`);
+          }
+        }
+      }
+    }
     if (radTrack !== undefined && liveNode?.type !== 'ellipse' && liveNode?.type !== 'path') {
       const sr = sampleChannelTrackAtTime(radTrack, ms);
       if (typeof sr === 'number') decls.push(`    border-radius: ${Math.round(sr * 100) / 100}px;`);
     }
-    if (shadowTrack !== undefined) {
-      const ss = sampleChannelTrackAtTime(shadowTrack, ms);
-      if (typeof ss === 'object' && ss !== null && !Array.isArray(ss) && 'blur' in ss) {
-        decls.push(
-          ss.visible && ss.opacity > 0.002
-            ? `    box-shadow: ${Math.round(ss.x)}px ${Math.round(ss.y)}px ${Math.round(ss.blur)}px ${colorWithAlphaCss(ss.color, ss.opacity)};`
-            : `    box-shadow: none;`,
-        );
+    if (shadowTrack !== undefined || (isOutsideStroke && (strokeTrack !== undefined || strokeWidthTrack !== undefined))) {
+      let dropShadowPart: string | null = null;
+      if (shadowTrack !== undefined) {
+        const ss = sampleChannelTrackAtTime(shadowTrack, ms);
+        if (typeof ss === 'object' && ss !== null && !Array.isArray(ss) && 'blur' in ss) {
+          dropShadowPart =
+            ss.visible && ss.opacity > 0.002
+              ? `${Math.round(ss.x)}px ${Math.round(ss.y)}px ${Math.round(ss.blur)}px ${colorWithAlphaCss(ss.color, ss.opacity)}`
+              : null;
+        }
+      } else if (liveNode?.effects?.dropShadow?.visible && liveNode.effects.dropShadow.opacity > 0.002) {
+        const ds = liveNode.effects.dropShadow;
+        dropShadowPart = `${Math.round(ds.x)}px ${Math.round(ds.y)}px ${Math.round(ds.blur)}px ${colorWithAlphaCss(ds.color, ds.opacity)}`;
       }
+      const shadowParts = [outsideStrokeRingCss, dropShadowPart].filter(
+        (p): p is string => p !== null && p.length > 0,
+      );
+      decls.push(shadowParts.length > 0 ? `    box-shadow: ${shadowParts.join(', ')};` : `    box-shadow: none;`);
     }
     if (layerBlurTrack !== undefined) {
       const lb = sampleChannelTrackAtTime(layerBlurTrack, ms);
@@ -403,8 +465,8 @@ function buildKeyframesCssBlock(
       const stopDecls = segTimingDecl ? [...decls, segTimingDecl] : decls;
       keyframeLines.push(`  ${pct}% {\n${stopDecls.join('\n')}\n  }`);
     }
-    if (pathFillDecl !== null) {
-      const stopDecls = segTimingDecl ? [pathFillDecl, segTimingDecl] : [pathFillDecl];
+    if (pathPaintDecls.length > 0) {
+      const stopDecls = segTimingDecl ? [...pathPaintDecls, segTimingDecl] : pathPaintDecls;
       pathFillKeyframeLines.push(`  ${pct}% {\n${stopDecls.join('\n')}\n  }`);
     }
   }
@@ -1457,6 +1519,13 @@ export function exportMotionToGsapTimeline(
     const hTrack = nodeTracks.find((t) => t.channel === 'height');
     const radTrack = nodeTracks.find((t) => t.channel === 'cornerRadius');
     const fillTrack = nodeTracks.find((t) => t.channel === 'fill');
+    const strokeTrack = nodeTracks.find((t) => t.channel === 'stroke');
+    const strokeWidthTrack = nodeTracks.find((t) => t.channel === 'strokeWidth');
+    const isOutsideStroke =
+      liveNode !== undefined &&
+      liveNode.type !== 'path' &&
+      liveNode.type !== 'text' &&
+      liveNode.strokes[0]?.align === 'outside';
 
     const baseX = liveNode?.position.x ?? 0;
     const baseY = liveNode?.position.y ?? 0;
@@ -1506,13 +1575,38 @@ export function exportMotionToGsapTimeline(
             liveNode?.type === 'text' ? s : applyNodeFillOpacity(s, liveNode);
         }
       }
+      if ((strokeTrack !== undefined || strokeWidthTrack !== undefined) && liveNode?.type !== 'path' && liveNode?.type !== 'text') {
+        const scRaw = strokeTrack !== undefined ? sampleChannelTrackAtTime(strokeTrack, ms) : liveNode?.strokes[0]?.color ?? '#FFFFFF';
+        const swRaw = strokeWidthTrack !== undefined ? sampleChannelTrackAtTime(strokeWidthTrack, ms) : liveNode?.strokes[0]?.width ?? 1;
+        const sc = typeof scRaw === 'string' ? applyNodeStrokeOpacity(scRaw, liveNode) : null;
+        const sw = typeof swRaw === 'number' && Number.isFinite(swRaw) ? Math.max(0, round3(swRaw)) : null;
+        if (isOutsideStroke && sc !== null) {
+          const ringW = sw ?? Math.max(0, liveNode?.strokes[0]?.width ?? 1);
+          vars['boxShadow'] = ringW > 0 ? `0 0 0 ${ringW}px ${sc}` : 'none';
+        } else {
+          if (sc !== null) vars['borderColor'] = sc;
+          if (sw !== null) vars['borderWidth'] = sw;
+        }
+      }
       return vars;
     };
 
-    const buildPathFillAt = (ms: number): string | null => {
-      if (liveNode?.type !== 'path' || fillTrack === undefined) return null;
-      const s = sampleChannelTrackAtTime(fillTrack, ms);
-      return typeof s === 'string' ? applyNodeFillOpacity(s, liveNode) : null;
+    const buildPathPaintAt = (ms: number): Record<string, unknown> | null => {
+      if (liveNode?.type !== 'path') return null;
+      const pv: Record<string, unknown> = {};
+      if (fillTrack !== undefined) {
+        const s = sampleChannelTrackAtTime(fillTrack, ms);
+        if (typeof s === 'string') pv['fill'] = applyNodeFillOpacity(s, liveNode);
+      }
+      if (strokeTrack !== undefined) {
+        const s = sampleChannelTrackAtTime(strokeTrack, ms);
+        if (typeof s === 'string') pv['stroke'] = applyNodeStrokeOpacity(s, liveNode);
+      }
+      if (strokeWidthTrack !== undefined) {
+        const s = sampleChannelTrackAtTime(strokeWidthTrack, ms);
+        if (typeof s === 'number' && Number.isFinite(s)) pv['strokeWidth'] = Math.max(0, round3(s));
+      }
+      return Object.keys(pv).length > 0 ? pv : null;
     };
 
     lines.push(`  // Layer: ${layerName}`);
@@ -1525,9 +1619,9 @@ export function exportMotionToGsapTimeline(
     if (Object.keys(startVars).length > 0) {
       lines.push(`  tl.set(q('${selector}'), ${JSON.stringify(startVars)}, ${round3(stops[0]! / 1000)});`);
     }
-    const startPathFill = buildPathFillAt(stops[0]!);
-    if (startPathFill !== null) {
-      lines.push(`  tl.set(q('${selector} path'), ${JSON.stringify({ fill: startPathFill })}, ${round3(stops[0]! / 1000)});`);
+    const startPathPaint = buildPathPaintAt(stops[0]!);
+    if (startPathPaint !== null) {
+      lines.push(`  tl.set(q('${selector} path'), ${JSON.stringify(startPathPaint)}, ${round3(stops[0]! / 1000)});`);
     }
 
     for (let i = 1; i < stops.length; i++) {
@@ -1546,10 +1640,10 @@ export function exportMotionToGsapTimeline(
         };
         lines.push(`  tl.to(q('${selector}'), ${JSON.stringify(toVars)}, ${round3(prevMs / 1000)});`);
       }
-      const currPathFill = buildPathFillAt(currMs);
-      if (currPathFill !== null) {
+      const currPathPaint = buildPathPaintAt(currMs);
+      if (currPathPaint !== null) {
         const toPathVars = {
-          fill: currPathFill,
+          ...currPathPaint,
           duration: segDurSec,
           ease: formatGsapEase(segKf),
         };

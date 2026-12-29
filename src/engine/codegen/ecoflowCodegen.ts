@@ -50,6 +50,7 @@ interface SerializedLayerMeta {
   readonly accentColor: string;
   readonly strokeColor: string;
   readonly strokeW: number;
+  readonly strokeAlign: string;
   readonly opacity: number;
   readonly cornerRadius: number;
   readonly blur: number;
@@ -333,6 +334,7 @@ export function buildEcoFlowCodegenData(
       accentColor: extractAccentColor(node),
       strokeColor: stroke?.color ?? '#3B82F6',
       strokeW: stroke ? round2(stroke.width) : 0,
+      strokeAlign: stroke?.align ?? 'inside',
       opacity: round2(node.opacity),
       cornerRadius: round2(node.cornerRadius),
       blur: round2(node.effects?.layerBlur?.visible ? node.effects.layerBlur.radius : 0),
@@ -1004,7 +1006,14 @@ export function buildEcoFlowCodegenData(
       '          if (cfg.applyStroke === true) {',
       '            const sc = typeof cfg.strokeColor === "string" ? cfg.strokeColor : "#3B82F6";',
       '            const sw = typeof cfg.strokeWidth === "number" ? Math.max(0, cfg.strokeWidth) : (meta?.strokeW || 2);',
-      '            dest.style.border = `${sw}px solid ${sc}`;',
+      '            if (meta && meta.type === "path") {',
+      '              const p = dest.querySelector("path");',
+      '              if (p) { p.style.stroke = sc; p.style.strokeWidth = `${sw}px`; }',
+      '            } else if (meta && meta.strokeAlign === "outside") {',
+      '              dest.style.boxShadow = sw > 0 ? `0 0 0 ${sw}px ${sc}` : "none";',
+      '            } else {',
+      '              dest.style.border = `${sw}px solid ${sc}`;',
+      '            }',
       '          }',
       '          const wOp = efReadInput(node.id, "opacity", 1);',
       '          if (cfg.applyOpacity === true || typeof wOp === "number") {',
@@ -1706,7 +1715,7 @@ export function buildEcoFlowCodegenData(
       '        case "set-style": {',
       '          const tid = typeof cfg.targetNodeId === "string" ? cfg.targetNodeId : "";',
       '          if (!tid) break;',
-      '          const meta = (EF_LAYERS as Record<string, { type: string; strokeW: number }>)[tid];',
+      '          const meta = (EF_LAYERS as Record<string, { type: string; strokeW: number; strokeAlign?: string }>)[tid];',
       '          const dur = typeof cfg.durationMs === "number" ? Math.max(0, cfg.durationMs) : 300;',
       '          const nextSt: CSSProperties = { ...(rt.styleState[tid] || {}) };',
       '          if (dur > 0) nextSt.transition = `all ${dur}ms ${efEasingCss(cfg.easing)}`;',
@@ -1720,7 +1729,14 @@ export function buildEcoFlowCodegenData(
       '          if (cfg.applyStroke === true) {',
       '            const sc = typeof cfg.strokeColor === "string" ? cfg.strokeColor : "#3B82F6";',
       '            const sw = typeof cfg.strokeWidth === "number" ? Math.max(0, cfg.strokeWidth) : (meta?.strokeW || 2);',
-      '            nextSt.border = `${sw}px solid ${sc}`;',
+      '            if (meta?.type === "path") {',
+      '              nextSt.stroke = sc;',
+      '              nextSt.strokeWidth = `${sw}px`;',
+      '            } else if (meta?.strokeAlign === "outside") {',
+      '              nextSt.boxShadow = sw > 0 ? `0 0 0 ${sw}px ${sc}` : "none";',
+      '            } else {',
+      '              nextSt.border = `${sw}px solid ${sc}`;',
+      '            }',
       '          }',
       '          const wOp = efReadInput(node.id, "opacity", 1);',
       '          if (cfg.applyOpacity === true || typeof wOp === "number") {',

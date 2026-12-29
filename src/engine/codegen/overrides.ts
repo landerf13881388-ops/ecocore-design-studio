@@ -158,7 +158,7 @@ function buildEditedReactPreviewHtml(
     .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
     .replace(/\bclassName=/g, 'class=')
     .replace(/\bdata-motion-([a-z0-9-]+)=\{motionStates\[[^\]]+\]\}/gi, 'data-motion-owner-$1="true"')
-    .replace(/\bonClick=\{\(\)\s*=>\s*\{([\s\S]*?)\}\}/g, (_all, body: string) => {
+    .replace(/\bonClick=\{\([^)]*\)\s*=>\s*\{([\s\S]*?)\}\}/g, (_all, body: string) => {
       const toggleKeys: string[] = [];
       const onceKeys: string[] = [];
       const toggleRe = /toggleMotionClip\(["']([^"']+)["']\)/g;
@@ -380,7 +380,7 @@ function buildEditedReactPreviewHtml(
   const combinedScript = hasEcoFlowScript
     ? `${baseScriptMatch![1]}\n${miniRuntime.replace(
         '    const seenOnce = new Set();',
-        '    if (true) return;\n    const seenOnce = new Set();',
+        '    if (start.closest("[data-motion-click]")) return;\n    const seenOnce = new Set();',
       )}`
     : miniRuntime;
 
