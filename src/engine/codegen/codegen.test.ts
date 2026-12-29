@@ -4009,6 +4009,11 @@ test('Toggle-driven EcoFlow scene/color/text effects work synchronously in React
   assert.match(mergedReact.previewHtml, new RegExp(`data-screen-id="${boardB}"`));
   assert.match(mergedReact.previewHtml, /EF_NODES/);
   assert.match(mergedReact.previewHtml, /if \(start\.closest\("\[data-motion-click\]"\)\) return;/);
+  assert.match(mergedReact.previewHtml, /__ecToggledClips/);
+  assert.ok(
+    mergedReact.previewHtml.indexOf('data-react-toggle') < mergedReact.previewHtml.indexOf('const EF_NODES'),
+    'miniRuntime must execute before EcoFlow script so toggled clips sync via __ecToggledClips',
+  );
   assert.doesNotMatch(mergedReact.previewHtml, /\{textOverrides\[/);
   assert.match(mergedReact.previewHtml, />OFF</);
 

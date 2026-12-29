@@ -305,6 +305,7 @@ function buildEditedReactPreviewHtml(
         if (dest) dest.textContent = val;
       }
     }
+    const ecToggled = Array.isArray(e.__ecToggledClips) ? e.__ecToggledClips : (e.__ecToggledClips = []);
     const seenOnce = new Set();
     let onceEl = start.closest("[data-react-once]");
     while (onceEl) {
@@ -316,6 +317,7 @@ function buildEditedReactPreviewHtml(
         owner.removeAttribute(attr);
         void owner.offsetWidth;
         owner.setAttribute(attr, "forward");
+        if (!ecToggled.includes(key)) ecToggled.push(key);
       }
       onceEl = onceEl.parentElement ? onceEl.parentElement.closest("[data-react-once]") : null;
     }
@@ -327,9 +329,20 @@ function buildEditedReactPreviewHtml(
         seenToggle.add(key);
         const owner = document.querySelector(\`[data-motion-owner-\${key}]\`) || el;
         const attr = \`data-motion-\${key}\`;
-        owner.setAttribute(attr, owner.getAttribute(attr) === "forward" ? "reverse" : "forward");
+        const next = owner.getAttribute(attr) === "forward" ? "reverse" : "forward";
+        owner.setAttribute(attr, next);
+        el.setAttribute("aria-pressed", String(next === "forward"));
+        if (!ecToggled.includes(key)) ecToggled.push(key);
       }
       el = el.parentElement ? el.parentElement.closest("[data-react-toggle]") : null;
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const focused = document.activeElement instanceof Element ? document.activeElement : null;
+    if (focused && focused.getAttribute("role") === "button" && focused.tagName !== "BUTTON" && (focused.hasAttribute("data-react-toggle") || focused.hasAttribute("data-react-once"))) {
+      e.preventDefault();
+      focused.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     }
   });
   document.querySelectorAll("[data-react-hover]").forEach((el) => {
@@ -372,16 +385,18 @@ function buildEditedReactPreviewHtml(
   });
 })();`;
 
-  // Preserve EcoFlow/vanilla runtime script from the base previewHtml when present
+  // Preserve EcoFlow/vanilla runtime script from the base previewHtml when present.
+  // Run miniRuntime FIRST so toggled clips are pushed onto e.__ecToggledClips before EcoFlow runs,
+  // preventing a double-toggle between EcoMotion and EcoFlow in edited React previews.
   const baseScriptMatch = basePreviewHtml
     ? /<script\b[^>]*>([\s\S]*?)<\/script>/i.exec(basePreviewHtml)
     : null;
   const hasEcoFlowScript = Boolean(baseScriptMatch?.[1]?.includes('EF_NODES'));
   const combinedScript = hasEcoFlowScript
-    ? `${baseScriptMatch![1]}\n${miniRuntime.replace(
-        '    const seenOnce = new Set();',
-        '    if (start.closest("[data-motion-click]")) return;\n    const seenOnce = new Set();',
-      )}`
+    ? `${miniRuntime.replace(
+        '    const ecToggled =',
+        '    if (start.closest("[data-motion-click]")) return;\n    const ecToggled =',
+      )}\n${baseScriptMatch![1]}`
     : miniRuntime;
 
   return [

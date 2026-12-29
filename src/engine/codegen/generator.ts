@@ -2076,7 +2076,7 @@ export function generateCodeProject(
     '      if (targetId) document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth" });',
     '    }',
     '',
-    '    const toggledClipKeys = [];',
+    '    const toggledClipKeys = Array.isArray(event.__ecToggledClips) ? [...event.__ecToggledClips] : [];',
     '    const handledMotionSpecs = new Set();',
     '    let motionClickEl = target.closest("[data-motion-click]");',
     '    while (motionClickEl) {',
