@@ -14,6 +14,7 @@ import {
 } from '../engine';
 import { downloadTextFile } from './download';
 import { useDocumentForPanel } from './useDocument';
+import { usePanelsI18n } from './i18n-panels';
 
 export interface EcoMotionExportModalProps {
   readonly open: boolean;
@@ -79,6 +80,7 @@ export function EcoMotionExportModal({
   clip,
   onClose,
 }: EcoMotionExportModalProps) {
+  const { p, dir } = usePanelsI18n();
   const doc = useDocumentForPanel(store);
   const [format, setFormat] = useState<ExportFormat>('css');
   const [fps, setFps] = useState<number>(30);
@@ -282,7 +284,8 @@ export function EcoMotionExportModal({
       className="ecomotion-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Export EcoMotion Animation"
+      aria-label={p.exDialogAria}
+      dir={dir}
       data-testid="ecomotion-export-modal"
       onClick={() => {
         if (!rendering) onClose();
@@ -291,7 +294,7 @@ export function EcoMotionExportModal({
       <div className="ecomotion-modal" onClick={(event) => event.stopPropagation()}>
         <div className="ecomotion-modal-head">
           <div className="ecomotion-modal-title-group">
-            <h2 className="ecomotion-modal-title">Export EcoMotion</h2>
+            <h2 className="ecomotion-modal-title">{p.exTitle}</h2>
             <span className="ecomotion-modal-sub">
               {targetNode?.name ?? 'Timeline'} · {clip.name} · {Math.round(durationMs)}ms
             </span>
@@ -299,7 +302,7 @@ export function EcoMotionExportModal({
           <button
             type="button"
             className="icon-btn"
-            aria-label="Close export modal"
+            aria-label={p.exCloseAria}
             disabled={rendering}
             onClick={() => {
               if (!rendering) onClose();
@@ -309,7 +312,7 @@ export function EcoMotionExportModal({
           </button>
         </div>
 
-        <div className="ecomotion-modal-tabs" role="tablist" aria-label="Export format">
+        <div className="ecomotion-modal-tabs" role="tablist" aria-label={p.exFormatAria}>
           {(
             [
               ['css', 'CSS @keyframes'],
@@ -343,19 +346,19 @@ export function EcoMotionExportModal({
               <div className="ecomotion-export-toolbar">
                 <span className="ecomotion-export-hint">
                   {format === 'css'
-                    ? 'Production CSS keyframes with Cubic-Bezier curves & In/Out visibility'
+                    ? p.exCssHint
                     : format === 'motion'
-                      ? 'Ready-to-paste React component using motion/react with springs & delays'
+                      ? p.exMotionHint
                       : format === 'gsap'
-                        ? 'GSAP 3 master timeline with exact offsets, easing, and autoAlpha In/Out'
-                        : 'Lottie v5.7.4 vector & layer animation payload'}
+                        ? p.exGsapHint
+                        : p.exLottieHint}
                 </span>
                 {format === 'lottie' ? (
                   <label className="ecomotion-fps-field">
                     <span>FPS</span>
                     <select
                       className="select"
-                      aria-label="Lottie frame rate"
+                      aria-label={p.exFrameRate}
                       value={fps}
                       onChange={(event) => setFps(Number(event.target.value))}
                     >
@@ -373,16 +376,14 @@ export function EcoMotionExportModal({
           ) : (
             <div className="ecomotion-export-media">
               <p className="ecomotion-export-hint">
-                {format === 'webm'
-                  ? 'Renders each frame directly from the EcoCore 2D engine into a browser-native WebM video.'
-                  : 'Encodes a self-contained looping GIF89a directly in the browser with zero external encoders.'}
+                {format === 'webm' ? p.exWebmHint : p.exGifHint}
               </p>
               <div className="ecomotion-export-media-grid">
                 <label className="ecomotion-fps-field">
-                  <span>Frame rate</span>
+                  <span>{p.exFrameRate}</span>
                   <select
                     className="select"
-                    aria-label="Export frame rate"
+                    aria-label={p.exFrameRate}
                     value={fps}
                     onChange={(event) => setFps(Number(event.target.value))}
                   >
@@ -392,7 +393,7 @@ export function EcoMotionExportModal({
                     {format === 'webm' ? <option value={60}>60 fps</option> : null}
                   </select>
                 </label>
-                <span className="ecomotion-export-stat">Duration: {Math.round(durationMs)}ms</span>
+                <span className="ecomotion-export-stat">{p.exDurationLabel}: {Math.round(durationMs)}ms</span>
               </div>
               {rendering ? (
                 <div className="ecomotion-export-progress">
@@ -400,7 +401,7 @@ export function EcoMotionExportModal({
                     className="ecomotion-export-progress-fill"
                     style={{ width: `${renderProgress}%` }}
                   />
-                  <span>Rendering {renderProgress}%</span>
+                  <span>{p.exRendering} {renderProgress}%</span>
                 </div>
               ) : null}
               {renderError !== null ? (
@@ -421,15 +422,15 @@ export function EcoMotionExportModal({
               if (!rendering) onClose();
             }}
           >
-            Close
+            {p.exClose}
           </button>
           {isCodeFormat ? (
             <div className="ecomotion-modal-foot-actions">
               <button type="button" className="ecomotion-btn-secondary" onClick={handleCopy}>
-                {copied ? 'Copied' : 'Copy'}
+                {copied ? p.exCopied : p.exCopy}
               </button>
               <button type="button" className="ecomotion-btn-primary" onClick={handleDownloadCode}>
-                Download{' '}
+                {p.exDownload}{' '}
                 {format === 'css'
                   ? '.css'
                   : format === 'motion'
@@ -447,10 +448,10 @@ export function EcoMotionExportModal({
               onClick={handleRenderVideoOrGif}
             >
               {rendering
-                ? `Rendering ${renderProgress}%…`
+                ? `${p.exRendering} ${renderProgress}%…`
                 : format === 'webm'
-                  ? 'Render & Download .webm'
-                  : 'Render & Download .gif'}
+                  ? `${p.exRenderDownload} .webm`
+                  : `${p.exRenderDownload} .gif`}
             </button>
           )}
         </div>

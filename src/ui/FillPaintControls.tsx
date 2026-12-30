@@ -3,6 +3,7 @@ import { paintCss, paintSwatchCss } from '../engine';
 import { NumberField, PaintRow } from './fields';
 import { GradientEditor } from './GradientEditor';
 import { TrashIcon } from './icons';
+import { usePanelsI18n } from './i18n-panels';
 
 export interface FillPaintControlsProps {
   readonly fill: Paint;
@@ -34,10 +35,11 @@ export function FillPaintControls({
   onGradientChange,
   onRemove,
 }: FillPaintControlsProps) {
+  const { p } = usePanelsI18n();
   return (
     <>
       {gradientCapable ? (
-        <div className="paint-type-toggle" role="tablist" aria-label="Fill type">
+        <div className="paint-type-toggle" role="tablist" aria-label={p.pcFillType}>
           {(['solid', 'gradient'] as const).map((type) => (
             <button
               key={type}
@@ -47,7 +49,7 @@ export function FillPaintControls({
               className={fill.type === type ? 'paint-type active' : 'paint-type'}
               onClick={() => onSwitchType(type)}
             >
-              {type === 'solid' ? 'Solid' : 'Gradient'}
+              {type === 'solid' ? p.pcSolid : p.pcGradient}
             </button>
           ))}
         </div>
@@ -56,7 +58,7 @@ export function FillPaintControls({
       {fill.type === 'gradient' ? (
         <>
           <div className="paint-row">
-            <span className="paint-swatch" title="Fill preview">
+            <span className="paint-swatch" title={p.pcFillPreview}>
               <span
                 className="paint-swatch-chip"
                 style={{ background: paintSwatchCss(fill) }}
@@ -65,7 +67,7 @@ export function FillPaintControls({
             {allowOpacity ? (
               <NumberField
                 value={Math.round(fill.opacity * 100)}
-                label="Fill opacity"
+                label={p.pcFillOpacity}
                 scrubLabel="Change fill"
                 suffix="%"
                 min={0}
@@ -79,8 +81,8 @@ export function FillPaintControls({
               <button
                 type="button"
                 className="paint-remove"
-                title="Remove fill"
-                aria-label="Remove fill"
+                title={p.pcRemoveFill}
+                aria-label={p.pcRemoveFill}
                 onClick={onRemove}
               >
                 <TrashIcon size={14} />
@@ -104,7 +106,7 @@ export function FillPaintControls({
           {allowOpacity ? (
             <NumberField
               value={Math.round(fill.opacity * 100)}
-              label="Fill opacity"
+              label={p.pcFillOpacity}
               scrubLabel="Change fill"
               suffix="%"
               min={0}

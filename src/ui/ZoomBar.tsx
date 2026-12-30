@@ -1,5 +1,6 @@
 import type { PointerEventHandler } from 'react';
 import { FitIcon, MinusIcon, PlusIcon } from './icons';
+import { useEditorI18n } from './i18n-editor';
 
 export interface ZoomBarProps {
   readonly zoom: number;
@@ -17,21 +18,23 @@ export function ZoomBar({
   onZoomIn,
   onZoomReset,
   onZoomFit,
-  fitTitle = 'Fit to screen',
+  fitTitle,
   onPointerDown,
 }: ZoomBarProps) {
+  const { e } = useEditorI18n();
+  const resolvedFitTitle = fitTitle ?? e.fitToScreen;
   return (
     <div
       className="zoom-bar"
       role="group"
-      aria-label="Canvas zoom controls"
+      aria-label={e.zoomControls}
       onPointerDown={onPointerDown}
     >
       <button
         type="button"
         className="zoom-step-btn"
-        title="Zoom out"
-        aria-label="Zoom out"
+        title={e.zoomOut}
+        aria-label={e.zoomOut}
         onClick={onZoomOut}
       >
         <MinusIcon size={13} />
@@ -39,8 +42,8 @@ export function ZoomBar({
       <button
         type="button"
         className="zoom-value"
-        title="Reset zoom to 100% (Shift+0)"
-        aria-label="Reset zoom to 100%"
+        title={e.zoomResetTitle}
+        aria-label={e.zoomReset}
         onClick={onZoomReset}
       >
         {`${Math.round(zoom * 100)}%`}
@@ -48,8 +51,8 @@ export function ZoomBar({
       <button
         type="button"
         className="zoom-step-btn"
-        title="Zoom in"
-        aria-label="Zoom in"
+        title={e.zoomIn}
+        aria-label={e.zoomIn}
         onClick={onZoomIn}
       >
         <PlusIcon size={13} />
@@ -58,8 +61,8 @@ export function ZoomBar({
       <button
         type="button"
         className="zoom-fit-btn"
-        title={fitTitle}
-        aria-label="Fit to screen"
+        title={resolvedFitTitle}
+        aria-label={e.fitToScreen}
         onClick={onZoomFit}
       >
         <FitIcon size={13} />

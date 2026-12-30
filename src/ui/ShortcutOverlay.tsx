@@ -1,4 +1,6 @@
 import { useEffect } from 'react';
+import { useEditorI18n } from './i18n-editor';
+import { useWorkspaceI18n } from './i18n-workspace';
 
 interface ShortcutRow {
   readonly keys: string;
@@ -6,13 +8,13 @@ interface ShortcutRow {
 }
 
 interface ShortcutGroup {
-  readonly title: string;
+  readonly id: 'tools' | 'file' | 'edit' | 'object' | 'view' | 'motion';
   readonly rows: readonly ShortcutRow[];
 }
 
 const GROUPS: readonly ShortcutGroup[] = [
   {
-    title: 'Tools',
+    id: 'tools',
     rows: [
       { keys: 'V', action: 'Move / select' },
       { keys: 'H', action: 'Hand (pan)' },
@@ -25,7 +27,7 @@ const GROUPS: readonly ShortcutGroup[] = [
     ],
   },
   {
-    title: 'File',
+    id: 'file',
     rows: [
       { keys: 'Ctrl+N', action: 'New document' },
       { keys: 'Ctrl+O', action: 'Open' },
@@ -35,7 +37,7 @@ const GROUPS: readonly ShortcutGroup[] = [
     ],
   },
   {
-    title: 'Edit',
+    id: 'edit',
     rows: [
       { keys: 'Ctrl+Z', action: 'Undo' },
       { keys: 'Ctrl+Shift+Z / Ctrl+Y', action: 'Redo' },
@@ -53,7 +55,7 @@ const GROUPS: readonly ShortcutGroup[] = [
     ],
   },
   {
-    title: 'Object',
+    id: 'object',
     rows: [
       { keys: 'Shift + Drag', action: 'Resize / scale keeping proportions' },
       { keys: 'Ctrl+G', action: 'Group' },
@@ -70,7 +72,7 @@ const GROUPS: readonly ShortcutGroup[] = [
     ],
   },
   {
-    title: 'View',
+    id: 'view',
     rows: [
       { keys: 'Ctrl+=', action: 'Zoom in' },
       { keys: 'Ctrl+-', action: 'Zoom out' },
@@ -82,7 +84,7 @@ const GROUPS: readonly ShortcutGroup[] = [
     ],
   },
   {
-    title: 'EcoMotion Timeline',
+    id: 'motion',
     rows: [
       { keys: 'Space', action: 'Play / pause active clip' },
       { keys: 'Home', action: 'Stop and jump playhead to 0ms' },
@@ -105,6 +107,26 @@ export function ShortcutOverlay({
   readonly open: boolean;
   readonly onClose: () => void;
 }) {
+  const { e, dir } = useEditorI18n();
+  const { shortcutLabel } = useWorkspaceI18n();
+
+  const groupTitle = (id: ShortcutGroup['id']): string => {
+    switch (id) {
+      case 'tools':
+        return e.shortcutsGroupTools;
+      case 'file':
+        return e.shortcutsGroupFile;
+      case 'edit':
+        return e.shortcutsGroupEdit;
+      case 'object':
+        return e.shortcutsGroupObject;
+      case 'view':
+        return e.shortcutsGroupView;
+      case 'motion':
+        return e.shortcutsGroupMotion;
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -126,31 +148,34 @@ export function ShortcutOverlay({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="shortcuts" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+      <div className="shortcuts" dir={dir} role="dialog" aria-modal="true" aria-label={e.shortcutsTitle}>
         <header className="shortcuts-head">
-          <span>Keyboard shortcuts</span>
+          <span>{e.shortcutsTitle}</span>
           <button
             type="button"
             className="palette-row-close"
-            aria-label="Close shortcuts"
-            title="Close"
+            aria-label={e.shortcutsClose}
+            title={e.shortcutsClose}
             onClick={onClose}
           >
             ×
           </button>
         </header>
         <div className="shortcuts-body">
-          {GROUPS.map((group) => (
-            <section key={group.title} className="shortcuts-group">
-              <h3 className="shortcuts-group-title">{group.title}</h3>
-              {group.rows.map((row) => (
-                <div key={`${group.title}-${row.keys}-${row.action}`} className="shortcuts-row">
-                  <kbd className="shortcuts-keys">{row.keys}</kbd>
-                  <span className="shortcuts-action">{row.action}</span>
-                </div>
-              ))}
-            </section>
-          ))}
+          {GROUPS.map((group) => {
+            const title = groupTitle(group.id);
+            return (
+              <section key={group.id} className="shortcuts-group">
+                <h3 className="shortcuts-group-title">{title}</h3>
+                {group.rows.map((row) => (
+                  <div key={`${group.id}-${row.keys}-${row.action}`} className="shortcuts-row">
+                    <kbd className="shortcuts-keys" dir="ltr">{row.keys}</kbd>
+                    <span className="shortcuts-action">{shortcutLabel(row.action)}</span>
+                  </div>
+                ))}
+              </section>
+            );
+          })}
         </div>
       </div>
     </div>

@@ -18,6 +18,7 @@ import {
 } from '../engine';
 import { ChevronIcon } from './icons';
 import { EyeVisibleIcon, PresetGlyph } from './EcoMotionIcons';
+import { usePanelsI18n } from './i18n-panels';
 import {
   bezierHandleToSegmentSpace,
   bezierToSpeedInfluence,
@@ -166,6 +167,7 @@ export function EcoMotionGraphEditor({
   onUpdatePresetBlockCurve,
   onBatchUpdateKeyframes,
 }: EcoMotionGraphEditorProps) {
+  const { p } = usePanelsI18n();
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [viewportSize, setViewportSize] = useState<{ readonly w: number; readonly h: number }>({
@@ -988,7 +990,7 @@ export function EcoMotionGraphEditor({
       {/* After Effects / Blender Pro F-Curve Top Toolbar */}
       <div className="em-fcurve-topbar">
         <div className="em-fcurve-topbar-left">
-          <div className="em-fcurve-mode-seg" role="tablist" aria-label="Graph editor mode">
+          <div className="em-fcurve-mode-seg" role="tablist" aria-label={p.geModeAria}>
             <button
               type="button"
               role="tab"
@@ -1011,12 +1013,12 @@ export function EcoMotionGraphEditor({
             </button>
           </div>
           {!showInspector ? (
-            <div className="em-fcurve-ease-group" role="group" aria-label="Quick easing">
+            <div className="em-fcurve-ease-group" role="group" aria-label={p.geQuickEasing}>
               <button
                 type="button"
                 className="em-fcurve-pill-btn"
                 data-testid="em-graph-easy-ease-btn"
-                title="Easy Ease (F9) — smooth acceleration and deceleration"
+                title={p.geEasyEaseTitle}
                 onClick={() =>
                   applyCurvePatch({
                     easing: 'ease-in-out',
@@ -1031,7 +1033,7 @@ export function EcoMotionGraphEditor({
                 type="button"
                 className="em-fcurve-pill-btn"
                 data-testid="em-graph-ease-in-btn"
-                title="Ease In (Shift+F9) — slow start, fast end"
+                title={p.geEaseInTitle}
                 onClick={() =>
                   applyCurvePatch({
                     easing: 'ease-in',
@@ -1046,7 +1048,7 @@ export function EcoMotionGraphEditor({
                 type="button"
                 className="em-fcurve-pill-btn"
                 data-testid="em-graph-ease-out-btn"
-                title="Ease Out (Ctrl+Shift+F9) — fast start, smooth settle"
+                title={p.geEaseOutTitle}
                 onClick={() =>
                   applyCurvePatch({
                     easing: 'ease-out',
@@ -1063,8 +1065,8 @@ export function EcoMotionGraphEditor({
             <input
               type="search"
               className="em-fcurve-search"
-              aria-label="Search graph channels"
-              placeholder="Filter curves..."
+              aria-label={p.geSearchAria}
+              placeholder={p.geSearchPlaceholder}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
@@ -1074,7 +1076,7 @@ export function EcoMotionGraphEditor({
             className={`em-fcurve-pill-btn${normalized && graphMode === 'value' ? ' is-active' : ''}`}
             aria-pressed={normalized && graphMode === 'value'}
             disabled={graphMode === 'speed'}
-            title="Normalize all Value curves to 0-100% height for easy side-by-side comparison"
+            title={p.geNormalizeTitle}
             onClick={() => setNormalized((v) => !v)}
           >
             Normalize
@@ -1083,7 +1085,7 @@ export function EcoMotionGraphEditor({
             type="button"
             className={`em-fcurve-pill-btn${selectedOnly ? ' is-active' : ''}`}
             aria-pressed={selectedOnly}
-            title="Display only selected curve channels"
+            title={p.geSelectedOnlyTitle}
             onClick={() => setSelectedOnly((v) => !v)}
           >
             Selected Only
@@ -1109,7 +1111,7 @@ export function EcoMotionGraphEditor({
             type="button"
             className={`em-fcurve-pill-btn${showInspector ? ' is-active' : ''}`}
             aria-pressed={showInspector}
-            title="Toggle Easing & Spring Curve Inspector"
+            title={p.geToggleInspectorTitle}
             onClick={() => setShowInspector((v) => !v)}
           >
             Easing
@@ -1120,9 +1122,9 @@ export function EcoMotionGraphEditor({
       {/* Main 3-Pane F-Curve Workspace */}
       <div className="em-fcurve-body">
         {/* Pane 1: Collapsible Layer -> Channel Hierarchy Tree */}
-        <div className="em-fcurve-tree" role="tree" aria-label="Animated curve channels">
+        <div className="em-fcurve-tree" role="tree" aria-label={p.geChannelsAria}>
           {layerGroups.length === 0 ? (
-            <div className="em-fcurve-tree-empty">No matching curves</div>
+            <div className="em-fcurve-tree-empty">{p.geNoMatchingCurves}</div>
           ) : (
             layerGroups.map((group) => {
               const isCollapsed = collapsedLayers[group.nodeId] === true;
@@ -1998,7 +2000,7 @@ export function EcoMotionGraphEditor({
         {/* Pane 3: Right Presets & Curve Properties Drawer */}
         {showInspector && (activePresetBlock !== null || activeKeyframe !== null) ? (
           <div className="em-fcurve-inspector">
-            <div className="ecomotion-graph-mode-tabs" role="tablist" aria-label="Curve solver">
+            <div className="ecomotion-graph-mode-tabs" role="tablist" aria-label={p.geCurveSolver}>
               <button
                 type="button"
                 role="tab"
@@ -2033,7 +2035,7 @@ export function EcoMotionGraphEditor({
 
             {!isSpring ? (
               <>
-                <div className="ecomotion-graph-presets" role="group" aria-label="Bezier easing curves">
+                <div className="ecomotion-graph-presets" role="group" aria-label={p.geBezierCurves}>
                   {MOTION_BEZIER_PRESETS.map((preset) => {
                     const isEasyEase = preset.id === 'ease-in-out';
                     const active =
@@ -2089,7 +2091,7 @@ export function EcoMotionGraphEditor({
               </>
             ) : (
               <>
-                <div className="ecomotion-graph-presets" role="group" aria-label="Spring presets">
+                <div className="ecomotion-graph-presets" role="group" aria-label={p.geSpringPresets}>
                   {MOTION_SPRING_PRESETS.map((preset) => {
                     const active =
                       Math.abs(spring.stiffness - preset.config.stiffness) < 1 &&
@@ -2116,10 +2118,10 @@ export function EcoMotionGraphEditor({
 
                 <div className="ecomotion-spring-sliders">
                   <label className="ecomotion-slider-row">
-                    <span className="ecomotion-slider-label">Stiffness</span>
+                    <span className="ecomotion-slider-label">{p.geStiffness}</span>
                     <input
                       type="range"
-                      aria-label="Spring stiffness"
+                      aria-label={p.geStiffness}
                       min={40}
                       max={800}
                       step={5}
@@ -2136,10 +2138,10 @@ export function EcoMotionGraphEditor({
                   </label>
 
                   <label className="ecomotion-slider-row">
-                    <span className="ecomotion-slider-label">Damping</span>
+                    <span className="ecomotion-slider-label">{p.geDamping}</span>
                     <input
                       type="range"
-                      aria-label="Spring damping"
+                      aria-label={p.geDamping}
                       min={4}
                       max={80}
                       step={1}
@@ -2156,10 +2158,10 @@ export function EcoMotionGraphEditor({
                   </label>
 
                   <label className="ecomotion-slider-row">
-                    <span className="ecomotion-slider-label">Mass</span>
+                    <span className="ecomotion-slider-label">{p.geMass}</span>
                     <input
                       type="range"
-                      aria-label="Spring mass"
+                      aria-label={p.geMass}
                       min={0.2}
                       max={4}
                       step={0.1}

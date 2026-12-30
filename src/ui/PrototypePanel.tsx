@@ -54,6 +54,7 @@ import {
 import { PlayIcon, PlusIcon, TrashIcon } from './icons';
 import { StudioSelect } from './StudioSelect';
 import { useDocumentForPanel } from './useDocument';
+import { usePanelsI18n } from './i18n-panels';
 
 export interface PrototypePanelProps {
   readonly store: DocumentStore;
@@ -224,6 +225,7 @@ export function PrototypePanel({
   onSelectMotionClip: _onSelectMotionClip,
   onOpenEcoFlow,
 }: PrototypePanelProps) {
+  const { p } = usePanelsI18n();
   const doc = useDocumentForPanel(store);
   const frames = useMemo(
     () => listPrototypeFrames(doc.nodes, doc.rootId),
@@ -351,8 +353,8 @@ export function PrototypePanel({
           <button
             type="button"
             className="icon-btn"
-            aria-label={`Remove interaction ${index + 1}`}
-            title="Remove interaction"
+            aria-label={p.ppRemoveInteraction}
+            title={p.ppRemoveInteraction}
             onClick={(event) => {
               event.stopPropagation();
               store.removeInteraction(singleId, interaction.id);
@@ -366,7 +368,7 @@ export function PrototypePanel({
         <div className="proto-grid">
           <div className="proto-row-2">
             <div className="proto-field">
-              <span className="proto-label">Trigger</span>
+              <span className="proto-label">{p.ppTrigger}</span>
               <StudioSelect
                 size="sm"
                 className="proto-select"
@@ -385,7 +387,7 @@ export function PrototypePanel({
             </div>
 
             <div className="proto-field">
-              <span className="proto-label">Action</span>
+              <span className="proto-label">{p.ppAction}</span>
               <StudioSelect
                 size="sm"
                 className="proto-select"
@@ -444,7 +446,7 @@ export function PrototypePanel({
 
           {interaction.trigger === 'after-delay' ? (
             <label className="proto-field">
-              <span className="proto-label">Delay</span>
+              <span className="proto-label">{p.ppDelay}</span>
               <div className="proto-unit-wrap">
                 <input
                   type="number"
@@ -467,7 +469,7 @@ export function PrototypePanel({
 
           {interaction.trigger === 'key-down' ? (
             <label className="proto-field">
-              <span className="proto-label">Key</span>
+              <span className="proto-label">{p.ppKey}</span>
               <input
                 type="text"
                 className="proto-input proto-key-input"
@@ -502,7 +504,7 @@ export function PrototypePanel({
           {interaction.trigger === 'drag' ? (
             <div className="proto-row-2">
               <label className="proto-field">
-                <span className="proto-label">Drag dir</span>
+                <span className="proto-label">{p.ppDragDir}</span>
                 <select
                   className="select proto-select"
                   aria-label={`Interaction ${index + 1} drag direction`}
@@ -522,7 +524,7 @@ export function PrototypePanel({
               </label>
 
               <label className="proto-field">
-                <span className="proto-label">Threshold</span>
+                <span className="proto-label">{p.ppThreshold}</span>
                 <div className="proto-unit-wrap">
                   <input
                     type="number"
@@ -547,7 +549,7 @@ export function PrototypePanel({
           {interaction.trigger === 'scroll-threshold' ? (
             <div className="proto-row-2">
               <label className="proto-field">
-                <span className="proto-label">Scroll Y</span>
+                <span className="proto-label">{p.ppScrollY}</span>
                 <div className="proto-unit-wrap">
                   <input
                     type="number"
@@ -568,7 +570,7 @@ export function PrototypePanel({
               </label>
 
               <label className="proto-field">
-                <span className="proto-label">When</span>
+                <span className="proto-label">{p.ppWhen}</span>
                 <select
                   className="select proto-select"
                   aria-label={`Interaction ${index + 1} scroll direction`}
@@ -600,7 +602,7 @@ export function PrototypePanel({
                 ariaLabel={`Interaction ${index + 1} destination`}
                 value={interaction.targetId ?? ''}
                 options={[
-                  { value: '', label: 'None' },
+                  { value: '', label: p.ppNone },
                   ...(interaction.action === 'change-to' && variantTargetFrames.length > 0
                     ? variantTargetFrames
                     : frames
@@ -627,7 +629,7 @@ export function PrototypePanel({
                   })
                 }
               />
-              <span>Preserve scroll position</span>
+              <span>{p.ppPreserveScroll}</span>
             </label>
           ) : null}
 
@@ -642,7 +644,7 @@ export function PrototypePanel({
                   className="proto-action-btn"
                   onClick={() => onOpenEcoFlow()}
                 >
-                  <span>Open in EcoFlow</span>
+                  <span>{p.ppOpenEcoFlow}</span>
                 </button>
               ) : null}
             </div>
@@ -650,7 +652,7 @@ export function PrototypePanel({
 
           {interaction.action === 'scroll-to' ? (
             <label className="proto-field">
-              <span className="proto-label">Target layer</span>
+              <span className="proto-label">{p.ppTargetLayer}</span>
               <select
                 className="select proto-select"
                 aria-label={`Interaction ${index + 1} scroll target`}
@@ -661,7 +663,7 @@ export function PrototypePanel({
                   })
                 }
               >
-                <option value="">Choose layer</option>
+                <option value="">{p.ppChooseLayer}</option>
                 {scrollTargets.map((target) => (
                   <option key={target.id} value={target.id}>
                     {target.name}
@@ -698,7 +700,7 @@ export function PrototypePanel({
               ) : (
                 <>
                   <label className="proto-field">
-                    <span className="proto-label">Variable</span>
+                    <span className="proto-label">{p.ppVariable}</span>
                     <select
                       className="select proto-select"
                       aria-label={`Interaction ${index + 1} variable`}
@@ -711,7 +713,7 @@ export function PrototypePanel({
                         });
                       }}
                     >
-                      <option value="">Choose variable</option>
+                      <option value="">{p.ppChooseVariable}</option>
                       {variablesList.map((v) => (
                         <option key={v.id} value={v.id}>
                           {v.name} ({v.type})
@@ -721,7 +723,7 @@ export function PrototypePanel({
                   </label>
                   <div className="proto-row-2">
                     <label className="proto-field">
-                      <span className="proto-label">Operation</span>
+                      <span className="proto-label">{p.ppOperation}</span>
                       <select
                         className="select proto-select"
                         aria-label={`Interaction ${index + 1} variable op`}
@@ -741,7 +743,7 @@ export function PrototypePanel({
                     </label>
                     {(interaction.variableOp ?? 'set') !== 'toggle' ? (
                       <label className="proto-field">
-                        <span className="proto-label">Value</span>
+                        <span className="proto-label">{p.ppValue}</span>
                         {(() => {
                           const targetVar = interaction.variableId
                             ? doc.variables[interaction.variableId]
@@ -758,8 +760,8 @@ export function PrototypePanel({
                                   })
                                 }
                               >
-                                <option value="true">True</option>
-                                <option value="false">False</option>
+                                <option value="true">{p.ppTrue}</option>
+                                <option value="false">{p.ppFalse}</option>
                               </select>
                             );
                           }
@@ -798,7 +800,7 @@ export function PrototypePanel({
               ) : (
                 <>
                   <label className="proto-field">
-                    <span className="proto-label">If variable</span>
+                    <span className="proto-label">{p.ppIfVariable}</span>
                     <select
                       className="select proto-select"
                       aria-label={`Interaction ${index + 1} condition variable`}
@@ -811,7 +813,7 @@ export function PrototypePanel({
                         });
                       }}
                     >
-                      <option value="">Choose variable</option>
+                      <option value="">{p.ppChooseVariable}</option>
                       {variablesList.map((v) => (
                         <option key={v.id} value={v.id}>
                           {v.name} ({v.type})
@@ -821,7 +823,7 @@ export function PrototypePanel({
                   </label>
                   <div className="proto-row-2">
                     <label className="proto-field">
-                      <span className="proto-label">Compare</span>
+                      <span className="proto-label">{p.ppCompare}</span>
                       <select
                         className="select proto-select"
                         aria-label={`Interaction ${index + 1} condition op`}
@@ -840,7 +842,7 @@ export function PrototypePanel({
                       </select>
                     </label>
                     <label className="proto-field">
-                      <span className="proto-label">Value</span>
+                      <span className="proto-label">{p.ppValue}</span>
                       {(() => {
                         const condVar = interaction.conditionVariableId
                           ? doc.variables[interaction.conditionVariableId]
@@ -857,8 +859,8 @@ export function PrototypePanel({
                                 })
                               }
                             >
-                              <option value="true">True</option>
-                              <option value="false">False</option>
+                              <option value="true">{p.ppTrue}</option>
+                              <option value="false">{p.ppFalse}</option>
                             </select>
                           );
                         }
@@ -920,7 +922,7 @@ export function PrototypePanel({
                               });
                             }}
                           >
-                            {isElse ? <option value="">Do nothing</option> : null}
+                            {isElse ? <option value="">{p.ppDoNothing}</option> : null}
                             {BRANCH_ACTIONS.map((a) => (
                               <option key={a} value={a}>
                                 {ACTION_LABELS[a]}
@@ -931,7 +933,7 @@ export function PrototypePanel({
 
                         {branch !== undefined && actionNeedsTargetFrame(branch.action) ? (
                           <label className="proto-field">
-                            <span className="proto-label">Target</span>
+                            <span className="proto-label">{p.ppTarget}</span>
                             <select
                               className="select proto-select"
                               aria-label={`Interaction ${index + 1} ${isElse ? 'else' : 'then'} target`}
@@ -945,7 +947,7 @@ export function PrototypePanel({
                                 })
                               }
                             >
-                              <option value="">None</option>
+                              <option value="">{p.ppNone}</option>
                               {(branch.action === 'change-to' && variantTargetFrames.length > 0
                                 ? variantTargetFrames
                                 : frames
@@ -958,7 +960,7 @@ export function PrototypePanel({
                           </label>
                         ) : branch?.action === 'set-variable' ? (
                           <label className="proto-field">
-                            <span className="proto-label">Variable</span>
+                            <span className="proto-label">{p.ppVariable}</span>
                             <select
                               className="select proto-select"
                               aria-label={`Interaction ${index + 1} ${isElse ? 'else' : 'then'} variable`}
@@ -992,7 +994,7 @@ export function PrototypePanel({
             <div className="proto-subblock">
               <div className="proto-row-2">
                 <label className="proto-field">
-                  <span className="proto-label">Position</span>
+                  <span className="proto-label">{p.ppPosition}</span>
                   <select
                     className="select proto-select"
                     aria-label={`Interaction ${index + 1} overlay position`}
@@ -1012,7 +1014,7 @@ export function PrototypePanel({
                 </label>
 
                 <label className="proto-field">
-                  <span className="proto-label">Backdrop</span>
+                  <span className="proto-label">{p.ppBackdrop}</span>
                   <div className="proto-unit-wrap">
                     <input
                       type="number"
@@ -1035,7 +1037,7 @@ export function PrototypePanel({
 
               <div className="proto-row-2">
                 <label className="proto-field">
-                  <span className="proto-label">Blur</span>
+                  <span className="proto-label">{p.ppBlur}</span>
                   <div className="proto-unit-wrap">
                     <input
                       type="number"
@@ -1058,7 +1060,7 @@ export function PrototypePanel({
 
                 <div className="proto-row-2">
                   <label className="proto-field">
-                    <span className="proto-label">Offset X</span>
+                    <span className="proto-label">{p.ppOffsetX}</span>
                     <input
                       type="number"
                       className="proto-input"
@@ -1075,7 +1077,7 @@ export function PrototypePanel({
                     />
                   </label>
                   <label className="proto-field">
-                    <span className="proto-label">Offset Y</span>
+                    <span className="proto-label">{p.ppOffsetY}</span>
                     <input
                       type="number"
                       className="proto-input"
@@ -1104,7 +1106,7 @@ export function PrototypePanel({
                     })
                   }
                 />
-                <span>Close on outside click</span>
+                <span>{p.ppCloseOutside}</span>
               </label>
             </div>
           ) : null}
@@ -1112,7 +1114,7 @@ export function PrototypePanel({
           {supportsTransition ? (
             <div className="proto-subblock">
               <label className="proto-field">
-                <span className="proto-label">Animation</span>
+                <span className="proto-label">{p.ppAnimation}</span>
                 <select
                   className="select proto-select"
                   aria-label={`Interaction ${index + 1} animation`}
@@ -1136,8 +1138,8 @@ export function PrototypePanel({
 
               {needsDirection ? (
                 <div className="proto-field">
-                  <span className="proto-label">Direction</span>
-                  <div className="proto-dir-group" role="group" aria-label="Transition direction">
+                  <span className="proto-label">{p.ppDirection}</span>
+                  <div className="proto-dir-group" role="group" aria-label={p.ppDirection}>
                     {PROTOTYPE_TRANSITION_DIRECTIONS.map((dir) => (
                       <button
                         key={dir}
@@ -1161,7 +1163,7 @@ export function PrototypePanel({
               {interaction.transition.type !== 'instant' ? (
                 <div className="proto-row-2">
                   <label className="proto-field">
-                    <span className="proto-label">Curve</span>
+                    <span className="proto-label">{p.ppCurve}</span>
                     <select
                       className="select proto-select"
                       aria-label={`Interaction ${index + 1} easing`}
@@ -1184,7 +1186,7 @@ export function PrototypePanel({
                   </label>
 
                   <label className="proto-field">
-                    <span className="proto-label">Duration</span>
+                    <span className="proto-label">{p.ppDuration}</span>
                     <div className="proto-unit-wrap">
                       <input
                         type="number"
@@ -1291,12 +1293,12 @@ export function PrototypePanel({
       {node !== undefined && !isEditingCurrentMotion ? (
         <section className="panel-section">
           <div className="section-head">
-            <span className="section-title">Interactions</span>
+            <span className="section-title">{p.ppInteractions}</span>
             <button
               type="button"
               className="icon-btn"
-              aria-label="Add interaction"
-              title="Add screen interaction"
+              aria-label={p.ppAddInteraction}
+              title={p.ppAddInteraction}
               onClick={handleAddInteraction}
             >
               <PlusIcon size={13} />
@@ -1321,13 +1323,13 @@ export function PrototypePanel({
       {isTopLevelFrame && node !== undefined ? (
         <section className="panel-section">
           <div className="section-head">
-            <span className="section-title">Flow starting point</span>
+            <span className="section-title">{p.ppFlowStart}</span>
             {nodeFlow === undefined ? (
               <button
                 type="button"
                 className="icon-btn"
-                aria-label="Add flow starting point"
-                title="Set as flow starting point"
+                aria-label={p.ppAddFlowStart}
+                title={p.ppAddFlowStart}
                 onClick={() => store.addFlow(node.id)}
               >
                 <PlusIcon size={13} />
@@ -1346,8 +1348,8 @@ export function PrototypePanel({
                 <button
                   type="button"
                   className="icon-btn"
-                  aria-label={`Remove ${nodeFlow.name}`}
-                  title="Remove flow starting point"
+                  aria-label={p.ppRemoveFlowStart}
+                  title={p.ppRemoveFlowStart}
                   onClick={() => store.removeFlow(nodeFlow.id)}
                 >
                   <TrashIcon size={12} />
@@ -1359,12 +1361,12 @@ export function PrototypePanel({
             <input
               type="text"
               className="proto-input"
-              aria-label="Flow name"
+              aria-label={p.ppFlowName}
               value={nodeFlow.name}
               onChange={(event) => store.updateFlow(nodeFlow.id, { name: event.target.value })}
             />
           ) : (
-            <p className="proto-quiet-note">Click + to start a presentation flow from this artboard.</p>
+            <p className="proto-quiet-note">{p.ppFlowEmptyHint}</p>
           )}
         </section>
       ) : null}
@@ -1373,19 +1375,19 @@ export function PrototypePanel({
       {node !== undefined && !isEditingCurrentMotion && (!isTopLevelFrame || node.type === 'frame') ? (
         <section className="panel-section">
           <div className="section-head">
-            <span className="section-title">Scroll behavior</span>
+            <span className="section-title">{p.ppScrollBehavior}</span>
           </div>
           <div className="proto-grid">
             {isTopLevelFrame && node.type === 'frame' && singleId !== null ? (
               <div className="proto-subblock">
                 <label className="proto-field">
-                  <span className="proto-label">Viewport height (Fold)</span>
+                  <span className="proto-label">{p.ppFoldHeight}</span>
                   <div className="proto-unit-wrap">
                     <input
                       type="number"
                       className="proto-input"
-                      aria-label="Viewport fold height"
-                      placeholder="Auto"
+                      aria-label={p.ppFoldHeight}
+                      placeholder={p.ppAuto}
                       min={120}
                       max={6000}
                       step={10}
@@ -1427,7 +1429,7 @@ export function PrototypePanel({
                         store.update(singleId, { viewportHeight: undefined }, 'Clear viewport fold height')
                       }
                     >
-                      Auto
+                      {p.ppAuto}
                     </button>
                   ) : null}
                 </div>
@@ -1437,7 +1439,7 @@ export function PrototypePanel({
             {!isTopLevelFrame && singleId !== null ? (
               <>
                 <div className="proto-field">
-                  <span className="proto-label">Position</span>
+                  <span className="proto-label">{p.ppPosition}</span>
                   <StudioSelect
                     size="sm"
                     className="proto-select"
@@ -1464,12 +1466,12 @@ export function PrototypePanel({
 
                 {effectiveScrollBehavior(node) === 'sticky' ? (
                   <label className="proto-field">
-                    <span className="proto-label">Sticky top offset</span>
+                    <span className="proto-label">{p.ppStickyOffset}</span>
                     <div className="proto-unit-wrap">
                       <input
                         type="number"
                         className="proto-input"
-                        aria-label="Sticky top offset px"
+                        aria-label={p.ppStickyOffset}
                         min={0}
                         max={1000}
                         step={4}
@@ -1491,7 +1493,7 @@ export function PrototypePanel({
 
             {node.type === 'frame' && singleId !== null ? (
               <div className="proto-field">
-                <span className="proto-label">Overflow</span>
+                <span className="proto-label">{p.ppOverflow}</span>
                 <StudioSelect
                   size="sm"
                   className="proto-select"
@@ -1520,15 +1522,15 @@ export function PrototypePanel({
       {!isEditingCurrentMotion && (node === undefined || isTopLevelFrame) ? (
         <section className="panel-section" data-testid="proto-settings-section">
           <div className="section-head">
-            <span className="section-title">Prototype settings</span>
+            <span className="section-title">{p.ppProtoSettings}</span>
           </div>
           <div className="proto-grid">
             <div className="proto-field">
-              <span className="proto-label">Device</span>
+              <span className="proto-label">{p.ppDevice}</span>
               <StudioSelect
                 size="sm"
                 className="proto-select"
-                ariaLabel="Prototype device preset"
+                ariaLabel={p.ppDevice}
                 value={protoSettings.device}
                 options={PROTOTYPE_DEVICE_PRESETS.map((preset) => ({
                   value: preset.id,
@@ -1545,12 +1547,12 @@ export function PrototypePanel({
             {protoSettings.device === 'custom' ? (
               <div className="proto-row-2">
                 <label className="proto-field">
-                  <span className="proto-label">Width</span>
+                  <span className="proto-label">{p.ppWidth}</span>
                   <div className="proto-unit-wrap">
                     <input
                       type="number"
                       className="proto-input"
-                      aria-label="Custom device width"
+                      aria-label={p.ppWidth}
                       min={240}
                       max={4096}
                       value={protoSettings.customWidth ?? 1440}
@@ -1564,12 +1566,12 @@ export function PrototypePanel({
                   </div>
                 </label>
                 <label className="proto-field">
-                  <span className="proto-label">Height</span>
+                  <span className="proto-label">{p.ppHeight}</span>
                   <div className="proto-unit-wrap">
                     <input
                       type="number"
                       className="proto-input"
-                      aria-label="Custom device height"
+                      aria-label={p.ppHeight}
                       min={240}
                       max={4096}
                       value={protoSettings.customHeight ?? 900}
@@ -1587,11 +1589,11 @@ export function PrototypePanel({
 
             <div className="proto-row-2">
               <div className="proto-field">
-                <span className="proto-label">Scale</span>
+                <span className="proto-label">{p.prScaleMode}</span>
                 <StudioSelect
                   size="sm"
                   className="proto-select"
-                  ariaLabel="Prototype default scale"
+                  ariaLabel={p.prScaleMode}
                   value={protoSettings.scaleMode}
                   options={PROTOTYPE_SCALE_MODES.map((mode) => ({
                     value: mode,
@@ -1606,11 +1608,11 @@ export function PrototypePanel({
               </div>
 
               <div className="proto-field">
-                <span className="proto-label">Stage</span>
+                <span className="proto-label">{p.prStageBg}</span>
                 <StudioSelect
                   size="sm"
                   className="proto-select"
-                  ariaLabel="Prototype stage background"
+                  ariaLabel={p.prStageBg}
                   value={protoSettings.backgroundColor}
                   options={PROTOTYPE_STAGE_BGS.map((bg) => ({
                     value: bg,
@@ -1632,12 +1634,12 @@ export function PrototypePanel({
       {flows.length > 0 || (node === undefined && selection.length === 0) ? (
         <section className="panel-section">
           <div className="section-head">
-            <span className="section-title">Flows</span>
+            <span className="section-title">{p.ppFlows}</span>
             {frames.length > 0 ? (
               <button
                 type="button"
                 className="proto-text-action"
-                aria-label="Present prototype"
+                aria-label={p.ppPresentProto}
                 onClick={() => onPlayFlow?.(flows[0]?.id)}
               >
                 <PlayIcon size={10} />
@@ -1649,8 +1651,8 @@ export function PrototypePanel({
           {flows.length === 0 ? (
             <p className="proto-quiet-note">
               {frames.length > 0
-                ? 'Select a layer to add motion or screen interactions.'
-                : 'Add an artboard to create interactive prototypes.'}
+                ? p.ppEmptySelectLayer
+                : p.ppEmptyAddArtboard}
             </p>
           ) : (
             <div className="proto-flow-list">
@@ -1678,8 +1680,8 @@ export function PrototypePanel({
                     <button
                       type="button"
                       className="icon-btn proto-row-del"
-                      aria-label={`Delete flow ${flow.name}`}
-                      title="Remove flow"
+                      aria-label={p.ppRemoveFlow}
+                      title={p.ppRemoveFlow}
                       onClick={() => store.removeFlow(flow.id)}
                     >
                       <TrashIcon size={11} />

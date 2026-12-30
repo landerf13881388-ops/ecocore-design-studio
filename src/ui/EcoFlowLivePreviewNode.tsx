@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef } from 'react';
+import { usePanelsI18n } from './i18n-panels';
 import type {
   DesignDocument,
   DocumentStore,
@@ -157,6 +158,7 @@ export const EcoFlowLivePreviewNode = memo(function EcoFlowLivePreviewNode({
   onCloseTopOverlay,
   onPresent,
 }: EcoFlowLivePreviewNodeProps) {
+  const { p } = usePanelsI18n();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const scratchFromRef = useRef<HTMLCanvasElement | null>(null);
   const scratchToRef = useRef<HTMLCanvasElement | null>(null);
@@ -462,7 +464,7 @@ export const EcoFlowLivePreviewNode = memo(function EcoFlowLivePreviewNode({
           size="sm"
           ariaLabel="Live preview artboard"
           value={resolvedArtboardId ?? ''}
-          placeholder="No artboard"
+          placeholder={p.efNoArtboard}
           disabled={artboards.length === 0}
           options={artboards.map((ab) => ({ value: ab.id, label: ab.name }))}
           onChange={(nextId) => {
@@ -473,7 +475,7 @@ export const EcoFlowLivePreviewNode = memo(function EcoFlowLivePreviewNode({
           <button
             type="button"
             className="ef-preview-source-tag"
-            title="Launch Present mode from this authoritative output stage"
+            title={p.efLaunchPresent}
             onClick={onPresent}
           >
             Present
@@ -481,7 +483,7 @@ export const EcoFlowLivePreviewNode = memo(function EcoFlowLivePreviewNode({
         ) : (
           <span
             className="ef-preview-source-tag"
-            title="Authoritative Present output stage — clicking Present runs this exact flow"
+            title={p.efLaunchPresent}
           >
             Present
           </span>
@@ -489,7 +491,7 @@ export const EcoFlowLivePreviewNode = memo(function EcoFlowLivePreviewNode({
         <button
           type="button"
           className="ef-preview-reset-btn"
-          title="Reset live preview state"
+          title={p.efResetPreview}
           onClick={onReset}
         >
           Reset
@@ -501,7 +503,7 @@ export const EcoFlowLivePreviewNode = memo(function EcoFlowLivePreviewNode({
         style={{ width: viewportMetrics.innerW, height: viewportMetrics.innerH }}
       >
         {resolvedArtboardId === null ? (
-          <div className="ef-preview-empty">Add an artboard in Design to preview here.</div>
+          <div className="ef-preview-empty">{p.efEmptyArtboard}</div>
         ) : (
           <canvas
             ref={canvasRef}
@@ -620,8 +622,8 @@ export const EcoFlowLivePreviewNode = memo(function EcoFlowLivePreviewNode({
       <button
         type="button"
         className="ef-preview-resize-handle"
-        aria-label="Resize live preview node"
-        title="Drag to resize preview"
+        aria-label={p.efResizeNode}
+        title={p.efDragResize}
         onPointerDown={handleResizePointerDown}
       />
     </div>

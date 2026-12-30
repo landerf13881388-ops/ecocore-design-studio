@@ -19,6 +19,7 @@ import {
 } from '../engine';
 import { DuplicateIcon, PlayIcon, PlusIcon, RestartIcon, TrashIcon } from './icons';
 import { useDocumentForPanel } from './useDocument';
+import { usePanelsI18n } from './i18n-panels';
 
 export interface MotionClipCreatePreset {
   readonly name?: string;
@@ -120,6 +121,7 @@ export function MotionTimelineBar({
   onPreviewMsChange,
   onDone,
 }: MotionTimelineBarProps) {
+  const { p } = usePanelsI18n();
   const doc = useDocumentForPanel(store);
   const node = doc.nodes[nodeId];
   const timeline = node?.motion;
@@ -527,7 +529,7 @@ export function MotionTimelineBar({
       data-active-keyframe-id={activeKf?.id ?? ''}
       data-active-keyframe-name={activeKf?.name ?? ''}
       data-preview-ms={previewMs === null ? '' : String(Math.round(previewMs))}
-      aria-label="Keyframe Motion Timeline"
+      aria-label={p.mtTimelineAria}
     >
       {/* Zone 1: Calm Header — Component / Clip Tabs + Quiet Inline Trigger & Direction + Done */}
       <div className="motion-clip-bar">
@@ -539,7 +541,7 @@ export function MotionTimelineBar({
             /
           </span>
 
-          <div className="motion-clip-tabs" role="tablist" aria-label="Animation clips">
+          <div className="motion-clip-tabs" role="tablist" aria-label={p.mtClipsAria}>
             {clips.map((clip) => {
               const isSelected = clip.id === activeClip.id;
               const isRenaming = renamingClipId === clip.id;
@@ -552,7 +554,7 @@ export function MotionTimelineBar({
                     <input
                       type="text"
                       className="motion-clip-rename-input"
-                      aria-label="Clip name"
+                      aria-label={p.mtClipName}
                       autoFocus
                       value={renameDraft}
                       onChange={(event) => setRenameDraft(event.target.value)}
@@ -608,18 +610,18 @@ export function MotionTimelineBar({
             <button
               type="button"
               className={`motion-ghost-btn${addClipMenuOpen ? ' is-open' : ''}`}
-              aria-label="Add animation clip"
+              aria-label={p.mtAddClip}
               aria-expanded={addClipMenuOpen}
               aria-haspopup="menu"
-              title="Add another animation clip (Hover, Press, Click, Chain, Auto)"
+              title={p.mtAddClipTitle}
               onClick={() => setAddClipMenuOpen((v) => !v)}
             >
               <PlusIcon size={11} />
-              <span>Clip</span>
+              <span>{p.mtClipShort}</span>
             </button>
 
             {addClipMenuOpen ? (
-              <div className="motion-clip-menu" role="menu" aria-label="New animation clip presets">
+              <div className="motion-clip-menu" role="menu" aria-label={p.mtClipPresetsAria}>
                 {CLIP_PRESETS.map((item) => (
                   <button
                     key={item.id}
@@ -652,8 +654,8 @@ export function MotionTimelineBar({
           <div className="motion-quiet-pair">
             <select
               className="motion-quiet-select"
-              aria-label="Active clip trigger"
-              title="Trigger that starts this clip in Present mode"
+              aria-label={p.mtActiveTrigger}
+              title={p.mtActiveTrigger}
               value={activeClip.trigger}
               onChange={(event) =>
                 store.updateMotionSettings(
@@ -674,8 +676,8 @@ export function MotionTimelineBar({
             </span>
             <select
               className="motion-quiet-select"
-              aria-label="Active clip playback mode"
-              title="Playback behavior for this clip"
+              aria-label={p.mtActiveMode}
+              title={p.mtActiveMode}
               value={activeClip.mode}
               onChange={(event) =>
                 store.updateMotionSettings(
@@ -695,7 +697,7 @@ export function MotionTimelineBar({
 
           <span className="motion-vsep" aria-hidden="true" />
 
-          <div className="motion-track-tabs" role="tablist" aria-label="Motion track direction">
+          <div className="motion-track-tabs" role="tablist" aria-label={p.mtTrackDirAria}>
             <button
               type="button"
               role="tab"
@@ -727,8 +729,8 @@ export function MotionTimelineBar({
                 <button
                   type="button"
                   className="motion-track-tab motion-return-remove"
-                  aria-label="Remove custom return track"
-                  title="Remove custom Return track (revert to auto-reverse)"
+                  aria-label={p.mtRemoveReturn}
+                  title={p.mtRemoveReturn}
                   onClick={() => {
                     setIsPlaying(false);
                     onPreviewMsChange(null);
@@ -743,8 +745,8 @@ export function MotionTimelineBar({
               <button
                 type="button"
                 className="motion-track-tab motion-return-add"
-                aria-label="Add custom return track"
-                title="Add custom Return track for asymmetric reverse animation"
+                aria-label={p.mtAddReturn}
+                title={p.mtAddReturn}
                 onClick={() => {
                   setIsPlaying(false);
                   onPreviewMsChange(null);
@@ -759,7 +761,7 @@ export function MotionTimelineBar({
           <button
             type="button"
             className="motion-done-btn"
-            aria-label="Finish editing motion timeline"
+            aria-label={p.mtFinishEditing}
             onClick={() => {
               setIsPlaying(false);
               onPreviewMsChange(null);
@@ -866,8 +868,8 @@ export function MotionTimelineBar({
           <button
             type="button"
             className="motion-icon-ghost"
-            aria-label="Reset playhead"
-            title="Jump to Start (0ms)"
+            aria-label={p.mtResetPlayhead}
+            title={p.mtResetPlayheadTitle}
             onClick={handleReset}
           >
             <RestartIcon size={12} />
@@ -875,8 +877,8 @@ export function MotionTimelineBar({
           <button
             type="button"
             className="motion-icon-ghost"
-            aria-label="Previous keyframe"
-            title="Previous keyframe"
+            aria-label={p.mtPrevKf}
+            title={p.mtPrevKf}
             disabled={activeIdx <= 0 && previewMs === null}
             onClick={() => handleStepKeyframe(-1)}
           >
@@ -885,7 +887,7 @@ export function MotionTimelineBar({
           <button
             type="button"
             className={`motion-play-btn${isPlaying ? ' is-playing' : ''}`}
-            aria-label={isPlaying ? 'Pause motion preview' : 'Play motion preview'}
+            aria-label={isPlaying ? p.mtPausePreview : p.mtPlayPreview}
             onClick={handleTogglePlay}
           >
             <PlayIcon size={10} />
@@ -894,8 +896,8 @@ export function MotionTimelineBar({
           <button
             type="button"
             className="motion-icon-ghost"
-            aria-label="Next keyframe"
-            title="Next keyframe"
+            aria-label={p.mtNextKf}
+            title={p.mtNextKf}
             disabled={activeIdx >= keyframes.length - 1 && previewMs === null}
             onClick={() => handleStepKeyframe(1)}
           >
@@ -913,8 +915,8 @@ export function MotionTimelineBar({
           <button
             type="button"
             className="motion-add-kf-btn"
-            aria-label="Add keyframe"
-            title="Insert keyframe at playhead or midpoint (or double-click track)"
+            aria-label={p.mtAddKf}
+            title={p.mtAddKf}
             onClick={handleAddKeyframe}
           >
             <PlusIcon size={11} />
@@ -923,8 +925,8 @@ export function MotionTimelineBar({
           <button
             type="button"
             className="motion-icon-ghost"
-            aria-label="Duplicate keyframe"
-            title="Duplicate active keyframe at end"
+            aria-label={p.mtDuplicateKf}
+            title={p.mtDuplicateKf}
             onClick={handleDuplicateKeyframe}
           >
             <DuplicateIcon size={12} />
@@ -936,8 +938,8 @@ export function MotionTimelineBar({
             <input
               type="text"
               className="motion-quiet-input motion-quiet-name"
-              aria-label="Keyframe name"
-              title="Keyframe name"
+              aria-label={p.mtKfName}
+              title={p.mtKfName}
               value={activeKf.name}
               onChange={(event) =>
                 store.updateMotionKeyframe(
@@ -949,11 +951,11 @@ export function MotionTimelineBar({
                 )
               }
             />
-            <label className="motion-quiet-time-wrap" title={isFirstKf ? 'Start is pinned at 0ms' : 'Keyframe time (ms)'}>
+            <label className="motion-quiet-time-wrap" title={isFirstKf ? 'Start is pinned at 0ms' : p.mtKfTime}>
               <input
                 type="number"
                 className="motion-quiet-input motion-quiet-num"
-                aria-label="Keyframe time ms"
+                aria-label={p.mtKfTime}
                 min={isFirstKf ? 0 : 10}
                 max={10000}
                 step={10}
@@ -973,9 +975,9 @@ export function MotionTimelineBar({
             </label>
             <select
               className="motion-quiet-select"
-              aria-label="Keyframe easing"
+              aria-label={p.mtKfEasing}
               disabled={isFirstKf}
-              title={isFirstKf ? 'Base keyframe' : 'Easing curve entering this keyframe'}
+              title={isFirstKf ? p.mtBase : p.mtKfEasing}
               value={activeKf.easing}
               onChange={(event) =>
                 store.updateMotionKeyframe(
@@ -988,7 +990,7 @@ export function MotionTimelineBar({
               }
             >
               {isFirstKf ? (
-                <option value={activeKf.easing}>Base</option>
+                <option value={activeKf.easing}>{p.mtBase}</option>
               ) : (
                 PROTOTYPE_EASINGS.map((easing) => (
                   <option key={easing} value={easing}>
@@ -1000,13 +1002,13 @@ export function MotionTimelineBar({
             <button
               type="button"
               className="motion-icon-ghost is-danger"
-              aria-label="Delete keyframe"
+              aria-label={p.mtDeleteKf}
               title={
                 isFirstKf
                   ? 'Start (0ms) cannot be deleted'
                   : keyframes.length <= 2
                     ? 'At least 2 keyframes required'
-                    : 'Delete keyframe'
+                    : p.mtDeleteKf
               }
               disabled={isFirstKf || keyframes.length <= 2}
               onClick={() => {

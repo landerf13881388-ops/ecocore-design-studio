@@ -13,6 +13,7 @@ import {
 } from '../engine';
 import { NumberField, PaintRow, ScrubBatchContext } from './fields';
 import { TrashIcon } from './icons';
+import { usePanelsI18n } from './i18n-panels';
 
 /**
  * The gradient fill editor: type (linear/radial), the linear angle or radial
@@ -42,6 +43,7 @@ export function GradientEditor({
   readonly size: Size;
   readonly onChange: (next: GradientPaint) => void;
 }) {
+  const { p } = usePanelsI18n();
   const sorted = sortedGradientStops(paint.stops);
   // Track selection by index in `sorted` rather than object identity (`===`).
   // Parents that clone stops (e.g. JSON clone, EcoMotion channel evaluation,
@@ -204,12 +206,12 @@ export function GradientEditor({
       <div className="gradient-editor-row">
         <select
           className="insp-select gradient-type"
-          aria-label="Gradient type"
+          aria-label={p.pcGradientType}
           value={gradient.type}
           onChange={(event) => switchType(event.target.value as 'linear' | 'radial')}
         >
-          <option value="linear">Linear</option>
-          <option value="radial">Radial</option>
+          <option value="linear">{p.pcLinear}</option>
+          <option value="radial">{p.pcRadial}</option>
         </select>
         {isLinear ? (
           <NumberField
@@ -256,7 +258,7 @@ export function GradientEditor({
           className="gradient-strip"
           data-testid="gradient-strip"
           style={{ background: gradientPreviewCss(paint.stops) }}
-          title="Click to add a colour stop"
+          title={p.pcAddStop}
           onClick={(event) => {
             const rect = event.currentTarget.getBoundingClientRect();
             if (rect.width <= 0) return;
@@ -328,8 +330,8 @@ export function GradientEditor({
               <button
                 type="button"
                 className="paint-remove"
-                title="Remove colour stop"
-                aria-label="Remove colour stop"
+                title={p.pcRemoveStop}
+                aria-label={p.pcRemoveStop}
                 onClick={() => removeStopAt(selectedIndexRef.current)}
               >
                 <TrashIcon size={15} />

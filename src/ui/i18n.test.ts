@@ -11,6 +11,8 @@ import {
   getShortcutActionLabel,
 } from './i18n-workspace';
 import { MODES_COPY, getModesCopy } from './i18n-modes';
+import { EDITOR_COPY, getEditorCopy } from './i18n-editor';
+import { PANELS_COPY, getPanelsCopy } from './i18n-panels';
 import {
   applyStudioPreferencesToRoot,
   isAppLanguage,
@@ -172,5 +174,48 @@ describe('6-language i18n and RTL preferences', () => {
     expect(getModesCopy('ko').cwExport).toBe('내보내기');
     expect(getModesCopy('ru').emClips).toBe('Клипы');
     expect(getModesCopy('en').tabAssets).toBe('Assets');
+  });
+
+  it('registers complete core editor and EcoBot strings for all six languages', () => {
+    const expectedIds: AppLanguage[] = ['en', 'fa', 'ar', 'zh', 'ko', 'ru'];
+    const enKeys = Object.keys(EDITOR_COPY.en);
+    for (const id of expectedIds) {
+      const copy = getEditorCopy(id);
+      expect(Object.keys(copy)).toEqual(enKeys);
+      for (const [key, value] of Object.entries(copy)) {
+        expect(typeof value, `${id}.editor.${key}`).toBe('string');
+        expect((value as string).trim().length, `${id}.editor.${key}`).toBeGreaterThan(0);
+      }
+    }
+
+    expect(getEditorCopy('fa').inspTitle).toBe('بازرس ویژگی‌ها');
+    expect(getEditorCopy('fa').zoomOut).toBe('کوچک‌نمایی');
+    expect(getEditorCopy('fa').ebAskPlaceholder).toBe('از EcoBot بپرسید…');
+    expect(getEditorCopy('ar').inspFill).toBe('التعبئة');
+    expect(getEditorCopy('zh').shortcutsTitle).toBe('键盘快捷键');
+    expect(getEditorCopy('ko').inspEffects).toBe('효과');
+    expect(getEditorCopy('ru').ebSettings).toBe('Настройки EcoBot');
+    expect(getEditorCopy('en').inspTabDesign).toBe('Design');
+  });
+
+  it('registers complete Prototype, EcoMotion, Paint, EcoFlow preview, and EcoBot panel strings for all six languages', () => {
+    const expectedIds: AppLanguage[] = ['en', 'fa', 'ar', 'zh', 'ko', 'ru'];
+    const enKeys = Object.keys(PANELS_COPY.en);
+    for (const id of expectedIds) {
+      const copy = getPanelsCopy(id);
+      expect(Object.keys(copy)).toEqual(enKeys);
+      for (const [key, value] of Object.entries(copy)) {
+        expect(typeof value, `${id}.panels.${key}`).toBe('string');
+        expect((value as string).trim().length, `${id}.panels.${key}`).toBeGreaterThan(0);
+      }
+    }
+
+    expect(getPanelsCopy('en').ebKeySaved).toBe('Key saved');
+    expect(getPanelsCopy('fa').ppInteractions).toBe('تعامل‌ها');
+    expect(getPanelsCopy('fa').prRestart).toBe('شروع مجدد');
+    expect(getPanelsCopy('ar').geStiffness).toBe('الصلابة');
+    expect(getPanelsCopy('zh').exTitle).toContain('EcoMotion');
+    expect(getPanelsCopy('ko').pcSolid).toBe('단색');
+    expect(getPanelsCopy('ru').ebTestConn).toBe('Проверить');
   });
 });

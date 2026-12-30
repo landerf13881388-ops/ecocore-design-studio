@@ -25,6 +25,7 @@ import {
   writeToolbarDock,
   type ToolbarDock,
 } from './toolbar-dock';
+import { useEditorI18n } from './i18n-editor';
 
 interface ToolbarProps {
   readonly tool: Tool;
@@ -158,6 +159,25 @@ export function Toolbar({
   onDockChange,
   draggable = true,
 }: ToolbarProps) {
+  const { e } = useEditorI18n();
+  const localizedToolText = (id: Tool): { title: string; label: string } | null => {
+    switch (id) {
+      case 'select':
+        return { title: e.toolSelectTitle, label: e.toolSelectLabel };
+      case 'scale':
+        return { title: e.toolScaleTitle, label: e.toolScaleLabel };
+      case 'pan':
+        return { title: e.toolPanTitle, label: e.toolPanLabel };
+      case 'line':
+        return { title: e.toolLineTitle, label: e.toolLineLabel };
+      case 'pen':
+        return { title: e.toolPenTitle, label: e.toolPenLabel };
+      case 'text':
+        return { title: e.toolTextTitle, label: e.toolTextLabel };
+      default:
+        return null;
+    }
+  };
   const [internalDock, setInternalDock] = useState<ToolbarDock>(() => {
     const stored = readToolbarDock();
     if (controlledDock !== undefined) return controlledDock;
@@ -672,34 +692,39 @@ export function Toolbar({
     onInsertFramePreset?.(preset);
   };
 
-  const plainTool = ({ id, title, label, Icon }: (typeof TOOLS)[number]) => (
-    <button
-      key={id}
-      ref={(el) => {
-        if (el) buttonRefs.current.set(id, el);
-        else buttonRefs.current.delete(id);
-      }}
-      type="button"
-      className={tool === id ? 'canvas-tool is-active' : 'canvas-tool'}
-      onClick={() => {
-        cancelTimers();
-        cancelFrameTimers();
-        setShapesOpen(false);
-        setFrameOpen(false);
-        onToolChange(id);
-      }}
-      title={title}
-      aria-label={label}
-      aria-pressed={tool === id}
-    >
-      <Icon size={16} />
-    </button>
-  );
+  const plainTool = ({ id, title, label, Icon }: (typeof TOOLS)[number]) => {
+    const loc = localizedToolText(id);
+    const resolvedTitle = loc?.title ?? title;
+    const resolvedLabel = loc?.label ?? label;
+    return (
+      <button
+        key={id}
+        ref={(el) => {
+          if (el) buttonRefs.current.set(id, el);
+          else buttonRefs.current.delete(id);
+        }}
+        type="button"
+        className={tool === id ? 'canvas-tool is-active' : 'canvas-tool'}
+        onClick={() => {
+          cancelTimers();
+          cancelFrameTimers();
+          setShapesOpen(false);
+          setFrameOpen(false);
+          onToolChange(id);
+        }}
+        title={resolvedTitle}
+        aria-label={resolvedLabel}
+        aria-pressed={tool === id}
+      >
+        <Icon size={16} />
+      </button>
+    );
+  };
 
   const shapesActive = tool === 'shape';
   const frameActive = tool === 'frame';
   const currentDef = SHAPE_DEFS.find((def) => def.kind === shapeKind);
-  const shapesTitle = `Shapes — ${currentDef?.title ?? 'Shape'}`;
+  const shapesTitle = `${e.toolShapesShort} — ${currentDef?.title ?? 'Shape'}`;
 
   const isVertical = orientation === 'vertical';
 
@@ -708,7 +733,7 @@ export function Toolbar({
       ref={shapesFlyoutRef}
       className={`shapes-flyout is-portaled${isVertical ? ' is-vertical' : ''}`}
       role="menu"
-      aria-label="Shapes"
+      aria-label={e.toolShapesShort}
       data-testid="shapes-flyout"
       style={{ left: `${shapesPos.left}px`, top: `${shapesPos.top}px` }}
       onPointerEnter={cancelTimers}
@@ -801,7 +826,7 @@ export function Toolbar({
         className={toolbarClassName}
         role="toolbar"
         aria-orientation={orientation}
-        aria-label="Canvas tools"
+        aria-label={e.canvasTools}
         data-toolbar-dock={dock}
       >
         {thumb ? (
@@ -850,8 +875,8 @@ export function Toolbar({
           title={shapesTitle}
           aria-label={
             shapesActive
-              ? `Shapes tool (${currentDef?.title ?? 'shape'}) — active`
-              : `Shapes tool (${currentDef?.title ?? 'shape'})`
+              ? `${e.toolShapesLabel} (${currentDef?.title ?? 'shape'})`
+              : `${e.toolShapesLabel} (${currentDef?.title ?? 'shape'})`
           }
           aria-pressed={shapesActive}
           aria-haspopup="menu"
@@ -912,8 +937,8 @@ export function Toolbar({
               onToolChange('frame');
             }
           }}
-          title="Frame (F)"
-          aria-label="Frame tool"
+          title={e.toolFrameTitle}
+          aria-label={e.toolFrameLabel}
           aria-pressed={frameActive}
           aria-haspopup={onInsertFramePreset !== undefined ? 'menu' : undefined}
           aria-expanded={onInsertFramePreset !== undefined ? frameOpen : undefined}
@@ -937,8 +962,8 @@ export function Toolbar({
           type="button"
           className="toolbar-drag-handle"
           data-testid="toolbar-drag-handle"
-          aria-label="Move toolbar to top, bottom, left, or right edge"
-          title="Drag to dock toolbar (Top, Bottom, Left, Right)"
+          aria-label={e.toolDragAria}
+          title={e.toolDragTitle}
           onPointerDown={onHandlePointerDown}
         >
           <span className="toolbar-drag-glow" aria-hidden="true" />

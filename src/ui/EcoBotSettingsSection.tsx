@@ -27,6 +27,8 @@ import {
   type EcoBotProviderConnection,
   type EcoBotServerHealth,
 } from './ecobot-settings';
+import { useEditorI18n } from './i18n-editor';
+import { usePanelsI18n } from './i18n-panels';
 
 function ChevronDownGlyph({ open }: { readonly open: boolean }) {
   return (
@@ -60,6 +62,7 @@ interface ProviderDropdownProps {
 
 /** Custom-styled Studio dropdown (replaces native OS/browser <select>). */
 function StudioProviderDropdown({ value, onChange, serverHealth }: ProviderDropdownProps) {
+  const { p } = usePanelsI18n();
   const [open, setOpen] = useState(false);
   const [openUpward, setOpenUpward] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -140,7 +143,7 @@ function StudioProviderDropdown({ value, onChange, serverHealth }: ProviderDropd
                   <span className="studio-dropdown-option-hint">{preset.hint}</span>
                 </div>
                 {serverReady ? (
-                  <span className="studio-dropdown-option-meta">Default ready</span>
+                  <span className="studio-dropdown-option-meta">{p.ebDefaultReady}</span>
                 ) : null}
               </button>
             );
@@ -152,6 +155,8 @@ function StudioProviderDropdown({ value, onChange, serverHealth }: ProviderDropd
 }
 
 export function EcoBotSettingsSection() {
+  const { e } = useEditorI18n();
+  const { p } = usePanelsI18n();
   const [ecoBotConfig, updateEcoBot] = useEcoBotConfig();
   const connections = useEcoBotConnections();
   const [, setKeyVersion] = useState(0);
@@ -359,26 +364,25 @@ export function EcoBotSettingsSection() {
       {/* Group 1: Agent Mode Activation */}
       <section className="settings-group" aria-labelledby="settings-ecobot-title">
         <h3 className="settings-group-title" id="settings-ecobot-title">
-          EcoBot Agent Mode
+          {e.ebAgentTitle}
         </h3>
         <p className="settings-group-hint">
-          Connect one or more AI providers to drive Design, EcoMotion, EcoFlow, and Present. Off by
-          default.
+          {e.ebAgentHint}
         </p>
 
         <div className="settings-control-list">
           <div className="settings-row">
             <div className="settings-row-copy">
-              <span className="settings-row-label">Enable Agent Mode</span>
+              <span className="settings-row-label">{e.ebEnableLabel}</span>
               <span className="settings-row-desc">
-                Shows the docked EcoBot panel and enables autonomous workspace tools.
+                {e.ebEnableDesc}
               </span>
             </div>
             <button
               type="button"
               role="switch"
               aria-checked={ecoBotConfig.enabled}
-              aria-label="Enable EcoBot Agent Mode"
+              aria-label={e.ebEnableLabel}
               data-testid="ecobot-enabled-switch"
               className={`settings-toggle${ecoBotConfig.enabled ? ' is-on' : ''}`}
               onClick={() => updateEcoBot({ enabled: !ecoBotConfig.enabled })}
@@ -394,11 +398,10 @@ export function EcoBotSettingsSection() {
         <div className="ecobot-section-head">
           <div>
             <h3 className="settings-group-title" id="settings-ecobot-providers-title">
-              Providers &amp; API Keys
+              {e.ebProvidersTitle}
             </h3>
             <p className="settings-group-hint">
-              Add multiple platforms and switch models freely inside the chat panel. Keys stay
-              saved locally in this browser across reloads.
+              {e.ebProvidersHint}
             </p>
           </div>
           <button
@@ -407,11 +410,11 @@ export function EcoBotSettingsSection() {
             data-testid="ecobot-add-provider-btn"
             onClick={handleStartAddProvider}
           >
-            + Add provider
+            {e.ebAddProvider}
           </button>
         </div>
 
-        <div className="ecobot-provider-list" role="list" aria-label="Connected AI providers">
+        <div className="ecobot-provider-list" role="list" aria-label={e.ebProvidersTitle}>
           {connections.map((conn) => {
             const preset = getEcoBotProviderPreset(conn.provider);
             const isActive = conn.id === activeConnection.id;
@@ -421,12 +424,12 @@ export function EcoBotSettingsSection() {
             const hasServerKey =
               conn.provider === 'gemini' && serverHealth?.providers?.gemini?.configured === true;
             const statusSummary = isLocalConn
-              ? 'Local · No key needed'
+              ? e.ebLocalNoKey
               : hasSavedKey
-                ? 'Key saved'
+                ? p.ebKeySaved
                 : hasServerKey
-                  ? 'Server default ready'
-                  : 'Needs API key';
+                  ? p.ebServerReady
+                  : p.ebNeedsKey;
 
             return (
               <div
@@ -454,7 +457,7 @@ export function EcoBotSettingsSection() {
                 </button>
                 <div className="ecobot-provider-item-actions">
                   {isActive ? (
-                    <span className="ecobot-provider-active-text">Active</span>
+                    <span className="ecobot-provider-active-text">{e.ebActive}</span>
                   ) : (
                     <button
                       type="button"
@@ -466,21 +469,21 @@ export function EcoBotSettingsSection() {
                         setSelectedConnId(conn.id);
                       }}
                     >
-                      Use
+                      {p.ebUse}
                     </button>
                   )}
                   {connections.length > 1 ? (
                     <button
                       type="button"
                       className="settings-secret-btn is-danger"
-                      aria-label={`Remove ${conn.label}`}
+                      aria-label={`${p.ebRemove} ${conn.label}`}
                       data-testid={`ecobot-remove-${conn.id}`}
                       onClick={() => {
                         removeEcoBotConnection(conn.id);
                         setAddingNew(false);
                       }}
                     >
-                      Remove
+                      {p.ebRemove}
                     </button>
                   ) : null}
                 </div>
@@ -493,7 +496,7 @@ export function EcoBotSettingsSection() {
         <div className="ecobot-provider-editor" data-testid="ecobot-provider-editor">
           <div className="ecobot-editor-header">
             <span className="ecobot-editor-title">
-              {addingNew ? 'New Provider Connection' : `Configure ${editingConn.label}`}
+              {addingNew ? p.ebNewConnection : `${p.ebConfigure} ${editingConn.label}`}
             </span>
             {addingNew ? (
               <button
@@ -504,14 +507,14 @@ export function EcoBotSettingsSection() {
                   setTestResult(null);
                 }}
               >
-                Cancel
+                {p.ebCancel}
               </button>
             ) : null}
           </div>
 
           <div className="ecobot-form-grid">
             <div className="ecobot-form-field">
-              <label className="ecobot-field-label">Platform</label>
+              <label className="ecobot-field-label">{e.ebPlatform}</label>
               <StudioProviderDropdown
                 value={addingNew ? newProvider : editingConn.provider}
                 serverHealth={serverHealth}
@@ -537,7 +540,7 @@ export function EcoBotSettingsSection() {
 
             <div className="ecobot-form-field">
               <label className="ecobot-field-label" htmlFor="ecobot-conn-label">
-                Connection Name
+                {p.ebConnName}
               </label>
               <input
                 id="ecobot-conn-label"
@@ -562,7 +565,7 @@ export function EcoBotSettingsSection() {
 
             <div className="ecobot-form-field ecobot-form-span-2">
               <label className="ecobot-field-label" htmlFor="ecobot-api-key">
-                API Key
+                {p.ebApiKey}
               </label>
               <div className="settings-secret-wrap ecobot-secret-full">
                 <input
@@ -592,7 +595,7 @@ export function EcoBotSettingsSection() {
                   data-testid="ecobot-api-key-toggle"
                   onClick={() => setShowApiKey((prev) => !prev)}
                 >
-                  {showApiKey ? 'Hide' : 'Show'}
+                  {showApiKey ? p.ebHide : p.ebShow}
                 </button>
                 {(addingNew ? newApiKey : apiKeyDraft).length > 0 ? (
                   <button
@@ -609,7 +612,7 @@ export function EcoBotSettingsSection() {
                       }
                     }}
                   >
-                    Clear
+                    {p.ebClear}
                   </button>
                 ) : null}
               </div>
@@ -629,7 +632,7 @@ export function EcoBotSettingsSection() {
             {showBaseUrlField ? (
               <div className="ecobot-form-field ecobot-form-span-2">
                 <label className="ecobot-field-label" htmlFor="ecobot-base-url">
-                  {isCurrentFormLocal ? 'Local Server URL' : 'Base URL'}
+                  {isCurrentFormLocal ? p.ebLocalServerUrl : p.ebBaseUrl}
                 </label>
                 <input
                   id="ecobot-base-url"
@@ -666,7 +669,7 @@ export function EcoBotSettingsSection() {
 
             <div className="ecobot-form-field ecobot-form-span-2">
               <label className="ecobot-field-label" htmlFor="ecobot-model-id">
-                Default Model ID
+                {p.ebDefaultModelId}
               </label>
               <input
                 id="ecobot-model-id"
@@ -689,7 +692,7 @@ export function EcoBotSettingsSection() {
                 }}
               />
               {activeProviderPreset.suggestedModels.length > 0 ? (
-                <div className="settings-model-presets" role="group" aria-label="Suggested models">
+                <div className="settings-model-presets" role="group" aria-label={p.ebSuggestedModels}>
                   {activeProviderPreset.suggestedModels.slice(0, 5).map((preset) => {
                     const currentVal = addingNew ? newModel : modelDraft;
                     return (
@@ -725,7 +728,7 @@ export function EcoBotSettingsSection() {
               data-testid="ecobot-health-status"
             >
               {testLoading
-                ? 'Testing connection…'
+                ? p.ebTestingConn
                 : testResult !== null
                   ? testResult.message
                   : activeProviderPreset.hint}
@@ -738,7 +741,7 @@ export function EcoBotSettingsSection() {
                 disabled={testLoading}
                 onClick={() => void handleTestActiveForm()}
               >
-                {testLoading ? 'Testing…' : 'Test connection'}
+                {testLoading ? p.ebTesting : p.ebTestConn}
               </button>
               {addingNew ? (
                 <button
@@ -747,7 +750,7 @@ export function EcoBotSettingsSection() {
                   data-testid="ecobot-save-provider-btn"
                   onClick={handleSaveNewProvider}
                 >
-                  Save &amp; Connect
+                  {p.ebSaveConnect}
                 </button>
               ) : null}
             </div>
@@ -758,26 +761,26 @@ export function EcoBotSettingsSection() {
       {/* Group 3: Safety & Behavior */}
       <section className="settings-group" aria-labelledby="settings-ecobot-behavior-title">
         <h3 className="settings-group-title" id="settings-ecobot-behavior-title">
-          Safety &amp; Behavior
+          {e.ebSafetyTitle}
         </h3>
         <p className="settings-group-hint">
-          Control destructive action confirmations, step limits, and visual self-review.
+          {e.ebSafetyHint}
         </p>
 
         <div className="settings-control-list">
           <div className="settings-row">
             <div className="settings-row-copy">
-              <span className="settings-row-label">Safety &amp; Autonomy</span>
+              <span className="settings-row-label">{e.ebAutonomyLabel}</span>
               <span className="settings-row-desc">
-                Ask before large deletions, keep strictly read-only, or allow full edits.
+                {e.ebAutonomyDesc}
               </span>
             </div>
-            <div className="settings-seg" role="radiogroup" aria-label="EcoBot autonomy mode">
+            <div className="settings-seg" role="radiogroup" aria-label={e.ebAutonomyLabel}>
               {(
                 [
-                  ['confirm-destructive', 'Confirm'],
-                  ['read-only', 'Read-only'],
-                  ['full', 'Full'],
+                  ['confirm-destructive', e.ebAutonomyConfirm],
+                  ['read-only', e.ebAutonomyReadOnly],
+                  ['full', e.ebAutonomyFull],
                 ] as readonly [EcoBotAutonomyMode, string][]
               ).map(([value, label]) => (
                 <button
@@ -797,12 +800,12 @@ export function EcoBotSettingsSection() {
 
           <div className="settings-row">
             <div className="settings-row-copy">
-              <span className="settings-row-label">Step Limit per Turn</span>
+              <span className="settings-row-label">{e.ebStepLimitLabel}</span>
               <span className="settings-row-desc">
-                Maximum consecutive tool steps EcoBot can run before pausing.
+                {e.ebStepLimitDesc}
               </span>
             </div>
-            <div className="settings-seg" role="radiogroup" aria-label="EcoBot step limit">
+            <div className="settings-seg" role="radiogroup" aria-label={e.ebStepLimitLabel}>
               {([24, 48, 80, 120] as const).map((limit) => (
                 <button
                   key={limit}
@@ -821,16 +824,16 @@ export function EcoBotSettingsSection() {
 
           <div className="settings-row">
             <div className="settings-row-copy">
-              <span className="settings-row-label">Auto Visual Review</span>
+              <span className="settings-row-label">{e.ebVisualReviewLabel}</span>
               <span className="settings-row-desc">
-                Allow EcoBot to capture artboard snapshots to verify layout spacing and contrast.
+                {e.ebVisualReviewDesc}
               </span>
             </div>
             <button
               type="button"
               role="switch"
               aria-checked={ecoBotConfig.autoVisualReview ?? true}
-              aria-label="Auto Visual Review"
+              aria-label={e.ebVisualReviewLabel}
               data-testid="ecobot-visual-review-switch"
               className={`settings-toggle${(ecoBotConfig.autoVisualReview ?? true) ? ' is-on' : ''}`}
               onClick={() =>
@@ -852,7 +855,7 @@ export function EcoBotSettingsSection() {
               setTestResult(null);
             }}
           >
-            Reset EcoBot settings
+            {e.ebResetSettings}
           </button>
         </div>
       </section>

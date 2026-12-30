@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePanelsI18n } from './i18n-panels';
 import type {
   ActiveVariantTransition,
   DocumentStore,
@@ -482,6 +483,7 @@ export function PrototypePlayer({
   initialArtboardId = null,
   onClose,
 }: PrototypePlayerProps) {
+  const { p } = usePanelsI18n();
   const doc = useDocumentForPanel(store);
   const docSettings = useMemo(
     () => normalizePrototypeSettings(doc.prototypeSettings),
@@ -3241,7 +3243,7 @@ export function PrototypePlayer({
       data-active-artboard={playerState.currentFrameId ?? ''}
       role="dialog"
       aria-modal="true"
-      aria-label="Prototype presentation player"
+      aria-label={p.prPlayerAria}
       data-testid="prototype-player"
     >
       <header className="proto-player-bar">
@@ -3253,7 +3255,7 @@ export function PrototypePlayer({
           {flows.length > 0 ? (
             <select
               className="select proto-player-flow-select"
-              aria-label="Active prototype flow"
+              aria-label={p.prActiveFlow}
               value={activeFlow?.id ?? ''}
               onChange={(event) => {
                 handleSelectFlow(event.target.value);
@@ -3285,22 +3287,22 @@ export function PrototypePlayer({
             <button
               type="button"
               className="proto-player-btn"
-              aria-label="Back"
-              title="Back (Backspace)"
+              aria-label={p.prBack}
+              title={p.prBackTitle}
               disabled={playerState.history.length === 0 && playerState.overlays.length === 0}
               onClick={handleBack}
             >
               <ArrowLeftIcon size={13} />
-              <span>Back</span>
+              <span>{p.prBack}</span>
             </button>
           ) : null}
           {hasFrameMotion ? (
             <button
               type="button"
               className={`proto-player-btn${motionPaused ? ' is-active' : ''}`}
-              aria-label={motionPaused ? 'Resume animation' : 'Pause animation'}
+              aria-label={motionPaused ? p.prResumeAnim : p.prPauseAnim}
               aria-pressed={motionPaused}
-              title={motionPaused ? 'Resume animation (Space)' : 'Pause animation (Space)'}
+              title={motionPaused ? `${p.prResumeAnim} (Space)` : `${p.prPauseAnim} (Space)`}
               data-testid="proto-player-pause"
               onClick={handleToggleMotionPause}
             >
@@ -3311,20 +3313,20 @@ export function PrototypePlayer({
           <button
             type="button"
             className="proto-player-btn"
-            aria-label="Restart flow"
-            title="Restart flow (R)"
+            aria-label={p.prRestart}
+            title={p.prRestartTitle}
             onClick={handleRestart}
           >
             <RestartIcon size={13} />
-            <span>Restart</span>
+            <span>{p.prRestart}</span>
           </button>
           {allFrames.length > 1 && currentFrameIndex >= 0 ? (
-            <div className="proto-stepper" aria-label="Screen stepper">
+            <div className="proto-stepper" aria-label={p.prStepperAria}>
               <button
                 type="button"
                 className="proto-stepper-btn"
-                aria-label="Previous screen"
-                title="Previous screen"
+                aria-label={p.prPrevScreen}
+                title={p.prPrevScreen}
                 onClick={() => handleStepFrame(-1)}
               >
                 ‹
@@ -3335,8 +3337,8 @@ export function PrototypePlayer({
               <button
                 type="button"
                 className="proto-stepper-btn"
-                aria-label="Next screen"
-                title="Next screen (ArrowRight)"
+                aria-label={p.prNextScreen}
+                title={`${p.prNextScreen} (ArrowRight)`}
                 onClick={() => handleStepFrame(1)}
               >
                 ›
@@ -3359,7 +3361,7 @@ export function PrototypePlayer({
               setDeviceId(nextId as PrototypeDeviceId);
             }}
           />
-          <div className="proto-scale-group" role="group" aria-label="Scale mode">
+          <div className="proto-scale-group" role="group" aria-label={p.prScaleMode}>
             {(['fit-width', 'fit', 'actual', 'fill'] as const).map((mode) => (
               <button
                 key={mode}
@@ -3388,8 +3390,8 @@ export function PrototypePlayer({
           <button
             type="button"
             className="proto-player-btn"
-            aria-label="Stage background"
-            title="Switch stage background (Dark / Slate / Light)"
+            aria-label={p.prStageBg}
+            title={p.prStageBgTitle}
             onClick={handleCycleStageBg}
           >
             {stageBg === 'dark' ? 'Stage: Dark' : stageBg === 'charcoal' ? 'Stage: Slate' : 'Stage: Light'}
@@ -3397,8 +3399,8 @@ export function PrototypePlayer({
           <button
             type="button"
             className={`proto-player-btn${isFullscreen ? ' is-active' : ''}`}
-            aria-label="Toggle fullscreen"
-            title="Toggle fullscreen"
+            aria-label={p.prFullscreen}
+            title={p.prFullscreen}
             onClick={handleToggleFullscreen}
           >
             {isFullscreen ? 'Exit Full' : 'Fullscreen'}
@@ -3406,11 +3408,11 @@ export function PrototypePlayer({
           <button
             type="button"
             className="proto-player-close"
-            aria-label="Close presentation"
-            title="Close (Esc)"
+            aria-label={p.prClose}
+            title={p.prCloseTitle}
             onClick={onClose}
           >
-            Close
+            {p.exClose}
           </button>
         </div>
       </header>
@@ -3418,7 +3420,7 @@ export function PrototypePlayer({
       <div className="proto-player-stage" ref={stageHostRef}>
         {currentFrame === undefined ? (
           <div className="proto-player-empty">
-            <p>No artboard or frame available to present.</p>
+            <p>{p.prEmptyHint}</p>
           </div>
         ) : (
           <div

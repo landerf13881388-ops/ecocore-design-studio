@@ -135,6 +135,7 @@ import { useDocumentForPanel } from './useDocument';
 import { PanelCollapseIcon } from './EcoMotionIcons';
 import { PrototypePanel } from './PrototypePanel';
 import { FRAME_PRESET_GROUPS, type FramePreset } from './frame-presets';
+import { useEditorI18n, type EditorCopy } from './i18n-editor';
 import type { Tool } from './tool';
 
 export type InspectorTab = 'design' | 'layout' | 'prototype';
@@ -445,6 +446,30 @@ const BOOLEAN_ACTIONS: readonly {
   { id: 'boolean.exclude', label: 'Exclude' },
 ];
 
+function localizedAlignLabel(ed: EditorCopy, op: AlignmentOperation, fallback: string): string {
+  switch (op) {
+    case 'align-left': return ed.inspAlignLeft;
+    case 'align-horizontal-center': return ed.inspAlignHCenter;
+    case 'align-right': return ed.inspAlignRight;
+    case 'align-top': return ed.inspAlignTop;
+    case 'align-vertical-center': return ed.inspAlignVCenter;
+    case 'align-bottom': return ed.inspAlignBottom;
+    case 'distribute-horizontal': return ed.inspDistH;
+    case 'distribute-vertical': return ed.inspDistV;
+    default: return fallback;
+  }
+}
+
+function localizedBooleanLabel(ed: EditorCopy, id: BooleanCommandId, fallback: string): string {
+  switch (id) {
+    case 'boolean.union': return ed.inspBoolUnion;
+    case 'boolean.subtract': return ed.inspBoolSubtract;
+    case 'boolean.intersect': return ed.inspBoolIntersect;
+    case 'boolean.exclude': return ed.inspBoolExclude;
+    default: return fallback;
+  }
+}
+
 /**
  * Batches a burst of paint edits into one undo entry. Native colour pickers
  * and typed numbers fire a stream of changes; opening the transaction on the
@@ -615,6 +640,7 @@ function VariableBindingField({
   readonly onCreate?: (name: string) => string | null;
   readonly onValueChange?: (id: string, value: VariablePrimitive) => void;
 }) {
+  const { e: ed } = useEditorI18n();
   const [creating, setCreating] = useState(false);
   const [draftName, setDraftName] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
@@ -664,7 +690,7 @@ function VariableBindingField({
         value={value ?? ''}
         onChange={(event) => onChange(event.target.value === '' ? null : event.target.value)}
       >
-        <option value="">None</option>
+        <option value="">{ed.inspNone}</option>
         {options.map((variable) => (
           <option key={variable.id} value={variable.id}>
             {variable.name}
@@ -893,10 +919,11 @@ function InspectorTabs({
   readonly onChange: (next: InspectorTab) => void;
   readonly onCollapse?: (() => void) | undefined;
 }) {
+  const { e: ed } = useEditorI18n();
   return (
     <header className="inspector-top">
-      <h2 className="sr-only">Inspector</h2>
-      <nav className="inspector-tabs" role="tablist" aria-label="Inspector sections">
+      <h2 className="sr-only">{ed.inspTitle}</h2>
+      <nav className="inspector-tabs" role="tablist" aria-label={ed.inspSections}>
         <button
           type="button"
           role="tab"
@@ -904,7 +931,7 @@ function InspectorTabs({
           className={`inspector-tab${active === 'design' ? ' is-active' : ''}`}
           onClick={() => onChange('design')}
         >
-          Design
+          {ed.inspTabDesign}
         </button>
         <button
           type="button"
@@ -913,8 +940,8 @@ function InspectorTabs({
           className={`inspector-tab${active === 'prototype' ? ' is-active' : ''}`}
           onClick={() => onChange('prototype')}
         >
-          Prototype
-          {hasPrototypeSignal ? <span className="inspector-tab-signal" aria-label="Prototype interactions active" /> : null}
+          {ed.inspTabPrototype}
+          {hasPrototypeSignal ? <span className="inspector-tab-signal" aria-label={ed.inspProtoActive} /> : null}
         </button>
       </nav>
       <div className="inspector-top-end">
@@ -923,8 +950,8 @@ function InspectorTabs({
           <button
             type="button"
             className="em-panel-collapse-btn"
-            aria-label="Collapse Inspector"
-            title="Collapse Inspector"
+            aria-label={ed.inspCollapse}
+            title={ed.inspCollapse}
             data-testid="design-right-collapse-btn"
             onClick={onCollapse}
           >
@@ -964,6 +991,7 @@ function InspectorBase({
   onOpenEcoFlow,
   onCollapse,
 }: InspectorProps) {
+  const { e: ed, dir: edDir } = useEditorI18n();
   const doc = useDocumentForPanel(store);
   // v64: unified Design | Prototype tab model (Figma architecture). Any legacy
   // 'layout' tab value normalizes cleanly to 'design' so Layout, Sizing, Auto
@@ -1605,19 +1633,22 @@ function InspectorBase({
           })() ? (
           <section className="insp-section insp-align-section inspector-design-only">
             <div className="align-strip align-strip-multi" role="group" aria-label="Align and distribute">
-              {ALIGN_ACTIONS.map(({ operation, label, kind }) => (
+              {ALIGN_ACTIONS.map(({ operation, label, kind }) => {
+                const locLabel = localizedAlignLabel(ed, operation, label);
+                return (
                 <button
                   key={operation}
                   type="button"
                   className="align-icon-btn"
-                  aria-label={label}
-                  title={label}
+                  aria-label={locLabel}
+                  title={locLabel}
                   disabled={!canPlanAlignment(doc.nodes, selection, operation)}
                   onClick={() => onAlign(operation)}
                 >
                   <AlignIcon kind={kind} size={15} />
                 </button>
-              ))}
+                );
+              })}
             </div>
             {onSetSpacing === undefined || !canPlanAlignmentSpacing(doc.nodes, selection) ? null : (
               <div className="align-spacing">
@@ -1648,7 +1679,7 @@ function InspectorBase({
           ) : null}
           {multiBounds === null ? null : (
             <section className="insp-section inspector-design-only">
-              <span className="insp-label">Layout</span>
+              <span className="insp-label">{ed.inspLayout}</span>
               {/* v53.2 (review B6): mirror the single-selection "lying field"
                   fix — when every selected root is an in-flow Auto Layout
                   child, typed X/Y values are re-flowed away instantly, so the
@@ -1737,8 +1768,8 @@ function InspectorBase({
                         <button
                           type="button"
                           className="insp-flip-btn"
-                          aria-label="Flip horizontal"
-                          title="Flip horizontal (Shift+H)"
+                          aria-label={ed.inspFlipH}
+                          title={`${ed.inspFlipH} (Shift+H)`}
                           onClick={() => onFlip('horizontal')}
                         >
                           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -1750,8 +1781,8 @@ function InspectorBase({
                         <button
                           type="button"
                           className="insp-flip-btn"
-                          aria-label="Flip vertical"
-                          title="Flip vertical (Shift+V)"
+                          aria-label={ed.inspFlipV}
+                          title={`${ed.inspFlipV} (Shift+V)`}
                           onClick={() => onFlip('vertical')}
                         >
                           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -1769,7 +1800,7 @@ function InspectorBase({
           )}
           <section className="insp-section autolayout-multi-section inspector-design-only">
             <div className="insp-row">
-              <span className="insp-label">Auto Layout</span>
+              <span className="insp-label">{ed.inspAutoLayout}</span>
               <span className="insp-meta-kbd">Shift+A</span>
             </div>
             <div className="seg" role="group" aria-label="Wrap selection in Auto Layout">
@@ -1862,7 +1893,7 @@ function InspectorBase({
             };
             return (
               <section className="insp-section constraints-section inspector-design-only">
-                <span className="insp-label">Constraints</span>
+                <span className="insp-label">{ed.inspConstraints}</span>
                 <div className="constraints-layout">
                   <ConstraintsPinBox
                     horizontal={commonH}
@@ -1884,12 +1915,12 @@ function InspectorBase({
                           }
                         }}
                       >
-                        {commonH === null ? <option value="__mixed__">Mixed</option> : null}
-                        <option value="left">Left</option>
-                        <option value="right">Right</option>
-                        <option value="left-right">Left and right</option>
-                        <option value="center">Center</option>
-                        <option value="scale">Scale</option>
+                        {commonH === null ? <option value="__mixed__">{ed.inspMixed}</option> : null}
+                        <option value="left">{ed.inspLeft}</option>
+                        <option value="right">{ed.inspRight}</option>
+                        <option value="left-right">{ed.inspLeftRight}</option>
+                        <option value="center">{ed.inspCenter}</option>
+                        <option value="scale">{ed.inspScale}</option>
                       </select>
                     </label>
                     <label className="text-control-label" htmlFor="insp-multi-constraint-v">
@@ -1905,12 +1936,12 @@ function InspectorBase({
                           }
                         }}
                       >
-                        {commonV === null ? <option value="__mixed__">Mixed</option> : null}
-                        <option value="top">Top</option>
-                        <option value="bottom">Bottom</option>
-                        <option value="top-bottom">Top and bottom</option>
-                        <option value="center">Center</option>
-                        <option value="scale">Scale</option>
+                        {commonV === null ? <option value="__mixed__">{ed.inspMixed}</option> : null}
+                        <option value="top">{ed.inspTop}</option>
+                        <option value="bottom">{ed.inspBottom}</option>
+                        <option value="top-bottom">{ed.inspTopBottom}</option>
+                        <option value="center">{ed.inspCenter}</option>
+                        <option value="scale">{ed.inspScale}</option>
                       </select>
                     </label>
                   </div>
@@ -1921,22 +1952,25 @@ function InspectorBase({
           {onBoolean === undefined ? null : (
             <section className="insp-section insp-boolean-section inspector-design-only">
               <div className="insp-row">
-                <span className="insp-label">Boolean</span>
+                <span className="insp-label">{ed.inspBoolean}</span>
               </div>
-              <div className="boolean-grid" role="group" aria-label="Boolean operations">
-                {BOOLEAN_ACTIONS.map(({ id, label }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className="boolean-btn"
-                    aria-label={`${label} selection`}
-                    title={`${label} selection`}
-                    disabled={!booleanEnabled}
-                    onClick={() => onBoolean(id)}
-                  >
-                    {label}
-                  </button>
-                ))}
+              <div className="boolean-grid" role="group" aria-label={ed.inspBooleanOps}>
+                {BOOLEAN_ACTIONS.map(({ id, label }) => {
+                  const locLabel = localizedBooleanLabel(ed, id, label);
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className="boolean-btn"
+                      aria-label={`${locLabel} selection`}
+                      title={`${locLabel} selection`}
+                      disabled={!booleanEnabled}
+                      onClick={() => onBoolean(id)}
+                    >
+                      {locLabel}
+                    </button>
+                  );
+                })}
               </div>
               {!booleanEnabled ? (
                 <span className="muted boolean-hint">Choose 2 or more Rect, Ellipse or Path layers.</span>
@@ -1944,13 +1978,13 @@ function InspectorBase({
             </section>
           )}
           <section className="insp-section inspector-design-only">
-            <span className="insp-label">Appearance</span>
+            <span className="insp-label">{ed.inspAppearance}</span>
             <div className="insp-grid">
-              <div className="insp-cell" title="Opacity">
+              <div className="insp-cell" title={ed.inspOpacity}>
                 <span className="insp-axis-icon"><OpacityIcon size={13} /></span>
                 <MixedNumberField
                   value={commonOpacity === null ? null : Math.round(commonOpacity * 100)}
-                  label="Opacity"
+                  label={ed.inspOpacity}
                   scrubLabel="Set opacity"
                   suffix="%"
                   min={0}
@@ -1960,11 +1994,11 @@ function InspectorBase({
                 />
               </div>
               {cornerIds.length === 0 ? null : (
-                <div className="insp-cell" title="Corner radius">
+                <div className="insp-cell" title={ed.inspCornerRadius}>
                   <span className="insp-axis-icon"><CornerRadiusIcon size={13} /></span>
                   <MixedNumberField
                     value={commonCornerRadius === null ? null : round(commonCornerRadius)}
-                    label="Corner radius"
+                    label={ed.inspCornerRadius}
                     scrubLabel="Change corner radius"
                     suffix="px"
                     min={0}
@@ -1991,14 +2025,14 @@ function InspectorBase({
           {fillEntries.length === 0 ? null : (
             <section className="insp-section inspector-design-only">
               <div className="insp-row">
-                <span className="insp-label">Fill</span>
+                <span className="insp-label">{ed.inspFill}</span>
                 <span className="insp-num">
                   {multiGradientMode
                     ? commonGradientOpacity === null
-                      ? 'Mixed'
+                      ? ed.inspMixed
                       : `${Math.round(commonGradientOpacity * 100)}%`
                     : commonFillOpacity === null
-                      ? 'Mixed'
+                      ? ed.inspMixed
                       : `${Math.round(commonFillOpacity * 100)}%`}
                 </span>
               </div>
@@ -2111,7 +2145,7 @@ function InspectorBase({
           {strokeEntries.length === 0 ? null : (
             <section className="insp-section inspector-design-only">
               <div className={`insp-row${strokedEntries.length === 0 ? ' is-empty-head' : ''}`}>
-                <span className="insp-label">Stroke</span>
+                <span className="insp-label">{ed.inspStroke}</span>
                 {strokedEntries.length === 0 ? (
                   <button
                     type="button"
@@ -2119,11 +2153,11 @@ function InspectorBase({
                     onClick={() => applyMultiStroke({})}
                   >
                     <PlusIcon size={12} />
-                    <span>Add stroke</span>
+                    <span>{ed.inspAddStroke}</span>
                   </button>
                 ) : (
                   <span className="insp-num">
-                    {commonStrokeWidth === null ? 'Mixed' : `${round(commonStrokeWidth)} px`}
+                    {commonStrokeWidth === null ? ed.inspMixed : `${round(commonStrokeWidth)} px`}
                   </span>
                 )}
               </div>
@@ -2238,14 +2272,14 @@ function InspectorBase({
               ))}
             </div>
           ) : (
-            <div className="panel-empty">
-              <p className="panel-empty-title">No layer selected</p>
-              <p className="muted">Click any object on the canvas, or Shift-click to select multiple layers.</p>
+            <div className="panel-empty" dir={edDir}>
+              <p className="panel-empty-title">{ed.inspNoLayer}</p>
+              <p className="muted">{ed.inspNoLayerHint}</p>
               <div className="panel-empty-keys" aria-hidden="true">
-                <span><kbd>V</kbd> Select</span>
-                <span><kbd>K</kbd> Scale</span>
-                <span><kbd>F</kbd> Frame</span>
-                <span><kbd>T</kbd> Text</span>
+                <span><kbd>V</kbd> {ed.inspKeySelect}</span>
+                <span><kbd>K</kbd> {ed.inspKeyScale}</span>
+                <span><kbd>F</kbd> {ed.inspKeyFrame}</span>
+                <span><kbd>T</kbd> {ed.inspKeyText}</span>
               </div>
             </div>
           )}
@@ -2732,7 +2766,7 @@ function InspectorBase({
             <input
               id="insp-name"
               className="insp-name-inline"
-              aria-label="Layer name"
+              aria-label={ed.inspLayerName}
               value={node.name}
               onChange={(event) => store.setName(node.id, event.target.value)}
             />
@@ -2741,8 +2775,8 @@ function InspectorBase({
                 type="button"
                 className={`insp-icon-btn${!node.visible ? ' is-toggled' : ''}`}
                 aria-pressed={node.visible}
-                aria-label="Toggle visibility"
-                title={node.visible ? 'Hide layer' : 'Show layer'}
+                aria-label={ed.inspToggleVis}
+                title={ed.inspToggleVis}
                 onClick={() => store.setVisible(node.id, !node.visible)}
               >
                 {node.visible ? <EyeIcon size={14} /> : <EyeOffIcon size={14} />}
@@ -2751,8 +2785,8 @@ function InspectorBase({
                 type="button"
                 className={`insp-icon-btn${node.locked ? ' is-toggled' : ''}`}
                 aria-pressed={node.locked}
-                aria-label="Toggle lock"
-                title={node.locked ? 'Unlock layer' : 'Lock layer'}
+                aria-label={ed.inspToggleLock}
+                title={ed.inspToggleLock}
                 onClick={() => store.setLocked(node.id, !node.locked)}
               >
                 {node.locked ? <LockIcon size={14} /> : <UnlockIcon size={14} />}
@@ -2760,8 +2794,8 @@ function InspectorBase({
               <button
                 type="button"
                 className="insp-icon-btn is-danger-hover"
-                aria-label="Delete layer"
-                title="Delete layer (Del)"
+                aria-label={ed.inspDeleteLayer}
+                title={`${ed.inspDeleteLayer} (Del)`}
                 onClick={() => onDelete([node.id])}
               >
                 <TrashIcon size={14} />
@@ -2781,18 +2815,21 @@ function InspectorBase({
         })() ? (
           <section className="insp-section insp-align-section inspector-design-only">
             <div className="align-strip align-strip-single" role="group" aria-label="Align in parent">
-              {ALIGN_ONLY_ACTIONS.map(({ operation, label, kind }) => (
+              {ALIGN_ONLY_ACTIONS.map(({ operation, label, kind }) => {
+                const locLabel = localizedAlignLabel(ed, operation, label);
+                return (
                 <button
                   key={operation}
                   type="button"
                   className="align-icon-btn"
-                  aria-label={`${label} in parent`}
-                  title={`${label} in parent`}
+                  aria-label={`${locLabel} in parent`}
+                  title={`${locLabel} in parent`}
                   onClick={() => onAlign(operation)}
                 >
                   <AlignIcon kind={kind} size={15} />
                 </button>
-              ))}
+                );
+              })}
             </div>
           </section>
         ) : null}
@@ -2800,7 +2837,7 @@ function InspectorBase({
         {instanceComponent !== undefined || component !== undefined ? (
           <section className="insp-section component-section inspector-design-only">
             <div className="insp-row">
-              <span className="insp-label">Component</span>
+              <span className="insp-label">{ed.inspComponent}</span>
               {instanceComponent === undefined && component === undefined ? null : (
                 <span className="badge">{instanceComponent === undefined ? 'Main' : 'Instance'}</span>
               )}
@@ -2903,7 +2940,7 @@ function InspectorBase({
         ) : null}
 
         <section className="insp-section inspector-design-only">
-          <span className="insp-label">Layout</span>
+          <span className="insp-label">{ed.inspLayout}</span>
           {(() => {
             const parentNode = node.parent === null ? undefined : doc.nodes[node.parent];
             const inAutoParent = isAutoLayoutFrame(parentNode);
@@ -3048,8 +3085,8 @@ function InspectorBase({
                       <button
                         type="button"
                         className="insp-flip-btn"
-                        aria-label="Flip horizontal"
-                        title="Flip horizontal (Shift+H)"
+                        aria-label={ed.inspFlipH}
+                        title={`${ed.inspFlipH} (Shift+H)`}
                         onClick={() => onFlip('horizontal')}
                       >
                         <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -3061,8 +3098,8 @@ function InspectorBase({
                       <button
                         type="button"
                         className="insp-flip-btn"
-                        aria-label="Flip vertical"
-                        title="Flip vertical (Shift+V)"
+                        aria-label={ed.inspFlipV}
+                        title={`${ed.inspFlipV} (Shift+V)`}
                         onClick={() => onFlip('vertical')}
                       >
                         <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -3756,7 +3793,7 @@ function InspectorBase({
           return (
           <section className="insp-section autolayout-section inspector-design-only">
             <div className="insp-row">
-              <span className="insp-label">Auto Layout</span>
+              <span className="insp-label">{ed.inspAutoLayout}</span>
               {isAutoLayoutFrame(node) ? (
                 <button
                   type="button"
@@ -4473,7 +4510,7 @@ function InspectorBase({
           return (
             <section className="insp-section autolayout-wrap-single-section inspector-design-only">
               <div className="insp-row">
-                <span className="insp-label">Auto Layout</span>
+                <span className="insp-label">{ed.inspAutoLayout}</span>
                 <span className="insp-meta-kbd">Shift+A</span>
               </div>
               <div className="seg" role="group" aria-label="Convert to Auto Layout container">
@@ -4509,7 +4546,7 @@ function InspectorBase({
           const c = effectiveConstraints(node);
           return (
             <section className="insp-section constraints-section inspector-design-only">
-              <span className="insp-label">Constraints</span>
+              <span className="insp-label">{ed.inspConstraints}</span>
               <div className="constraints-layout">
                 <ConstraintsPinBox
                   horizontal={c.horizontal}
@@ -4550,11 +4587,11 @@ function InspectorBase({
                         )
                       }
                     >
-                      <option value="left">Left</option>
-                      <option value="right">Right</option>
-                      <option value="left-right">Left and right</option>
-                      <option value="center">Center</option>
-                      <option value="scale">Scale</option>
+                      <option value="left">{ed.inspLeft}</option>
+                      <option value="right">{ed.inspRight}</option>
+                      <option value="left-right">{ed.inspLeftRight}</option>
+                      <option value="center">{ed.inspCenter}</option>
+                      <option value="scale">{ed.inspScale}</option>
                     </select>
                   </label>
                   <label className="text-control-label" htmlFor="insp-constraint-v">
@@ -4577,11 +4614,11 @@ function InspectorBase({
                         )
                       }
                     >
-                      <option value="top">Top</option>
-                      <option value="bottom">Bottom</option>
-                      <option value="top-bottom">Top and bottom</option>
-                      <option value="center">Center</option>
-                      <option value="scale">Scale</option>
+                      <option value="top">{ed.inspTop}</option>
+                      <option value="bottom">{ed.inspBottom}</option>
+                      <option value="top-bottom">{ed.inspTopBottom}</option>
+                      <option value="center">{ed.inspCenter}</option>
+                      <option value="scale">{ed.inspScale}</option>
                     </select>
                   </label>
                 </div>
@@ -4592,7 +4629,7 @@ function InspectorBase({
 
         <section className="insp-section inspector-design-only">
           <div className="insp-row">
-            <span className="insp-label">Appearance</span>
+            <span className="insp-label">{ed.inspAppearance}</span>
             {showCornerRadius ? (
               <button
                 type="button"
@@ -4740,7 +4777,7 @@ function InspectorBase({
         {node.type === 'path' && node.shapeKind !== undefined ? (
           <section className="insp-section vector-section inspector-design-only">
             <div className="insp-row">
-              <span className="insp-label">Shape</span>
+              <span className="insp-label">{ed.inspShape}</span>
               <span className="insp-num">{shapeDef(node.shapeKind).title}</span>
             </div>
             <span className="muted">Double-click on canvas to edit vector points.</span>
@@ -4748,7 +4785,7 @@ function InspectorBase({
         ) : node.type === 'path' ? (
           <section className="insp-section vector-section inspector-design-only">
             <div className="insp-row">
-              <span className="insp-label">Vector path</span>
+              <span className="insp-label">{ed.inspVectorPath}</span>
               <span className="insp-num">
                 {node.points.length} {node.points.length === 1 ? 'point' : 'points'}
               </span>
@@ -4767,7 +4804,7 @@ function InspectorBase({
         {node.type === 'image' ? (
           <section className="insp-section image-section inspector-design-only">
             <div className="insp-row">
-              <span className="insp-label">Image</span>
+              <span className="insp-label">{ed.inspImage}</span>
               <span className="insp-num">
                 {node.assetId !== undefined
                   ? store.assetStore.has(node.assetId)
@@ -4797,7 +4834,7 @@ function InspectorBase({
 
         {node.type === 'text' ? (
           <section className="insp-section typography-section inspector-design-only">
-            <span className="insp-label">Typography</span>
+            <span className="insp-label">{ed.inspTypography}</span>
             <select
               id="insp-font-family"
               className="insp-select"
@@ -5109,7 +5146,7 @@ function InspectorBase({
         {showFill ? (
           <section className="insp-section inspector-design-only">
             <div className={`insp-row${fill === null ? ' is-empty-head' : ''}`}>
-              <span className="insp-label">Fill</span>
+              <span className="insp-label">{ed.inspFill}</span>
               {fill === null ? (
                 <button
                   type="button"
@@ -5305,7 +5342,7 @@ function InspectorBase({
         {node.type !== 'group' ? (
           <section className="insp-section effects-section inspector-design-only">
             <div className="insp-row">
-              <span className="insp-label">Effects</span>
+              <span className="insp-label">{ed.inspEffects}</span>
               <span className="insp-num">
                 {(shadowEffect !== undefined ? 1 : 0) +
                 (blurEffect !== undefined ? 1 : 0) +

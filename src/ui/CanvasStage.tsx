@@ -250,6 +250,7 @@ import type { CanvasContextCommand, ContextMenuEntry } from './ContextMenu';
 import { selectionHasAssetImages } from './asset-selection';
 import { useImageEditorI18n } from './i18n-image-editor';
 import type { Tool } from './tool';
+import { useEditorI18n } from './i18n-editor';
 import type {
   CornerRadii,
   NodeEffects,
@@ -284,26 +285,6 @@ const LINE_PICK_TOLERANCE_PX = 6;
 /** Click-with-T stamps the factory text box (mirrors createText defaults). */
 const TEXT_CLICK_WIDTH = 160;
 const TEXT_CLICK_HEIGHT = 22;
-const HINT_TEXT =
-  'Click to select · Drag marquee · 2×click drills in · Enter edits path';
-
-const SCALE_HINT_TEXT =
-  'Scale tool (K) · Drag any handle to scale proportionally (fonts, strokes & radii) · V returns to Select';
-
-const CREATE_HINT_TEXT =
-  'Drag to draw · Click deselects · Shift squares · Alt draws from centre';
-
-const SHAPES_HINT_TEXT =
-  'Drag to draw the selected shape · Hover the Shapes slot for more · Shift squares · Alt from centre';
-
-const FRAME_HINT_TEXT =
-  'Drag to draw or wrap layers · Click stamps 100×100 · Hover Frame for device presets';
-
-const LINE_HINT_TEXT =
-  'Drag to draw a line · Shift locks 45° · Alt draws from centre · Endpoint dots set length and angle';
-
-const CREATE_TEXT_HINT_TEXT = 'Click to type · Drag for a text box';
-const PEN_HINT_TEXT = 'Click for corner · Drag for curve · Click first point to close · Enter finishes · Escape cancels';
 
 /**
  * v44: gesture input coalescing is a browser-only concern — tests drive the
@@ -1582,6 +1563,7 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
   ref,
 ) {
   const { ie: imageEditorCopy } = useImageEditorI18n();
+  const { e: ed, dir: edDir } = useEditorI18n();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
@@ -8051,24 +8033,25 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
               : ''
         }`}
         data-testid="stage-hint"
+        dir={edDir}
       >
         {pathEditId !== null
-          ? 'Node edit · Click an edge to add a point · Drag points or handles · Alt-drag an anchor to curve · Escape exits'
+          ? ed.hintNodeEdit
           : tool === 'scale'
-            ? SCALE_HINT_TEXT
+            ? ed.hintScale
             : tool === 'text'
-              ? CREATE_TEXT_HINT_TEXT
+              ? ed.hintText
               : tool === 'line'
-                ? LINE_HINT_TEXT
+                ? ed.hintLine
                 : tool === 'pen'
-                  ? PEN_HINT_TEXT
+                  ? ed.hintPen
                   : tool === 'shape'
-                    ? SHAPES_HINT_TEXT
+                    ? ed.hintShapes
                     : isCreateTool(tool)
                       ? tool === 'frame'
-                        ? FRAME_HINT_TEXT
-                        : CREATE_HINT_TEXT
-                      : HINT_TEXT}
+                        ? ed.hintFrame
+                        : ed.hintCreate
+                      : ed.hintSelect}
       </div>
     </div>
   );

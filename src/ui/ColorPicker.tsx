@@ -3,6 +3,7 @@ import type { PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { hexToRgb } from '../engine';
 import { HexField, NumberField } from './fields';
+import { usePanelsI18n } from './i18n-panels';
 
 /**
  * v52 — the app's own colour picker.
@@ -126,6 +127,7 @@ export function ColorPickerPopover({
   anchor,
   header,
 }: ColorPickerPopoverProps) {
+  const { p } = usePanelsI18n();
   const [hsv, setHsv] = useState<Hsv>(() => hexToHsv(hex));
   const derivedRef = useRef<string>(hsvToHex(hsv));
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -279,7 +281,7 @@ export function ColorPickerPopover({
       ref={rootRef}
       className="color-picker"
       role="dialog"
-      aria-label="Color picker"
+      aria-label={p.pcColorPicker}
       style={{ left, top, width: POPOVER_WIDTH }}
       onPointerDown={(event) => event.stopPropagation()}
     >

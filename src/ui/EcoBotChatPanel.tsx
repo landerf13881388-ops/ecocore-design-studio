@@ -37,6 +37,8 @@ import {
   type EcoBotServerHealth,
 } from './ecobot-settings';
 import type { EcoBotChatSessionSummary } from './ecobot-sessions';
+import { useEditorI18n } from './i18n-editor';
+import { usePanelsI18n } from './i18n-panels';
 import {
   computeEcoBotGazeOffset,
   planNextIdleStep,
@@ -1200,6 +1202,8 @@ function GroupedModelPicker({
   disabled,
   onOpenSettings,
 }: GroupedModelPickerProps) {
+  const { e } = useEditorI18n();
+  const { p } = usePanelsI18n();
   const connections = useEcoBotConnections();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -1505,14 +1509,14 @@ function GroupedModelPicker({
               data-testid="ecobot-model-search"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search models or paste ID…"
-              aria-label="Search models"
+              placeholder={e.ebSearchModels}
+              aria-label={e.ebSearchModels}
             />
             <button
               type="button"
               className="ecobot-icon-btn"
-              title="Refresh available models"
-              aria-label="Refresh available models"
+              title={e.ebRefreshModels}
+              aria-label={e.ebRefreshModels}
               data-testid="ecobot-model-refresh-btn"
               onClick={handleManualRefresh}
             >
@@ -1614,7 +1618,7 @@ function GroupedModelPicker({
                 onOpenSettings();
               }}
             >
-              Manage providers &amp; API keys…
+              {p.ebManageProviders}
             </button>
           </div>
         </div>
@@ -1668,6 +1672,8 @@ const EcoBotMessageRow = memo(function EcoBotMessageRow({
   onRetryTurn,
   onRevertLastTurn,
 }: EcoBotMessageRowProps) {
+  const { e } = useEditorI18n();
+  const { p } = usePanelsI18n();
   const isAssistantFailed =
     msg.role === 'assistant' &&
     !msg.streaming &&
@@ -1713,7 +1719,7 @@ const EcoBotMessageRow = memo(function EcoBotMessageRow({
                 className="ecobot-btn-subtle"
                 onClick={onCancelEdit}
               >
-                Cancel
+                {p.ebCancel}
               </button>
               <button
                 type="button"
@@ -1741,22 +1747,22 @@ const EcoBotMessageRow = memo(function EcoBotMessageRow({
                 <button
                   type="button"
                   className="ecobot-msg-action-btn"
-                  title="Edit and resend"
-                  aria-label="Edit message"
+                  title={e.ebEditResend}
+                  aria-label={e.ebEditResend}
                   data-testid="ecobot-edit-msg-btn"
                   onClick={() => onStartEdit(msg.id, msg.text)}
                 >
-                  Edit
+                  {p.ebEdit}
                 </button>
               ) : null}
               <button
                 type="button"
                 className="ecobot-msg-action-btn"
-                title="Copy message"
-                aria-label="Copy message"
+                title={e.ebCopyMessage}
+                aria-label={e.ebCopyMessage}
                 onClick={() => onCopyText(msg.id, msg.text)}
               >
-                {isCopied ? 'Copied' : 'Copy'}
+                {isCopied ? p.ebCopied : p.ebCopy}
               </button>
             </div>
           </>
@@ -1875,12 +1881,12 @@ const EcoBotMessageRow = memo(function EcoBotMessageRow({
                   <button
                     type="button"
                     className="ecobot-msg-action-btn is-emphasized"
-                    title="Continue from where EcoBot paused"
-                    aria-label="Continue building"
+                    title={e.ebContinueBuild}
+                    aria-label={e.ebContinueBuild}
                     data-testid="ecobot-continue-btn"
                     onClick={onContinueTurn}
                   >
-                    Continue
+                    {p.ebContinue}
                   </button>
                 ) : null}
                 {canRetry && !isRunning ? (
@@ -1892,14 +1898,14 @@ const EcoBotMessageRow = memo(function EcoBotMessageRow({
                     title={
                       isAssistantFailed &&
                       (turnActs.length > 0 || msg.mutatedDocument === true)
-                        ? 'Keep completed work and continue from this error'
-                        : 'Retry this turn'
+                        ? p.ebRetryContinue
+                        : p.ebRetry
                     }
                     aria-label={
                       isAssistantFailed &&
                       (turnActs.length > 0 || msg.mutatedDocument === true)
-                        ? 'Retry and continue from error'
-                        : 'Retry turn'
+                        ? p.ebRetryContinue
+                        : p.ebRetry
                     }
                     data-testid="ecobot-retry-turn-btn"
                     onClick={() => onRetryTurn(msg.turnId)}
@@ -1907,19 +1913,19 @@ const EcoBotMessageRow = memo(function EcoBotMessageRow({
                     {isAssistantFailed &&
                     !msg.pausedAtStepLimit &&
                     (turnActs.length > 0 || msg.mutatedDocument === true)
-                      ? 'Retry & continue'
-                      : 'Retry'}
+                      ? p.ebRetryContinue
+                      : p.ebRetry}
                   </button>
                 ) : null}
                 {msg.text.length > 0 ? (
                   <button
                     type="button"
                     className="ecobot-msg-action-btn"
-                    title="Copy reply"
-                    aria-label="Copy reply"
+                    title={e.ebCopyReply}
+                    aria-label={e.ebCopyReply}
                     onClick={() => onCopyText(msg.id, msg.text)}
                   >
-                    {isCopied ? 'Copied' : 'Copy'}
+                    {isCopied ? p.ebCopied : p.ebCopy}
                   </button>
                 ) : null}
                 {canRevert ? (
@@ -1964,6 +1970,8 @@ export function EcoBotChatPanel({
   onResolveApproval,
   onComposerFocusChange,
 }: EcoBotChatPanelProps) {
+  const { e } = useEditorI18n();
+  const { p } = usePanelsI18n();
   const [snapshot, setSnapshot] = useState<EcoBotStateSnapshot>(() => stateStore.getSnapshot());
   const [draft, setDraft] = useState('');
   const [includeContext, setIncludeContext] = useState(true);
@@ -2453,8 +2461,8 @@ export function EcoBotChatPanel({
                   <button
                     type="button"
                     className="ecobot-icon-btn is-stop"
-                    title="Stop EcoBot"
-                    aria-label="Stop EcoBot"
+                    title={e.ebStop}
+                    aria-label={e.ebStop}
                     data-testid="ecobot-preview-stop-btn"
                     onClick={onStop}
                   >
@@ -2466,8 +2474,8 @@ export function EcoBotChatPanel({
                   <button
                     type="button"
                     className="ecobot-icon-btn"
-                    title="Dismiss preview"
-                    aria-label="Dismiss reply preview"
+                    title={p.ebDismissPreview}
+                    aria-label={p.ebDismissPreview}
                     data-testid="ecobot-preview-dismiss-btn"
                     onClick={() => setDismissedSignature(previewBanner.signature)}
                   >
@@ -2484,8 +2492,8 @@ export function EcoBotChatPanel({
                 <button
                   type="button"
                   className="ecobot-icon-btn ecobot-preview-expand"
-                  title="Open EcoBot chat"
-                  aria-label="Open EcoBot chat"
+                  title={e.ebOpenChat}
+                  aria-label={e.ebOpenChat}
                   data-testid="ecobot-preview-expand-btn"
                   onClick={() => onModeChange('expanded')}
                 >
@@ -2515,7 +2523,7 @@ export function EcoBotChatPanel({
                 data-testid="ecobot-peeking-face"
                 data-pose={visorPose}
                 data-idle-scene={snapshot.state === 'idle' && visorPose === 'rest' ? idleScene : 'calm'}
-                aria-label="Open EcoBot"
+                aria-label={e.ebOpenChat}
                 title={
                   isRunning
                     ? `EcoBot · ${snapshot.statusText} — click to open`
@@ -2589,8 +2597,8 @@ export function EcoBotChatPanel({
                   <button
                     type="button"
                     className={`ecobot-icon-btn${threadsOpen ? ' is-active' : ''}`}
-                    title="Conversation history"
-                    aria-label="Conversation history"
+                    title={e.ebHistory}
+                    aria-label={e.ebHistory}
                     aria-expanded={threadsOpen}
                     data-testid="ecobot-threads-btn"
                     onClick={() => setThreadsOpen((prev) => !prev)}
@@ -2611,8 +2619,8 @@ export function EcoBotChatPanel({
                   <button
                     type="button"
                     className="ecobot-icon-btn"
-                    title={isRunning ? 'Stop current turn before starting a new chat' : 'New chat'}
-                    aria-label="New chat"
+                    title={isRunning ? 'Stop current turn before starting a new chat' : e.ebNewChat}
+                    aria-label={e.ebNewChat}
                     data-testid="ecobot-new-chat-btn"
                     disabled={isRunning}
                     onClick={() => {
@@ -2632,8 +2640,8 @@ export function EcoBotChatPanel({
                   <button
                     type="button"
                     className="ecobot-icon-btn"
-                    title="EcoBot Settings"
-                    aria-label="EcoBot Settings"
+                    title={e.ebSettings}
+                    aria-label={e.ebSettings}
                     data-testid="ecobot-settings-btn"
                     onClick={onOpenSettings}
                   >
@@ -2652,8 +2660,8 @@ export function EcoBotChatPanel({
                   <button
                     type="button"
                     className="ecobot-icon-btn"
-                    title="Collapse EcoBot"
-                    aria-label="Close EcoBot"
+                    title={e.ebCollapseChat}
+                    aria-label={e.ebCollapseChat}
                     data-testid="ecobot-close-btn"
                     onClick={() => onModeChange('peeking')}
                   >
@@ -2674,7 +2682,7 @@ export function EcoBotChatPanel({
                 <div
                   className="ecobot-threads-view is-glass"
                   role="region"
-                  aria-label="Conversations"
+                  aria-label={p.ebConversations}
                   data-testid="ecobot-threads-view"
                 >
                   <div className="ecobot-threads-view-head">
@@ -2682,8 +2690,8 @@ export function EcoBotChatPanel({
                       <button
                         type="button"
                         className="ecobot-icon-btn"
-                        title="Back to chat"
-                        aria-label="Back to chat"
+                        title={e.ebBackToChat}
+                        aria-label={e.ebBackToChat}
                         data-testid="ecobot-threads-back-btn"
                         onClick={() => setThreadsOpen(false)}
                       >
@@ -2697,7 +2705,7 @@ export function EcoBotChatPanel({
                           />
                         </svg>
                       </button>
-                      <span className="ecobot-threads-title">Conversations ({sessions.length})</span>
+                      <span className="ecobot-threads-title">{p.ebConversations} ({sessions.length})</span>
                     </div>
                     <button
                       type="button"
@@ -2709,7 +2717,7 @@ export function EcoBotChatPanel({
                         onNewChat();
                       }}
                     >
-                      + New chat
+                      + {e.ebNewChat}
                     </button>
                   </div>
 
@@ -2720,8 +2728,8 @@ export function EcoBotChatPanel({
                       data-testid="ecobot-threads-search"
                       value={threadQuery}
                       onChange={(event) => setThreadQuery(event.target.value)}
-                      placeholder="Search conversations…"
-                      aria-label="Search conversations"
+                      placeholder={e.ebSearchChats}
+                      aria-label={e.ebSearchChats}
                     />
                   </div>
 
@@ -2730,8 +2738,8 @@ export function EcoBotChatPanel({
                       <div className="ecobot-threads-empty-state">
                         <p className="ecobot-threads-empty">
                           {sessions.length === 0
-                            ? 'Your conversations are saved here automatically so you can switch back anytime.'
-                            : 'No conversations match your search.'}
+                            ? p.ebEmptyChatsHint
+                            : p.ebNoMatchingChats}
                         </p>
                       </div>
                     ) : (
@@ -2759,15 +2767,15 @@ export function EcoBotChatPanel({
                                 <span className="ecobot-thread-meta">
                                   {item.messageCount} {item.messageCount === 1 ? 'msg' : 'msgs'} ·{' '}
                                   {formatRelativeTime(item.updatedAt)}
-                                  {isActive ? ' · Current' : ''}
+                                  {isActive ? ` · ${p.ebCurrent}` : ''}
                                 </span>
                               </button>
                               {onDeleteSession !== undefined ? (
                                 <button
                                   type="button"
                                   className="ecobot-thread-del"
-                                  aria-label={`Delete conversation ${item.title}`}
-                                  title="Delete conversation"
+                                  aria-label={`${e.ebDeleteChat} ${item.title}`}
+                                  title={e.ebDeleteChat}
                                   disabled={isRunning && isActive}
                                   onClick={() => onDeleteSession(item.id)}
                                 >
@@ -2905,8 +2913,8 @@ export function EcoBotChatPanel({
               type="button"
               className="ecobot-composer-visor-btn"
               data-testid="ecobot-composer-visor-btn"
-              aria-label={mode === 'expanded' ? 'Collapse EcoBot' : 'Open EcoBot chat panel'}
-              title={mode === 'expanded' ? 'Collapse EcoBot' : 'Expand EcoBot chat'}
+              aria-label={mode === 'expanded' ? e.ebCollapseChat : e.ebExpandChat}
+              title={mode === 'expanded' ? e.ebCollapseChat : e.ebExpandChat}
               onClick={() => onModeChange(mode === 'expanded' ? 'peeking' : 'expanded')}
             >
               <MiniEcoBotVisor mood={snapshot.state} pose={resolveEcoBotVisorPose(snapshot)} />
@@ -2923,8 +2931,8 @@ export function EcoBotChatPanel({
               onKeyDown={onKeyDownInput}
               onFocus={() => onComposerFocusChange?.(true)}
               onBlur={() => onComposerFocusChange?.(false)}
-              placeholder="Ask EcoBot…"
-              aria-label="Message EcoBot"
+              placeholder={e.ebAskPlaceholder}
+              aria-label={e.ebMessageLabel}
             />
 
             <div className="ecobot-floating-controls">
@@ -2942,8 +2950,8 @@ export function EcoBotChatPanel({
                 <button
                   type="button"
                   className="ecobot-icon-btn"
-                  title="Minimize EcoBot"
-                  aria-label="Minimize EcoBot"
+                  title={e.ebMinimizeChat}
+                  aria-label={e.ebMinimizeChat}
                   data-testid="ecobot-minimize-btn"
                   onClick={() => onModeChange('peeking')}
                 >
@@ -2964,8 +2972,8 @@ export function EcoBotChatPanel({
                   type="button"
                   className="ecobot-circle-btn is-stop"
                   data-testid="ecobot-stop-btn"
-                  aria-label="Stop EcoBot"
-                  title="Stop EcoBot"
+                  aria-label={e.ebStop}
+                  title={e.ebStop}
                   onClick={onStop}
                 >
                   <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
@@ -2977,8 +2985,8 @@ export function EcoBotChatPanel({
                   type="button"
                   className="ecobot-circle-btn is-send"
                   data-testid="ecobot-send-btn"
-                  aria-label="Send message"
-                  title="Send (Enter)"
+                  aria-label={p.ebSendMsg}
+                  title={p.ebSendMsg}
                   disabled={draft.trim().length === 0}
                   onClick={submitDraft}
                 >
