@@ -16,7 +16,7 @@
 import { isTauriRuntime } from '../../shell/native-project-file';
 
 /** Bumped together with the shipped version so reports self-identify. */
-export const BENCH_APP_VERSION = 'v52.20';
+export const BENCH_APP_VERSION = '0.1.0-beta.1';
 
 /** Hard acceptance budgets used by the on-device report, not just advisory FPS heuristics. */
 export const HARD_LONG_TASK_MS = 50;

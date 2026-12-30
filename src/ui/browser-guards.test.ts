@@ -39,6 +39,7 @@ function dispatchKeyDown(
     ctrlKey?: boolean;
     metaKey?: boolean;
     shiftKey?: boolean;
+    altKey?: boolean;
   },
 ): KeyboardEvent {
   const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
@@ -209,5 +210,54 @@ describe('styles.css tripwire', () => {
   it('keeps the editable opt-in that restores field selection', () => {
     expect(css).toContain("[contenteditable]:not([contenteditable='false'])");
     expect(css).toContain('user-select: text;');
+  });
+});
+
+describe('DevTools shortcut guard', () => {
+  it('blocks F12, Ctrl/Cmd+Shift+I/J/C, Cmd+Alt+I/J/C, and Ctrl/Cmd+U when enabled', () => {
+    const handle = installBrowserGuards(document, { blockDevTools: true });
+    try {
+      expect(dispatchKeyDown(document.body, { key: 'F12', code: 'F12' }).defaultPrevented).toBe(true);
+      expect(
+        dispatchKeyDown(document.body, { key: 'I', code: 'KeyI', ctrlKey: true, shiftKey: true })
+          .defaultPrevented,
+      ).toBe(true);
+      expect(
+        dispatchKeyDown(document.body, { key: 'J', code: 'KeyJ', ctrlKey: true, shiftKey: true })
+          .defaultPrevented,
+      ).toBe(true);
+      expect(
+        dispatchKeyDown(document.body, { key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true })
+          .defaultPrevented,
+      ).toBe(true);
+      expect(
+        dispatchKeyDown(document.body, { key: 'i', code: 'KeyI', metaKey: true, altKey: true })
+          .defaultPrevented,
+      ).toBe(true);
+      expect(
+        dispatchKeyDown(document.body, { key: 'u', code: 'KeyU', ctrlKey: true })
+          .defaultPrevented,
+      ).toBe(true);
+      // Normal editing shortcuts must continue working.
+      expect(
+        dispatchKeyDown(document.body, { key: 'c', code: 'KeyC', ctrlKey: true })
+          .defaultPrevented,
+      ).toBe(false);
+      expect(
+        dispatchKeyDown(document.body, { key: 's', code: 'KeyS', ctrlKey: true })
+          .defaultPrevented,
+      ).toBe(false);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('leaves DevTools shortcuts enabled by default (dev mode)', () => {
+    useGuards();
+    expect(dispatchKeyDown(document.body, { key: 'F12', code: 'F12' }).defaultPrevented).toBe(false);
+    expect(
+      dispatchKeyDown(document.body, { key: 'I', code: 'KeyI', ctrlKey: true, shiftKey: true })
+        .defaultPrevented,
+    ).toBe(false);
   });
 });

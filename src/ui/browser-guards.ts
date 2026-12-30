@@ -35,9 +35,29 @@
  * drag word selection, which no keydown guard can cover.
  */
 
-/** Handle returned by {@link installBrowserGuards}; removes both listeners. */
+/** Handle returned by {@link installBrowserGuards}; removes all listeners. */
 export interface BrowserGuardsHandle {
   dispose(): void;
+}
+
+/** Optional behaviour toggles for {@link installBrowserGuards}. */
+export interface BrowserGuardsOptions {
+  /** When true (production desktop builds), swallow DevTools and View Source shortcuts. */
+  readonly blockDevTools?: boolean;
+}
+
+/**
+ * True when a keyboard event matches a browser DevTools or View Source shortcut
+ * (`F12`, `Ctrl/Cmd+Shift+I/J/C`, `Cmd+Alt+I/J/C`, `Ctrl/Cmd+U`).
+ */
+export function isDevToolsShortcut(event: KeyboardEvent): boolean {
+  if (event.code === 'F12' || event.key === 'F12') return true;
+  const primaryMod = event.ctrlKey || event.metaKey;
+  if (!primaryMod) return false;
+  if (event.code === 'KeyU' && !event.shiftKey && !event.altKey) return true;
+  const devMod = event.shiftKey || (event.metaKey && event.altKey);
+  if (!devMod) return false;
+  return event.code === 'KeyI' || event.code === 'KeyJ' || event.code === 'KeyC';
 }
 
 /**
@@ -58,10 +78,15 @@ export function isEditableEventTarget(target: EventTarget | null): boolean {
 
 /**
  * Install the document-level guards. Idempotent per call site: each call
- * registers one pair of listeners and returns a handle that removes them.
+ * registers one set of listeners and returns a handle that removes them.
  * `doc` is injectable so tests can install against a fresh document.
  */
-export function installBrowserGuards(doc: Document = document): BrowserGuardsHandle {
+export function installBrowserGuards(
+  doc: Document = document,
+  options: BrowserGuardsOptions = {},
+): BrowserGuardsHandle {
+  const blockDevTools = options.blockDevTools === true;
+
   const onContextMenu = (event: MouseEvent): void => {
     if (isEditableEventTarget(event.target)) return;
     // No app context menu covers this surface and the target is not a text
@@ -69,7 +94,12 @@ export function installBrowserGuards(doc: Document = document): BrowserGuardsHan
     event.preventDefault();
   };
 
-  const onSelectAllShortcut = (event: KeyboardEvent): void => {
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (blockDevTools && isDevToolsShortcut(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     // `event.code` is layout-independent, so a Persian keyboard layout hits
     // the same guard as the physical Ctrl+A the shell handler checks.
     if (!(event.ctrlKey || event.metaKey) || event.code !== 'KeyA') return;
@@ -81,12 +111,12 @@ export function installBrowserGuards(doc: Document = document): BrowserGuardsHan
   };
 
   doc.addEventListener('contextmenu', onContextMenu);
-  doc.addEventListener('keydown', onSelectAllShortcut, true);
+  doc.addEventListener('keydown', onKeyDown, true);
 
   return {
     dispose(): void {
       doc.removeEventListener('contextmenu', onContextMenu);
-      doc.removeEventListener('keydown', onSelectAllShortcut, true);
+      doc.removeEventListener('keydown', onKeyDown, true);
     },
   };
 }

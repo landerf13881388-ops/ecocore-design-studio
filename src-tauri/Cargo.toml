@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 description = "EcoCore Design Studio desktop shell"
 authors = ["EcoCore"]
 license = ""
@@ -27,3 +27,10 @@ tauri = { version = "2.12.4", features = [] }
 [target.'cfg(windows)'.dependencies]
 rfd = "0.15"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
