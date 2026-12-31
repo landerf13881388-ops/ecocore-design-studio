@@ -1,18 +1,22 @@
 import type { NodeId } from '../scene/ids';
-import type { GradientPaint, SceneNode } from '../scene/node';
+import type { DropShadowEffect, GradientPaint, PathContour, SceneNode, TextNode } from '../scene/node';
 import { linearAngleDeg, sortedGradientStops, stopCss } from '../scene/paint';
 import type { NodeMap } from '../scene/scene';
 import type { MotionClip, MotionLayerBar } from './motion';
-import { clipDurationMs, motionDurationMs } from './motion';
+import { clipDurationMs, motionDurationMs, resolveClipPlaybackRate } from './motion';
+import { computeContoursLength, resolveTrimDashPattern } from '../scene/path';
 import type { MotionChannelKeyframe, MotionChannelTrack } from './channelMotion';
 import {
   channelTracksDurationMs,
   defaultBezierForEasing,
   evaluateSpringPhysics,
   extractChannelValue,
+  getSpatialTangentsAtTime,
   isGradientPaintValue,
   sampleChannelTrackAtTime,
+  sampleSpatialPositionAndTangent,
   sortChannelKeyframes,
+  trackHasSpatialHandles,
 } from './channelMotion';
 import { buildPresetBlockKeyframes, presetBlocksDurationMs } from './motionPresets';
 
@@ -25,6 +29,307 @@ function slugifyName(name: string, fallback: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
   return clean.length > 0 ? clean : fallback;
+}
+
+function round2(n: number): number {
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
+
+function finiteNum(n: number, fallback = 0): number {
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function isCustomAnchor(
+  anchor: { readonly x: number; readonly y: number } | undefined,
+): anchor is { readonly x: number; readonly y: number } {
+  return (
+    anchor !== undefined &&
+    Number.isFinite(anchor.x) &&
+    Number.isFinite(anchor.y) &&
+    (Math.abs(anchor.x - 0.5) > 0.001 || Math.abs(anchor.y - 0.5) > 0.001)
+  );
+}
+
+function formatTransformOriginPct(anchor: { readonly x: number; readonly y: number }): string {
+  return `${round2(anchor.x * 100)}% ${round2(anchor.y * 100)}%`;
+}
+
+function expandTimesForSpatialAndOrient(
+  baseTimes: readonly number[],
+  xTrack: MotionChannelTrack | undefined,
+  yTrack: MotionChannelTrack | undefined,
+  autoOrient: boolean,
+): number[] {
+  const hasSpatial = trackHasSpatialHandles(xTrack, yTrack);
+  if ((!hasSpatial && !autoOrient) || (xTrack === undefined && yTrack === undefined)) {
+    return [...baseTimes];
+  }
+  const timeSet = new Set<number>(baseTimes);
+  const posTimesSet = new Set<number>();
+  xTrack?.keyframes.forEach((k) => posTimesSet.add(k.timeMs));
+  yTrack?.keyframes.forEach((k) => posTimesSet.add(k.timeMs));
+  const posTimes = [...posTimesSet].sort((a, b) => a - b);
+  const steps = 8;
+  for (let i = 0; i < posTimes.length - 1; i++) {
+    const t0 = posTimes[i]!;
+    const t1 = posTimes[i + 1]!;
+    if (t1 <= t0) continue;
+    for (let s = 1; s < steps; s++) {
+      timeSet.add(round2(t0 + ((t1 - t0) * s) / steps));
+    }
+  }
+  return [...timeSet].sort((a, b) => a - b);
+}
+
+function sampleMotionPositionAndOrient(
+  xTrack: MotionChannelTrack | undefined,
+  yTrack: MotionChannelTrack | undefined,
+  baseX: number,
+  baseY: number,
+  ms: number,
+  autoOrient: boolean,
+): { readonly x: number; readonly y: number; readonly orientRad: number } {
+  const hasSpatial = trackHasSpatialHandles(xTrack, yTrack);
+  if (hasSpatial) {
+    const sp = sampleSpatialPositionAndTangent(xTrack, yTrack, baseX, baseY, ms);
+    if (sp !== null) {
+      const mag = Math.hypot(sp.dx, sp.dy);
+      const tangentRad = mag > 1e-4 ? Math.atan2(sp.dy, sp.dx) : 0;
+      return {
+        x: finiteNum(sp.x, baseX),
+        y: finiteNum(sp.y, baseY),
+        orientRad: autoOrient && Number.isFinite(tangentRad) ? tangentRad : 0,
+      };
+    }
+  }
+  const sx = xTrack !== undefined ? sampleChannelTrackAtTime(xTrack, ms) : baseX;
+  const sy = yTrack !== undefined ? sampleChannelTrackAtTime(yTrack, ms) : baseY;
+  const x = typeof sx === 'number' && Number.isFinite(sx) ? sx : baseX;
+  const y = typeof sy === 'number' && Number.isFinite(sy) ? sy : baseY;
+  let orientRad = 0;
+  if (autoOrient && (xTrack !== undefined || yTrack !== undefined)) {
+    const dt = 2;
+    const xPrev = xTrack !== undefined ? sampleChannelTrackAtTime(xTrack, Math.max(0, ms - dt)) : baseX;
+    const yPrev = yTrack !== undefined ? sampleChannelTrackAtTime(yTrack, Math.max(0, ms - dt)) : baseY;
+    const xNext = xTrack !== undefined ? sampleChannelTrackAtTime(xTrack, ms + dt) : baseX;
+    const yNext = yTrack !== undefined ? sampleChannelTrackAtTime(yTrack, ms + dt) : baseY;
+    const vx = (typeof xNext === 'number' ? xNext : x) - (typeof xPrev === 'number' ? xPrev : x);
+    const vy = (typeof yNext === 'number' ? yNext : y) - (typeof yPrev === 'number' ? yPrev : y);
+    if (Math.hypot(vx, vy) > 1e-4) {
+      orientRad = Math.atan2(vy, vx);
+    }
+  }
+  return { x, y, orientRad };
+}
+
+function isDropShadowVal(v: unknown): v is DropShadowEffect {
+  return typeof v === 'object' && v !== null && !Array.isArray(v) && 'blur' in v;
+}
+
+function isPathContoursVal(v: unknown): v is readonly PathContour[] {
+  return Array.isArray(v);
+}
+
+/**
+ * Serializes EcoCore `PathContour[]` (whose `handleIn`/`handleOut` are stored in absolute
+ * path-local coordinates) to an SVG path `d` attribute string.
+ */
+function contoursToSvgPathD(contours: readonly PathContour[]): string {
+  const parts: string[] = [];
+  for (const contour of contours) {
+    const pts = contour.points;
+    if (pts.length === 0) continue;
+    const p0 = pts[0]!;
+    parts.push(`M ${round2(p0.x)} ${round2(p0.y)}`);
+    for (let i = 1; i < pts.length; i++) {
+      const prev = pts[i - 1]!;
+      const curr = pts[i]!;
+      if (prev.handleOut !== undefined || curr.handleIn !== undefined) {
+        const c1 = prev.handleOut ?? { x: prev.x, y: prev.y };
+        const c2 = curr.handleIn ?? { x: curr.x, y: curr.y };
+        parts.push(
+          `C ${round2(c1.x)} ${round2(c1.y)}, ${round2(c2.x)} ${round2(c2.y)}, ${round2(curr.x)} ${round2(curr.y)}`,
+        );
+      } else {
+        parts.push(`L ${round2(curr.x)} ${round2(curr.y)}`);
+      }
+    }
+    if (contour.closed && pts.length > 1) {
+      const last = pts[pts.length - 1]!;
+      if (last.handleOut !== undefined || p0.handleIn !== undefined) {
+        const c1 = last.handleOut ?? { x: last.x, y: last.y };
+        const c2 = p0.handleIn ?? { x: p0.x, y: p0.y };
+        parts.push(
+          `C ${round2(c1.x)} ${round2(c1.y)}, ${round2(c2.x)} ${round2(c2.y)}, ${round2(p0.x)} ${round2(p0.y)}`,
+        );
+      }
+      parts.push('Z');
+    }
+  }
+  return parts.join(' ');
+}
+
+function formatDropShadowCss(ss: DropShadowEffect): string | null {
+  if (!ss.visible || !Number.isFinite(ss.opacity) || ss.opacity <= 0.002) return null;
+  const sx = Number.isFinite(ss.x) ? Math.round(ss.x) : 0;
+  const sy = Number.isFinite(ss.y) ? Math.round(ss.y) : 0;
+  const sb = Number.isFinite(ss.blur) ? Math.max(0, Math.round(ss.blur)) : 0;
+  return `${sx}px ${sy}px ${sb}px ${colorWithAlphaCss(ss.color, ss.opacity)}`;
+}
+
+function formatBlurCss(radius: number): string {
+  const px = Number.isFinite(radius) ? Math.max(0, Math.round(radius * 10) / 10) : 0;
+  return px > 0.05 ? `blur(${px}px)` : 'none';
+}
+
+function formatTextRevealClipPath(pctRaw: number, rtl: boolean): string {
+  const pct = Number.isFinite(pctRaw) ? Math.max(0, Math.min(100, pctRaw)) : 100;
+  const hiddenPct = round2(100 - pct);
+  if (hiddenPct <= 0.05) return 'inset(0 0% 0 0)';
+  return rtl ? `inset(0 0 0 ${hiddenPct}%)` : `inset(0 ${hiddenPct}% 0 0)`;
+}
+
+function isNodeRtlText(node: SceneNode | undefined): boolean {
+  if (node?.type !== 'text') return false;
+  if (node.textDirection === 'rtl') return true;
+  if (node.textDirection === 'ltr') return false;
+  return /[\u0591-\u07FF\uFB1D-\uFDFD\uFE70-\uFEFC]/.test(node.text);
+}
+
+function sanitizeJsxComment(text: string): string {
+  return text.replace(/\*\//g, '* /').replace(/[\r\n]+/g, ' ').trim();
+}
+
+function hasExplicitReverseData(clip: MotionClip): boolean {
+  return (
+    (clip.reverseChannelTracks !== undefined && clip.reverseChannelTracks.some((t) => t.muted !== true && t.keyframes.length > 0)) ||
+    (clip.reversePresetBlocks !== undefined && clip.reversePresetBlocks.some((b) => b.muted !== true)) ||
+    (clip.reverseKeyframes !== undefined && clip.reverseKeyframes.length >= 2)
+  );
+}
+
+function resolveBoxShadowCss(
+  liveNode: SceneNode | undefined,
+  ms: number,
+  strokeTrack: MotionChannelTrack | undefined,
+  strokeWidthTrack: MotionChannelTrack | undefined,
+  shadowTrack: MotionChannelTrack | undefined,
+  isOutsideStroke: boolean,
+): string | null {
+  let outsideStrokeRingCss: string | null = null;
+  if (isOutsideStroke && (strokeTrack !== undefined || strokeWidthTrack !== undefined)) {
+    const rawStrokeColor =
+      strokeTrack !== undefined
+        ? sampleChannelTrackAtTime(strokeTrack, ms)
+        : liveNode?.strokes[0]?.color ?? '#FFFFFF';
+    const rawStrokeWidth =
+      strokeWidthTrack !== undefined
+        ? sampleChannelTrackAtTime(strokeWidthTrack, ms)
+        : liveNode?.strokes[0]?.width ?? 1;
+    const strokeColorCss =
+      typeof rawStrokeColor === 'string'
+        ? applyNodeStrokeOpacity(rawStrokeColor, liveNode)
+        : null;
+    const strokeWidthNum =
+      typeof rawStrokeWidth === 'number' && Number.isFinite(rawStrokeWidth)
+        ? Math.max(0, round2(rawStrokeWidth))
+        : null;
+    if (strokeColorCss !== null) {
+      const ringW = strokeWidthNum ?? Math.max(0, liveNode?.strokes[0]?.width ?? 1);
+      outsideStrokeRingCss = ringW > 0 ? `0 0 0 ${ringW}px ${strokeColorCss}` : null;
+    }
+  }
+  let dropShadowPart: string | null = null;
+  if (shadowTrack !== undefined) {
+    const ss = sampleChannelTrackAtTime(shadowTrack, ms);
+    if (isDropShadowVal(ss)) {
+      dropShadowPart = formatDropShadowCss(ss);
+    }
+  } else if (liveNode?.effects?.dropShadow !== undefined) {
+    dropShadowPart = formatDropShadowCss(liveNode.effects.dropShadow);
+  }
+  const parts = [outsideStrokeRingCss, dropShadowPart].filter(
+    (p): p is string => p !== null && p.length > 0,
+  );
+  return parts.length > 0 ? parts.join(', ') : 'none';
+}
+
+function parseColorToRgba255(raw: string): readonly [number, number, number, number] | null {
+  const s = raw.trim();
+  if (s.startsWith('#')) {
+    const clean = s.slice(1);
+    if (clean.length === 3 || clean.length === 4) {
+      const r = parseInt(clean[0]! + clean[0]!, 16);
+      const g = parseInt(clean[1]! + clean[1]!, 16);
+      const b = parseInt(clean[2]! + clean[2]!, 16);
+      const a = clean.length === 4 ? parseInt(clean[3]! + clean[3]!, 16) / 255 : 1;
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b) && Number.isFinite(a)) {
+        return [r, g, b, Math.max(0, Math.min(1, a))];
+      }
+    } else if (clean.length === 6 || clean.length === 8) {
+      const r = parseInt(clean.slice(0, 2), 16);
+      const g = parseInt(clean.slice(2, 4), 16);
+      const b = parseInt(clean.slice(4, 6), 16);
+      const a = clean.length === 8 ? parseInt(clean.slice(6, 8), 16) / 255 : 1;
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b) && Number.isFinite(a)) {
+        return [r, g, b, Math.max(0, Math.min(1, a))];
+      }
+    }
+    return null;
+  }
+  const rgbMatch = s.match(/^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$/i);
+  if (rgbMatch !== null) {
+    const r = Math.max(0, Math.min(255, Number(rgbMatch[1])));
+    const g = Math.max(0, Math.min(255, Number(rgbMatch[2])));
+    const b = Math.max(0, Math.min(255, Number(rgbMatch[3])));
+    const a = rgbMatch[4] !== undefined ? Math.max(0, Math.min(1, Number(rgbMatch[4]))) : 1;
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b) && Number.isFinite(a)) {
+      return [r, g, b, a];
+    }
+  }
+  if (s.toLowerCase() === 'transparent') return [0, 0, 0, 0];
+  if (s.toLowerCase() === 'black') return [0, 0, 0, 1];
+  if (s.toLowerCase() === 'white') return [255, 255, 255, 1];
+  return null;
+}
+
+function lottieShapeFromContour(
+  contour: PathContour,
+  cx: number,
+  cy: number,
+): {
+  readonly i: readonly (readonly [number, number])[];
+  readonly o: readonly (readonly [number, number])[];
+  readonly v: readonly (readonly [number, number])[];
+  readonly c: boolean;
+} {
+  const v: [number, number][] = [];
+  const i: [number, number][] = [];
+  const o: [number, number][] = [];
+  for (const pt of contour.points) {
+    const px = finiteNum(pt.x);
+    const py = finiteNum(pt.y);
+    v.push([round2(px - cx), round2(py - cy)]);
+    i.push(
+      pt.handleIn !== undefined
+        ? [round2(finiteNum(pt.handleIn.x) - px), round2(finiteNum(pt.handleIn.y) - py)]
+        : [0, 0],
+    );
+    o.push(
+      pt.handleOut !== undefined
+        ? [round2(finiteNum(pt.handleOut.x) - px), round2(finiteNum(pt.handleOut.y) - py)]
+        : [0, 0],
+    );
+  }
+  return { i, o, v, c: Boolean(contour.closed) };
+}
+
+function resolveColorValueString(v: unknown, fallback = '#7C5CFF'): string {
+  if (typeof v === 'string' && v.trim().length > 0) return v;
+  if (v !== null && v !== undefined && isGradientPaintValue(v as never)) {
+    return (v as GradientPaint).stops[0]?.color ?? fallback;
+  }
+  return fallback;
 }
 
 function buildCssSpringLinear(
@@ -183,8 +488,9 @@ function groupClipTracksByNode(
     const first = snapshotKfs[0]!;
     for (const [id, firstNode] of Object.entries(first.nodes)) {
       const synthetic: MotionChannelTrack[] = [];
-      for (const ch of ['x', 'y', 'width', 'height', 'rotation', 'opacity', 'fill', 'stroke', 'strokeWidth', 'cornerRadius'] as const) {
+      for (const ch of ['x', 'y', 'width', 'height', 'rotation', 'opacity', 'fill', 'stroke', 'strokeWidth', 'cornerRadius', 'trimStart', 'trimEnd', 'trimOffset'] as const) {
         if (ch === 'cornerRadius' && (firstNode.type === 'ellipse' || firstNode.type === 'path')) continue;
+        if ((ch === 'trimStart' || ch === 'trimEnd' || ch === 'trimOffset') && firstNode.type !== 'path') continue;
         const kfs: MotionChannelKeyframe[] = [];
         let changed = false;
         const v0 = extractChannelValue(firstNode, ch);
@@ -264,6 +570,7 @@ function buildKeyframesCssBlock(
   inMs: number,
   outMs: number,
   hasTrimRange: boolean,
+  autoOrient = false,
 ): {
   readonly keyframesCss: string | null;
   readonly pathFillKeyframesCss: string | null;
@@ -283,8 +590,6 @@ function buildKeyframesCssBlock(
   for (const tr of nodeTracks) {
     for (const kf of tr.keyframes) timeSet.add(kf.timeMs);
   }
-  const times = [...timeSet].sort((a, b) => a - b);
-
   const baseX = liveNode?.position.x ?? 0;
   const baseY = liveNode?.position.y ?? 0;
   const xTrack = nodeTracks.find((t) => t.channel === 'x');
@@ -300,11 +605,33 @@ function buildKeyframesCssBlock(
   const shadowTrack = nodeTracks.find((t) => t.channel === 'shadow');
   const layerBlurTrack = nodeTracks.find((t) => t.channel === 'layerBlur');
   const bgBlurTrack = nodeTracks.find((t) => t.channel === 'backgroundBlur');
+  const letterSpacingTrack = nodeTracks.find((t) => t.channel === 'letterSpacing');
+  const textRevealTrack = nodeTracks.find((t) => t.channel === 'textReveal');
+  const trimStartTrack = nodeTracks.find((t) => t.channel === 'trimStart');
+  const trimEndTrack = nodeTracks.find((t) => t.channel === 'trimEnd');
+  const trimOffsetTrack = nodeTracks.find((t) => t.channel === 'trimOffset');
+  const hasPathTrim =
+    liveNode?.type === 'path' &&
+    (trimStartTrack !== undefined ||
+      trimEndTrack !== undefined ||
+      trimOffsetTrack !== undefined ||
+      liveNode.trimStart !== undefined ||
+      liveNode.trimEnd !== undefined ||
+      liveNode.trimOffset !== undefined);
+  const pathTotalLen = liveNode?.type === 'path' ? computeContoursLength(liveNode.contours) : 0;
+
+  const times = expandTimesForSpatialAndOrient(
+    [...timeSet].sort((a, b) => a - b),
+    xTrack,
+    yTrack,
+    autoOrient,
+  );
   const isOutsideStroke =
     liveNode !== undefined &&
     liveNode.type !== 'path' &&
     liveNode.type !== 'text' &&
     liveNode.strokes[0]?.align === 'outside';
+  const isRtl = isNodeRtlText(liveNode);
 
   const keyframeLines: string[] = [];
   const pathFillKeyframeLines: string[] = [];
@@ -320,19 +647,19 @@ function buildKeyframesCssBlock(
       decls.push(`    visibility: ${isVisibleAtMs ? 'visible' : 'hidden'};`);
     }
 
+    let orientRad = 0;
     if (xTrack !== undefined || yTrack !== undefined) {
-      const sx = xTrack !== undefined ? sampleChannelTrackAtTime(xTrack, ms) : baseX;
-      const sy = yTrack !== undefined ? sampleChannelTrackAtTime(yTrack, ms) : baseY;
-      const dx = typeof sx === 'number' ? Math.round((sx - baseX) * 100) / 100 : 0;
-      const dy = typeof sy === 'number' ? Math.round((sy - baseY) * 100) / 100 : 0;
+      const sp = sampleMotionPositionAndOrient(xTrack, yTrack, baseX, baseY, ms, autoOrient);
+      orientRad = sp.orientRad;
+      const dx = Math.round((sp.x - baseX) * 100) / 100;
+      const dy = Math.round((sp.y - baseY) * 100) / 100;
       transforms.push(`translate(${dx}px, ${dy}px)`);
     }
-    if (rotTrack !== undefined) {
-      const sr = sampleChannelTrackAtTime(rotTrack, ms);
-      if (typeof sr === 'number') {
-        const deg = Math.round(((sr * 180) / Math.PI) * 100) / 100;
-        transforms.push(`rotate(${deg}deg)`);
-      }
+    if (rotTrack !== undefined || (autoOrient && (xTrack !== undefined || yTrack !== undefined))) {
+      const sr = rotTrack !== undefined ? sampleChannelTrackAtTime(rotTrack, ms) : (liveNode?.rotation ?? 0);
+      const baseRot = typeof sr === 'number' && Number.isFinite(sr) ? sr : 0;
+      const deg = Math.round((((baseRot + orientRad) * 180) / Math.PI) * 100) / 100;
+      transforms.push(`rotate(${deg}deg)`);
     }
     if (transforms.length > 0) {
       decls.push(`    transform: ${transforms.join(' ')};`);
@@ -440,25 +767,59 @@ function buildKeyframesCssBlock(
     if (bgBlurTrack !== undefined) {
       const bb = sampleChannelTrackAtTime(bgBlurTrack, ms);
       if (typeof bb === 'number') {
-        const px = Math.max(0, Math.round(bb * 10) / 10);
-        decls.push(
-          px > 0.05 ? `    backdrop-filter: blur(${px}px);` : `    backdrop-filter: none;`,
-        );
+        decls.push(`    backdrop-filter: ${formatBlurCss(bb)};`);
+      }
+    }
+    if (letterSpacingTrack !== undefined && liveNode?.type === 'text') {
+      const ls = sampleChannelTrackAtTime(letterSpacingTrack, ms);
+      if (typeof ls === 'number' && Number.isFinite(ls)) {
+        decls.push(`    letter-spacing: ${round2(ls)}px;`);
+      }
+    }
+    if (textRevealTrack !== undefined && liveNode?.type === 'text') {
+      const trVal = sampleChannelTrackAtTime(textRevealTrack, ms);
+      if (typeof trVal === 'number') {
+        decls.push(`    clip-path: ${formatTextRevealClipPath(trVal, isRtl)};`);
+      }
+    }
+    if (hasPathTrim && liveNode?.type === 'path') {
+      const tsRaw = trimStartTrack !== undefined ? sampleChannelTrackAtTime(trimStartTrack, ms) : (liveNode.trimStart ?? 0);
+      const teRaw = trimEndTrack !== undefined ? sampleChannelTrackAtTime(trimEndTrack, ms) : (liveNode.trimEnd ?? 100);
+      const toRaw = trimOffsetTrack !== undefined ? sampleChannelTrackAtTime(trimOffsetTrack, ms) : (liveNode.trimOffset ?? 0);
+      const trim = resolveTrimDashPattern(
+        pathTotalLen,
+        typeof tsRaw === 'number' ? tsRaw : 0,
+        typeof teRaw === 'number' ? teRaw : 100,
+        typeof toRaw === 'number' ? toRaw : 0,
+      );
+      if (trim.mode === 'full') {
+        pathPaintDecls.push(`    stroke-dasharray: none;`);
+        pathPaintDecls.push(`    stroke-dashoffset: 0px;`);
+      } else {
+        pathPaintDecls.push(`    stroke-dasharray: ${round2(trim.dashArray[0])}px ${round2(trim.dashArray[1])}px;`);
+        pathPaintDecls.push(`    stroke-dashoffset: ${round2(trim.dashOffset)}px;`);
       }
     }
     let segTimingDecl: string | null = null;
     if (nextMs !== undefined) {
       const segSpan = Math.max(50, nextMs - ms);
-      const segCandidates: MotionChannelKeyframe[] = [];
-      for (const tr of nodeTracks) {
-        const match = tr.keyframes.find((k) => Math.abs(k.timeMs - nextMs) <= 2);
-        if (match !== undefined) segCandidates.push(match);
-      }
-      const segKf =
-        segCandidates.find((k) => k.spring !== undefined || k.bezier !== undefined) ??
-        segCandidates[0];
-      if (segKf !== undefined) {
-        segTimingDecl = `    animation-timing-function: ${formatCssTimingFunction(segKf, segSpan)};`;
+      const startHold = nodeTracks.some((tr) =>
+        tr.keyframes.some((k) => Math.abs(k.timeMs - ms) <= 2 && k.hold === true),
+      );
+      if (startHold) {
+        segTimingDecl = `    animation-timing-function: steps(1, end);`;
+      } else {
+        const segCandidates: MotionChannelKeyframe[] = [];
+        for (const tr of nodeTracks) {
+          const match = tr.keyframes.find((k) => Math.abs(k.timeMs - nextMs) <= 2);
+          if (match !== undefined) segCandidates.push(match);
+        }
+        const segKf =
+          segCandidates.find((k) => k.spring !== undefined || k.bezier !== undefined) ??
+          segCandidates[0];
+        if (segKf !== undefined) {
+          segTimingDecl = `    animation-timing-function: ${formatCssTimingFunction(segKf, segSpan)};`;
+        }
       }
     }
     if (decls.length > 0) {
@@ -666,7 +1027,15 @@ export function exportMotionClipCssDetailed(
         : rawRevTracks;
 
     const rootComment = nodeId === rootId ? ' /* root */' : '';
+    const customOriginCss = isCustomAnchor(bar?.anchorPoint)
+      ? `\n  transform-origin: ${formatTransformOriginPct(bar.anchorPoint)};`
+      : '';
+    const nodeAutoOrient = bar?.autoOrient === true;
     const nodeBlocks: string[] = [];
+
+    const rate = resolveClipPlaybackRate(clip);
+    const cssFwdDurMs = Math.max(10, Math.round(durationMs / rate));
+    const cssRevDurMs = Math.max(10, Math.round(reverseDurationMs / rate));
 
     if (fwdTracks.length > 0) {
       const fwd = buildKeyframesCssBlock(
@@ -677,28 +1046,31 @@ export function exportMotionClipCssDetailed(
         inMs,
         outMs,
         hasTrimRange,
+        nodeAutoOrient,
       );
       if (fwd.keyframesCss !== null) {
         nodeBlocks.push(fwd.keyframesCss);
         if (stateDriven) {
           nodeBlocks.push(
-            `[data-motion-${clipKey}="forward"] .${animName},\n.${animName}[data-motion-${clipKey}="forward"] {${rootComment}\n  animation: ${animName} ${Math.round(durationMs)}ms ${fwd.timingFn} ${iteration} ${direction} both;\n}`,
+            `[data-motion-${clipKey}="forward"] .${animName},\n.${animName}[data-motion-${clipKey}="forward"] {${rootComment}${customOriginCss}\n  animation: ${animName} ${cssFwdDurMs}ms ${fwd.timingFn} ${iteration} ${direction} both;\n}`,
           );
         } else {
           nodeBlocks.push(
-            `.${animName} {${rootComment}\n  animation: ${animName} ${Math.round(durationMs)}ms ${fwd.timingFn} ${iteration} ${direction} both;\n}`,
+            `.${animName} {${rootComment}${customOriginCss}\n  animation: ${animName} ${cssFwdDurMs}ms ${fwd.timingFn} ${iteration} ${direction} both;\n}`,
           );
         }
+      } else if (customOriginCss.length > 0 && fwd.pathFillKeyframesCss !== null) {
+        nodeBlocks.push(`.${animName} {${rootComment}${customOriginCss}\n}`);
       }
       if (fwd.pathFillKeyframesCss !== null) {
         nodeBlocks.push(fwd.pathFillKeyframesCss);
         if (stateDriven) {
           nodeBlocks.push(
-            `[data-motion-${clipKey}="forward"] .${animName} > path,\n.${animName}[data-motion-${clipKey}="forward"] > path {\n  animation: ${animName}-path-fill ${Math.round(durationMs)}ms ${fwd.timingFn} ${iteration} ${direction} both;\n}`,
+            `[data-motion-${clipKey}="forward"] .${animName} > path,\n.${animName}[data-motion-${clipKey}="forward"] > path {\n  animation: ${animName}-path-fill ${cssFwdDurMs}ms ${fwd.timingFn} ${iteration} ${direction} both;\n}`,
           );
         } else {
           nodeBlocks.push(
-            `.${animName} > path {\n  animation: ${animName}-path-fill ${Math.round(durationMs)}ms ${fwd.timingFn} ${iteration} ${direction} both;\n}`,
+            `.${animName} > path {\n  animation: ${animName}-path-fill ${cssFwdDurMs}ms ${fwd.timingFn} ${iteration} ${direction} both;\n}`,
           );
         }
       }
@@ -714,16 +1086,17 @@ export function exportMotionClipCssDetailed(
         0,
         reverseDurationMs,
         false,
+        nodeAutoOrient,
       );
       if (rev.keyframesCss !== null) {
         nodeBlocks.push(rev.keyframesCss);
         if (stateDriven) {
           nodeBlocks.push(
-            `[data-motion-${clipKey}="reverse"] .${animName},\n.${animName}[data-motion-${clipKey}="reverse"] {\n  animation: ${revAnimName} ${Math.round(reverseDurationMs)}ms ${rev.timingFn} 1 normal both;\n}`,
+            `[data-motion-${clipKey}="reverse"] .${animName},\n.${animName}[data-motion-${clipKey}="reverse"] {${customOriginCss}\n  animation: ${revAnimName} ${cssRevDurMs}ms ${rev.timingFn} 1 normal both;\n}`,
           );
         } else {
           nodeBlocks.push(
-            `.${revAnimName} {\n  animation: ${revAnimName} ${Math.round(reverseDurationMs)}ms ${rev.timingFn} 1 normal both;\n}`,
+            `.${revAnimName} {${customOriginCss}\n  animation: ${revAnimName} ${cssRevDurMs}ms ${rev.timingFn} 1 normal both;\n}`,
           );
         }
       }
@@ -731,11 +1104,11 @@ export function exportMotionClipCssDetailed(
         nodeBlocks.push(rev.pathFillKeyframesCss);
         if (stateDriven) {
           nodeBlocks.push(
-            `[data-motion-${clipKey}="reverse"] .${animName} > path,\n.${animName}[data-motion-${clipKey}="reverse"] > path {\n  animation: ${revAnimName}-path-fill ${Math.round(reverseDurationMs)}ms ${rev.timingFn} 1 normal both;\n}`,
+            `[data-motion-${clipKey}="reverse"] .${animName} > path,\n.${animName}[data-motion-${clipKey}="reverse"] > path {\n  animation: ${revAnimName}-path-fill ${cssRevDurMs}ms ${rev.timingFn} 1 normal both;\n}`,
           );
         } else {
           nodeBlocks.push(
-            `.${revAnimName} > path {\n  animation: ${revAnimName}-path-fill ${Math.round(reverseDurationMs)}ms ${rev.timingFn} 1 normal both;\n}`,
+            `.${revAnimName} > path {\n  animation: ${revAnimName}-path-fill ${cssRevDurMs}ms ${rev.timingFn} 1 normal both;\n}`,
           );
         }
       }
@@ -806,25 +1179,14 @@ export function colorWithAlphaCss(color: string, opacity: number): string {
 // ------------------------------------------------------------------ Lottie v5.7 JSON Export
 
 function hexToLottieRgba(hex: string): readonly [number, number, number, number] {
-  const s = hex.trim();
-  if (s.startsWith('#')) {
-    const clean = s.slice(1);
-    if (clean.length === 6) {
-      return [
-        Math.round((parseInt(clean.slice(0, 2), 16) / 255) * 1000) / 1000,
-        Math.round((parseInt(clean.slice(2, 4), 16) / 255) * 1000) / 1000,
-        Math.round((parseInt(clean.slice(4, 6), 16) / 255) * 1000) / 1000,
-        1,
-      ];
-    }
-    if (clean.length === 3) {
-      return [
-        Math.round((parseInt(clean[0]! + clean[0]!, 16) / 255) * 1000) / 1000,
-        Math.round((parseInt(clean[1]! + clean[1]!, 16) / 255) * 1000) / 1000,
-        Math.round((parseInt(clean[2]! + clean[2]!, 16) / 255) * 1000) / 1000,
-        1,
-      ];
-    }
+  const parsed = parseColorToRgba255(hex);
+  if (parsed !== null) {
+    return [
+      Math.round((parsed[0] / 255) * 1000) / 1000,
+      Math.round((parsed[1] / 255) * 1000) / 1000,
+      Math.round((parsed[2] / 255) * 1000) / 1000,
+      Math.round(parsed[3] * 1000) / 1000,
+    ];
   }
   return [0.486, 0.361, 1, 1];
 }
@@ -837,10 +1199,18 @@ function lottieBezierTangents(kf: MotionChannelKeyframe | undefined): {
     kf?.bezier !== undefined
       ? kf.bezier
       : defaultBezierForEasing(kf?.easing ?? 'ease-out');
+  const cx1 = Math.max(0, Math.min(1, finiteNum(x1, 0.16)));
+  const cx2 = Math.max(0, Math.min(1, finiteNum(x2, 0.3)));
   return {
-    o: { x: [x1], y: [y1] },
-    i: { x: [x2], y: [y2] },
+    o: { x: [cx1], y: [finiteNum(y1, 1)] },
+    i: { x: [cx2], y: [finiteNum(y2, 1)] },
   };
+}
+
+export interface LottieMarkerJson {
+  readonly tm: number;
+  readonly cm: string;
+  readonly dr: number;
 }
 
 export interface LottieAnimationJson {
@@ -854,11 +1224,14 @@ export interface LottieAnimationJson {
   readonly ddd: 0;
   readonly assets: readonly [];
   readonly layers: readonly Record<string, unknown>[];
+  readonly markers?: readonly LottieMarkerJson[];
 }
 
 /**
  * Exports an EcoMotion clip to a valid **Lottie v5.7 JSON** animation document
- * with animated shape layers, keyframed Position / Rotation / Opacity / Fill, and Bézier curves.
+ * with animated shape layers (`rc`/`el`/`sh`), text layers (`ty: 5`), keyframed
+ * Position / Scale / Rotation / Opacity / Fill / Stroke / Corner Radius / Path Morph,
+ * Trim Paths (`ty: 'tm'`), Hold keyframes (`h: 1`), markers, and Bézier curves.
  */
 export function exportMotionToLottieJson(
   nodes: NodeMap,
@@ -866,12 +1239,13 @@ export function exportMotionToLottieJson(
   clip: MotionClip,
   options: { readonly fps?: number } = {},
 ): LottieAnimationJson {
-  const fps = Math.max(12, Math.min(120, Math.round(options.fps ?? 60)));
+  const fps = Math.max(12, Math.min(120, Math.round(finiteNum(options.fps ?? 60, 60))));
+  const rate = resolveClipPlaybackRate(clip);
   const durationMs = collectClipDurationMs(clip);
-  const totalFrames = Math.max(1, Math.round((durationMs / 1000) * fps));
+  const totalFrames = Math.max(1, Math.round((durationMs / 1000 / rate) * fps));
   const rootNode = nodes[rootId];
-  const compW = Math.max(1, Math.round(rootNode?.size.width ?? 400));
-  const compH = Math.max(1, Math.round(rootNode?.size.height ?? 300));
+  const compW = Math.max(1, Math.round(finiteNum(rootNode?.size.width ?? 400, 400)));
+  const compH = Math.max(1, Math.round(finiteNum(rootNode?.size.height ?? 300, 300)));
   const tracks = resolveExportChannelTracks(nodes, clip);
 
   // Collect layers inside rootId (either keyed layers or all visible direct/nested shapes).
@@ -886,7 +1260,7 @@ export function exportMotionToLottieJson(
     if (layerIds.size === 0) layerIds.add(rootId);
   }
 
-  const msToFrame = (ms: number) => Math.round((ms / 1000) * fps * 100) / 100;
+  const msToFrame = (ms: number) => round2((finiteNum(ms) / 1000 / rate) * fps);
   const layers: Record<string, unknown>[] = [];
   let ind = 1;
 
@@ -904,11 +1278,28 @@ export function exportMotionToLottieJson(
     const rotTr = nodeTracks.find((t) => t.channel === 'rotation');
     const opTr = nodeTracks.find((t) => t.channel === 'opacity');
     const fillTr = nodeTracks.find((t) => t.channel === 'fill');
+    const strokeTr = nodeTracks.find((t) => t.channel === 'stroke');
+    const strokeWidthTr = nodeTracks.find((t) => t.channel === 'strokeWidth');
+    const radTr = nodeTracks.find((t) => t.channel === 'cornerRadius');
+    const pathTr = nodeTracks.find((t) => t.channel === 'path');
+    const letterSpacingTr = nodeTracks.find((t) => t.channel === 'letterSpacing');
+    const textRevealTr = nodeTracks.find((t) => t.channel === 'textReveal');
+    const wTr = nodeTracks.find((t) => t.channel === 'width');
+    const hTr = nodeTracks.find((t) => t.channel === 'height');
 
-    const w = Math.max(1, node.size.width);
-    const h = Math.max(1, node.size.height);
+    const w = Math.max(1, finiteNum(node.size.width, 1));
+    const h = Math.max(1, finiteNum(node.size.height, 1));
+    const posX = finiteNum(node.position.x);
+    const posY = finiteNum(node.position.y);
+    const customAnchor = isCustomAnchor(bar?.anchorPoint) ? bar.anchorPoint : null;
+    const anchorOffX = customAnchor ? round2(customAnchor.x * w - w / 2) : 0;
+    const anchorOffY = customAnchor ? round2(customAnchor.y * h - h / 2) : 0;
+    const aoFlag = bar?.autoOrient === true ? 1 : 0;
+    const trimStartTr = nodeTracks.find((t) => t.channel === 'trimStart');
+    const trimEndTr = nodeTracks.find((t) => t.channel === 'trimEnd');
+    const trimOffsetTr = nodeTracks.find((t) => t.channel === 'trimOffset');
 
-    // Position keyframes (Lottie uses layer center position when anchor is [0,0] on centered shape).
+    // Position keyframes (Lottie shape geometry is centered around [0,0], so shift anchor & position together for custom pivots).
     let posProp: Record<string, unknown>;
     if (xTr !== undefined || yTr !== undefined) {
       const stopSet = new Set<number>([0]);
@@ -916,25 +1307,42 @@ export function exportMotionToLottieJson(
       yTr?.keyframes.forEach((k) => stopSet.add(k.timeMs));
       const stops = [...stopSet].sort((a, b) => a - b);
       const kList = stops.map((ms, idx) => {
-        const sx = xTr !== undefined ? sampleChannelTrackAtTime(xTr, ms) : node.position.x;
-        const sy = yTr !== undefined ? sampleChannelTrackAtTime(yTr, ms) : node.position.y;
-        const cx = (typeof sx === 'number' ? sx : node.position.x) + w / 2;
-        const cy = (typeof sy === 'number' ? sy : node.position.y) + h / 2;
+        const sx = xTr !== undefined ? sampleChannelTrackAtTime(xTr, ms) : posX;
+        const sy = yTr !== undefined ? sampleChannelTrackAtTime(yTr, ms) : posY;
+        const cx = (typeof sx === 'number' && Number.isFinite(sx) ? sx : posX) + w / 2 + anchorOffX;
+        const cy = (typeof sy === 'number' && Number.isFinite(sy) ? sy : posY) + h / 2 + anchorOffY;
         const nextMs = stops[idx + 1];
         const nextKf =
           nextMs !== undefined
             ? xTr?.keyframes.find((k) => k.timeMs === nextMs) ??
               yTr?.keyframes.find((k) => k.timeMs === nextMs)
             : undefined;
+        const isHold =
+          idx < stops.length - 1 &&
+          (xTr?.keyframes.some((k) => Math.abs(k.timeMs - ms) <= 2 && k.hold === true) ||
+            yTr?.keyframes.some((k) => Math.abs(k.timeMs - ms) <= 2 && k.hold === true));
+        let spatialTangents: Record<string, unknown> = {};
+        if (!isHold && idx < stops.length - 1 && nextMs !== undefined && trackHasSpatialHandles(xTr, yTr)) {
+          const curSp = getSpatialTangentsAtTime(xTr, yTr, ms);
+          const nxtSp = getSpatialTangentsAtTime(xTr, yTr, nextMs);
+          spatialTangents = {
+            to: [round2(curSp.spatialOut?.x ?? 0), round2(curSp.spatialOut?.y ?? 0), 0],
+            ti: [round2(nxtSp.spatialIn?.x ?? 0), round2(nxtSp.spatialIn?.y ?? 0), 0],
+          };
+        }
         return {
           t: msToFrame(ms),
-          s: [Math.round(cx * 100) / 100, Math.round(cy * 100) / 100, 0],
-          ...(idx < stops.length - 1 ? lottieBezierTangents(nextKf) : {}),
+          s: [round2(cx), round2(cy), 0],
+          ...(idx < stops.length - 1
+            ? isHold
+              ? { h: 1 }
+              : { ...lottieBezierTangents(nextKf), ...spatialTangents }
+            : {}),
         };
       });
       posProp = { a: 1, k: kList };
     } else {
-      posProp = { a: 0, k: [node.position.x + w / 2, node.position.y + h / 2, 0] };
+      posProp = { a: 0, k: [round2(posX + w / 2 + anchorOffX), round2(posY + h / 2 + anchorOffY), 0] };
     }
 
     // Rotation keyframes (degrees).
@@ -945,12 +1353,12 @@ export function exportMotionToLottieJson(
         a: 1,
         k: sorted.map((kf, idx) => ({
           t: msToFrame(kf.timeMs),
-          s: [Math.round((((typeof kf.value === 'number' ? kf.value : 0) * 180) / Math.PI) * 100) / 100],
-          ...(idx < sorted.length - 1 ? lottieBezierTangents(sorted[idx + 1]) : {}),
+          s: [round2(((typeof kf.value === 'number' ? finiteNum(kf.value) : 0) * 180) / Math.PI)],
+          ...(idx < sorted.length - 1 ? (kf.hold === true ? { h: 1 } : lottieBezierTangents(sorted[idx + 1])) : {}),
         })),
       };
     } else {
-      rotProp = { a: 0, k: Math.round(((node.rotation * 180) / Math.PI) * 100) / 100 };
+      rotProp = { a: 0, k: round2((finiteNum(node.rotation) * 180) / Math.PI) };
     }
 
     // Opacity keyframes (0..100).
@@ -961,23 +1369,140 @@ export function exportMotionToLottieJson(
         a: 1,
         k: sorted.map((kf, idx) => ({
           t: msToFrame(kf.timeMs),
-          s: [Math.round((typeof kf.value === 'number' ? kf.value : 1) * 100)],
-          ...(idx < sorted.length - 1 ? lottieBezierTangents(sorted[idx + 1]) : {}),
+          s: [Math.max(0, Math.min(100, Math.round((typeof kf.value === 'number' ? finiteNum(kf.value, 1) : 1) * 100)))],
+          ...(idx < sorted.length - 1 ? (kf.hold === true ? { h: 1 } : lottieBezierTangents(sorted[idx + 1])) : {}),
         })),
       };
     } else {
-      opProp = { a: 0, k: Math.round(node.opacity * 100) };
+      opProp = { a: 0, k: Math.max(0, Math.min(100, Math.round(finiteNum(node.opacity, 1) * 100))) };
+    }
+
+    // Scale keyframes (percentage relative to resting width/height).
+    let scaleProp: Record<string, unknown>;
+    if (
+      (wTr !== undefined && wTr.keyframes.length >= 2) ||
+      (hTr !== undefined && hTr.keyframes.length >= 2)
+    ) {
+      const stopSet = new Set<number>([0]);
+      wTr?.keyframes.forEach((k) => stopSet.add(k.timeMs));
+      hTr?.keyframes.forEach((k) => stopSet.add(k.timeMs));
+      const stops = [...stopSet].sort((a, b) => a - b);
+      const kList = stops.map((ms, idx) => {
+        const sw = wTr !== undefined ? sampleChannelTrackAtTime(wTr, ms) : w;
+        const sh = hTr !== undefined ? sampleChannelTrackAtTime(hTr, ms) : h;
+        const sx = round2(((typeof sw === 'number' && Number.isFinite(sw) ? sw : w) / w) * 100);
+        const sy = round2(((typeof sh === 'number' && Number.isFinite(sh) ? sh : h) / h) * 100);
+        const nextMs = stops[idx + 1];
+        const nextKf =
+          nextMs !== undefined
+            ? wTr?.keyframes.find((k) => k.timeMs === nextMs) ??
+              hTr?.keyframes.find((k) => k.timeMs === nextMs)
+            : undefined;
+        const isScaleHold =
+          idx < stops.length - 1 &&
+          (wTr?.keyframes.some((k) => Math.abs(k.timeMs - ms) <= 2 && k.hold === true) ||
+            hTr?.keyframes.some((k) => Math.abs(k.timeMs - ms) <= 2 && k.hold === true));
+        return {
+          t: msToFrame(ms),
+          s: [sx, sy, 100],
+          ...(idx < stops.length - 1
+            ? isScaleHold
+              ? { h: 1 }
+              : lottieBezierTangents(nextKf)
+            : {}),
+        };
+      });
+      scaleProp = { a: 1, k: kList };
+    } else {
+      scaleProp = { a: 0, k: [100, 100, 100] };
+    }
+
+    const ksBase = {
+      o: opProp,
+      r: rotProp,
+      p: posProp,
+      a: { a: 0, k: [anchorOffX, anchorOffY, 0] },
+      s: scaleProp,
+    };
+
+    // Text layer (`ty: 5`) with native Lottie `t.d.k` document keyframes for color / tracking / textReveal.
+    if (node.type === 'text') {
+      const textNode = node as TextNode;
+      const justification = textNode.textAlign === 'right' ? 1 : textNode.textAlign === 'center' ? 2 : 0;
+      const fontSize = Math.max(1, round2(finiteNum(textNode.fontSize, 16)));
+      const lineHeight = round2(Math.max(1, fontSize * finiteNum(textNode.lineHeight, 1.2)));
+      const buildTextDoc = (ms: number) => {
+        const rawColor = fillTr !== undefined ? sampleChannelTrackAtTime(fillTr, ms) : textNode.color;
+        const rgba = hexToLottieRgba(resolveColorValueString(rawColor, textNode.color || '#000000'));
+        const rawLs = letterSpacingTr !== undefined ? sampleChannelTrackAtTime(letterSpacingTr, ms) : textNode.letterSpacing;
+        const lsPx = typeof rawLs === 'number' && Number.isFinite(rawLs) ? rawLs : finiteNum(textNode.letterSpacing, 0);
+        const tracking = Math.round((lsPx / fontSize) * 1000);
+        let displayedText = textNode.text;
+        if (textRevealTr !== undefined) {
+          const rv = sampleChannelTrackAtTime(textRevealTr, ms);
+          if (typeof rv === 'number' && Number.isFinite(rv)) {
+            const pct = Math.max(0, Math.min(100, rv));
+            const chars = Array.from(textNode.text);
+            displayedText = pct >= 99.9 ? textNode.text : chars.slice(0, Math.round((chars.length * pct) / 100)).join('');
+          }
+        }
+        return {
+          s: fontSize,
+          f: textNode.fontFamily || 'Inter',
+          t: displayedText,
+          j: justification,
+          tr: tracking,
+          lh: lineHeight,
+          ls: 0,
+          fc: [rgba[0], rgba[1], rgba[2]],
+        };
+      };
+
+      const docStopSet = new Set<number>([0]);
+      if (textRevealTr !== undefined && textRevealTr.keyframes.length >= 2) {
+        const sortedRv = sortChannelKeyframes(textRevealTr.keyframes);
+        const rvStart = sortedRv[0]!.timeMs;
+        const rvEnd = sortedRv[sortedRv.length - 1]!.timeMs;
+        const charCount = Math.max(1, Array.from(textNode.text).length);
+        const steps = Math.min(charCount, 24);
+        for (let i = 0; i <= steps; i++) {
+          docStopSet.add(round2(rvStart + ((rvEnd - rvStart) * i) / steps));
+        }
+      }
+      letterSpacingTr?.keyframes.forEach((k) => docStopSet.add(k.timeMs));
+      fillTr?.keyframes.forEach((k) => docStopSet.add(k.timeMs));
+      const docStops = [...docStopSet].sort((a, b) => a - b);
+
+      layers.push({
+        ddd: 0,
+        ind: ind++,
+        ty: 5,
+        nm: node.name,
+        sr: 1,
+        ks: ksBase,
+        ao: aoFlag,
+        t: {
+          d: {
+            k: docStops.map((ms) => ({
+              t: msToFrame(ms),
+              s: buildTextDoc(ms),
+            })),
+          },
+          p: {},
+          m: { g: 1, a: { a: 0, k: [0, 0] } },
+          a: [],
+        },
+        ip: layerIp,
+        op: Math.max(layerIp + 1, layerOp),
+        st: 0,
+        bm: 0,
+      });
+      continue;
     }
 
     // Fill color (animated or static; gradients export using their primary stop color in Lottie v5.7).
-    const resolveFillHex = (v: unknown): string => {
-      if (typeof v === 'string') return v;
-      if (v !== null && v !== undefined && isGradientPaintValue(v as never)) {
-        return (v as GradientPaint).stops[0]?.color ?? '#7C5CFF';
-      }
-      return '#7C5CFF';
-    };
     const baseFillHex = extractChannelValue(node, 'fill');
+    const hasFillPaint = node.fills.length > 0 || fillTr !== undefined;
     let fillColorProp: Record<string, unknown>;
     if (fillTr !== undefined && fillTr.keyframes.length >= 2) {
       const sorted = sortChannelKeyframes(fillTr.keyframes);
@@ -985,32 +1510,207 @@ export function exportMotionToLottieJson(
         a: 1,
         k: sorted.map((kf, idx) => ({
           t: msToFrame(kf.timeMs),
-          s: hexToLottieRgba(resolveFillHex(kf.value)),
-          ...(idx < sorted.length - 1 ? lottieBezierTangents(sorted[idx + 1]) : {}),
+          s: hexToLottieRgba(resolveColorValueString(kf.value)),
+          ...(idx < sorted.length - 1 ? (kf.hold === true ? { h: 1 } : lottieBezierTangents(sorted[idx + 1])) : {}),
         })),
       };
     } else {
       fillColorProp = {
         a: 0,
-        k: hexToLottieRgba(resolveFillHex(baseFillHex)),
+        k: hexToLottieRgba(resolveColorValueString(baseFillHex)),
       };
     }
 
-    const shapePrimitive =
-      node.type === 'ellipse'
-        ? {
-            ty: 'el',
-            nm: 'Ellipse',
-            p: { a: 0, k: [0, 0] },
-            s: { a: 0, k: [w, h] },
-          }
-        : {
-            ty: 'rc',
-            nm: 'Rectangle',
-            p: { a: 0, k: [0, 0] },
-            s: { a: 0, k: [w, h] },
-            r: { a: 0, k: node.cornerRadius },
+    const baseFillOpacityPct = hasFillPaint
+      ? Math.max(0, Math.min(100, Math.round(finiteNum(node.fills[0]?.opacity ?? 1, 1) * 100)))
+      : 0;
+
+    // Shape primitives (`sh` for PathNode with optional morph keyframes, `el` for ellipse, `rc` for rect/frame).
+    const shapeItems: Record<string, unknown>[] = [];
+    if (node.type === 'path') {
+      const cx = w / 2;
+      const cy = h / 2;
+      const baseContours = node.contours.length > 0 ? node.contours : [{ points: node.points, closed: node.closed }];
+      const sortedPathKfs = pathTr !== undefined ? sortChannelKeyframes(pathTr.keyframes) : [];
+      const contourCount = baseContours.length;
+      for (let ci = 0; ci < contourCount; ci++) {
+        const baseContour = baseContours[ci]!;
+        const canMorph =
+          sortedPathKfs.length >= 2 &&
+          sortedPathKfs.every((kf) => {
+            if (!isPathContoursVal(kf.value)) return false;
+            const c = kf.value[ci];
+            return c !== undefined && c.points.length === baseContour.points.length && c.points.length > 0;
+          });
+        const ksShape: Record<string, unknown> = canMorph
+          ? {
+              a: 1,
+              k: sortedPathKfs.map((kf, idx) => {
+                const c = (kf.value as readonly PathContour[])[ci]!;
+                return {
+                  t: msToFrame(kf.timeMs),
+                  s: [lottieShapeFromContour(c, cx, cy)],
+                  ...(idx < sortedPathKfs.length - 1
+                    ? kf.hold === true
+                      ? { h: 1 }
+                      : lottieBezierTangents(sortedPathKfs[idx + 1])
+                    : {}),
+                };
+              }),
+            }
+          : {
+              a: 0,
+              k: lottieShapeFromContour(baseContour, cx, cy),
+            };
+        shapeItems.push({
+          ty: 'sh',
+          nm: contourCount > 1 ? `Path ${ci + 1}` : 'Path',
+          ks: ksShape,
+        });
+      }
+    } else if (node.type === 'ellipse') {
+      shapeItems.push({
+        ty: 'el',
+        nm: 'Ellipse',
+        p: { a: 0, k: [0, 0] },
+        s: { a: 0, k: [w, h] },
+      });
+    } else {
+      let radiusProp: Record<string, unknown>;
+      if (radTr !== undefined && radTr.keyframes.length >= 2) {
+        const sorted = sortChannelKeyframes(radTr.keyframes);
+        radiusProp = {
+          a: 1,
+          k: sorted.map((kf, idx) => ({
+            t: msToFrame(kf.timeMs),
+            s: [Math.max(0, round2(typeof kf.value === 'number' ? finiteNum(kf.value) : 0))],
+            ...(idx < sorted.length - 1 ? (kf.hold === true ? { h: 1 } : lottieBezierTangents(sorted[idx + 1])) : {}),
+          })),
+        };
+      } else {
+        radiusProp = { a: 0, k: Math.max(0, round2(finiteNum(node.cornerRadius))) };
+      }
+      shapeItems.push({
+        ty: 'rc',
+        nm: 'Rectangle',
+        p: { a: 0, k: [0, 0] },
+        s: { a: 0, k: [w, h] },
+        r: radiusProp,
+      });
+    }
+
+    // Native Lottie Trim Paths modifier (`ty: 'tm'`) for PathNode before stroke.
+    if (
+      node.type === 'path' &&
+      (trimStartTr !== undefined ||
+        trimEndTr !== undefined ||
+        trimOffsetTr !== undefined ||
+        node.trimStart !== undefined ||
+        node.trimEnd !== undefined ||
+        node.trimOffset !== undefined)
+    ) {
+      const buildScalarProp = (
+        tr: MotionChannelTrack | undefined,
+        fallback: number,
+        minVal?: number,
+        maxVal?: number,
+      ): Record<string, unknown> => {
+        const clamp = (v: number) => {
+          let n = finiteNum(v, fallback);
+          if (minVal !== undefined) n = Math.max(minVal, n);
+          if (maxVal !== undefined) n = Math.min(maxVal, n);
+          return round2(n);
+        };
+        if (tr !== undefined && tr.keyframes.length >= 2) {
+          const sorted = sortChannelKeyframes(tr.keyframes);
+          return {
+            a: 1,
+            k: sorted.map((kf, idx) => ({
+              t: msToFrame(kf.timeMs),
+              s: [clamp(typeof kf.value === 'number' ? kf.value : fallback)],
+              ...(idx < sorted.length - 1 ? (kf.hold === true ? { h: 1 } : lottieBezierTangents(sorted[idx + 1])) : {}),
+            })),
           };
+        }
+        return { a: 0, k: clamp(fallback) };
+      };
+      shapeItems.push({
+        ty: 'tm',
+        nm: 'Trim Paths',
+        s: buildScalarProp(trimStartTr, node.trimStart ?? 0, 0, 100),
+        e: buildScalarProp(trimEndTr, node.trimEnd ?? 100, 0, 100),
+        o: buildScalarProp(trimOffsetTr, node.trimOffset ?? 0),
+        m: 1,
+      });
+    }
+
+    // Stroke item (`st`) when stroke exists or is animated.
+    const baseStroke = node.strokes[0];
+    const hasStroke =
+      strokeTr !== undefined ||
+      strokeWidthTr !== undefined ||
+      (baseStroke !== undefined && finiteNum(baseStroke.width, 0) > 0);
+    if (hasStroke) {
+      let strokeColorProp: Record<string, unknown>;
+      if (strokeTr !== undefined && strokeTr.keyframes.length >= 2) {
+        const sorted = sortChannelKeyframes(strokeTr.keyframes);
+        strokeColorProp = {
+          a: 1,
+          k: sorted.map((kf, idx) => ({
+            t: msToFrame(kf.timeMs),
+            s: hexToLottieRgba(resolveColorValueString(kf.value, baseStroke?.color ?? '#FFFFFF')),
+            ...(idx < sorted.length - 1 ? (kf.hold === true ? { h: 1 } : lottieBezierTangents(sorted[idx + 1])) : {}),
+          })),
+        };
+      } else {
+        strokeColorProp = {
+          a: 0,
+          k: hexToLottieRgba(resolveColorValueString(baseStroke?.color ?? '#FFFFFF', '#FFFFFF')),
+        };
+      }
+      let strokeWidthProp: Record<string, unknown>;
+      if (strokeWidthTr !== undefined && strokeWidthTr.keyframes.length >= 2) {
+        const sorted = sortChannelKeyframes(strokeWidthTr.keyframes);
+        strokeWidthProp = {
+          a: 1,
+          k: sorted.map((kf, idx) => ({
+            t: msToFrame(kf.timeMs),
+            s: [Math.max(0, round2(typeof kf.value === 'number' ? finiteNum(kf.value) : 0))],
+            ...(idx < sorted.length - 1 ? (kf.hold === true ? { h: 1 } : lottieBezierTangents(sorted[idx + 1])) : {}),
+          })),
+        };
+      } else {
+        strokeWidthProp = { a: 0, k: Math.max(0, round2(finiteNum(baseStroke?.width ?? 1, 1))) };
+      }
+      shapeItems.push({
+        ty: 'st',
+        nm: 'Stroke',
+        c: strokeColorProp,
+        o: { a: 0, k: 100 },
+        w: strokeWidthProp,
+        lc: 2,
+        lj: 2,
+        ml: 4,
+      });
+    }
+
+    shapeItems.push(
+      {
+        ty: 'fl',
+        nm: 'Fill',
+        c: fillColorProp,
+        o: { a: 0, k: baseFillOpacityPct },
+        r: 1,
+      },
+      {
+        ty: 'tr',
+        p: { a: 0, k: [0, 0] },
+        a: { a: 0, k: [0, 0] },
+        s: { a: 0, k: [100, 100] },
+        r: { a: 0, k: 0 },
+        o: { a: 0, k: 100 },
+      },
+    );
 
     layers.push({
       ddd: 0,
@@ -1018,36 +1718,13 @@ export function exportMotionToLottieJson(
       ty: 4,
       nm: node.name,
       sr: 1,
-      ks: {
-        o: opProp,
-        r: rotProp,
-        p: posProp,
-        a: { a: 0, k: [0, 0, 0] },
-        s: { a: 0, k: [100, 100, 100] },
-      },
-      ao: 0,
+      ks: ksBase,
+      ao: aoFlag,
       shapes: [
         {
           ty: 'gr',
           nm: node.name,
-          it: [
-            shapePrimitive,
-            {
-              ty: 'fl',
-              nm: 'Fill',
-              c: fillColorProp,
-              o: { a: 0, k: 100 },
-              r: 1,
-            },
-            {
-              ty: 'tr',
-              p: { a: 0, k: [0, 0] },
-              a: { a: 0, k: [0, 0] },
-              s: { a: 0, k: [100, 100] },
-              r: { a: 0, k: 0 },
-              o: { a: 0, k: 100 },
-            },
-          ],
+          it: shapeItems,
         },
       ],
       ip: layerIp,
@@ -1056,6 +1733,15 @@ export function exportMotionToLottieJson(
       bm: 0,
     });
   }
+
+  const markers =
+    clip.markers !== undefined && clip.markers.length > 0
+      ? clip.markers.map((m) => ({
+          tm: msToFrame(m.timeMs),
+          cm: m.label,
+          dr: 0,
+        }))
+      : undefined;
 
   return {
     v: '5.7.4',
@@ -1068,6 +1754,7 @@ export function exportMotionToLottieJson(
     ddd: 0,
     assets: [],
     layers,
+    ...(markers !== undefined ? { markers } : {}),
   };
 }
 
@@ -1248,23 +1935,21 @@ function toPascalIdent(raw: string, fallback: string): string {
 }
 
 function round3(n: number): number {
-  return Math.round(n * 1000) / 1000;
+  return Number.isFinite(n) ? Math.round(n * 1000) / 1000 : 0;
 }
 
 function collectExportNodeTracks(
   nodes: NodeMap,
   clip: MotionClip,
+  track: 'forward' | 'reverse' = 'forward',
 ): Map<NodeId, MotionChannelTrack[]> {
-  const tracks = resolveExportChannelTracks(nodes, clip);
-  const byNode = new Map<NodeId, MotionChannelTrack[]>();
-  for (const tr of tracks) {
-    if (tr.muted === true || tr.keyframes.length === 0) continue;
-    if (clip.layerBars?.[tr.nodeId]?.hidden === true) continue;
-    const list = byNode.get(tr.nodeId) ?? [];
-    list.push(tr);
-    byNode.set(tr.nodeId, list);
+  const byNode = groupClipTracksByNode(nodes, clip, track);
+  const filtered = new Map<NodeId, MotionChannelTrack[]>();
+  for (const [nodeId, list] of byNode.entries()) {
+    if (clip.layerBars?.[nodeId]?.hidden === true) continue;
+    filtered.set(nodeId, list);
   }
-  return byNode;
+  return filtered;
 }
 
 function resolvePrimaryTransition(
@@ -1298,10 +1983,312 @@ function resolvePrimaryTransition(
   };
 }
 
+function buildFramerSampledState(
+  liveNode: SceneNode | undefined,
+  nodeTracks: readonly MotionChannelTrack[],
+  stops: readonly number[],
+  x0: number,
+  y0: number,
+  autoOrient = false,
+): {
+  readonly initialObj: Record<string, unknown>;
+  readonly animateObj: Record<string, unknown>;
+  readonly pathInitial: Record<string, unknown>;
+  readonly pathAnimate: Record<string, unknown>;
+  readonly hasPathProps: boolean;
+} {
+  const xTrack = nodeTracks.find((t) => t.channel === 'x');
+  const yTrack = nodeTracks.find((t) => t.channel === 'y');
+  const rotTrack = nodeTracks.find((t) => t.channel === 'rotation');
+  const opTrack = nodeTracks.find((t) => t.channel === 'opacity');
+  const wTrack = nodeTracks.find((t) => t.channel === 'width');
+  const hTrack = nodeTracks.find((t) => t.channel === 'height');
+  const radTrack = nodeTracks.find((t) => t.channel === 'cornerRadius');
+  const fillTrack = nodeTracks.find((t) => t.channel === 'fill');
+  const strokeTrack = nodeTracks.find((t) => t.channel === 'stroke');
+  const strokeWidthTrack = nodeTracks.find((t) => t.channel === 'strokeWidth');
+  const shadowTrack = nodeTracks.find((t) => t.channel === 'shadow');
+  const layerBlurTrack = nodeTracks.find((t) => t.channel === 'layerBlur');
+  const bgBlurTrack = nodeTracks.find((t) => t.channel === 'backgroundBlur');
+  const letterSpacingTrack = nodeTracks.find((t) => t.channel === 'letterSpacing');
+  const textRevealTrack = nodeTracks.find((t) => t.channel === 'textReveal');
+  const pathTrack = nodeTracks.find((t) => t.channel === 'path');
+  const trimStartTrack = nodeTracks.find((t) => t.channel === 'trimStart');
+  const trimEndTrack = nodeTracks.find((t) => t.channel === 'trimEnd');
+  const trimOffsetTrack = nodeTracks.find((t) => t.channel === 'trimOffset');
+
+  const isOutsideStroke =
+    liveNode !== undefined &&
+    liveNode.type !== 'path' &&
+    liveNode.type !== 'text' &&
+    liveNode.strokes[0]?.align === 'outside';
+  const isRtl = isNodeRtlText(liveNode);
+
+  const initialObj: Record<string, unknown> = {};
+  const animateObj: Record<string, unknown> = {};
+  const pathInitial: Record<string, unknown> = {};
+  const pathAnimate: Record<string, unknown> = {};
+
+  const assignValues = (
+    targetInit: Record<string, unknown>,
+    targetAnim: Record<string, unknown>,
+    key: string,
+    vals: readonly unknown[] | null,
+  ) => {
+    if (vals === null || vals.length === 0) return;
+    targetInit[key] = vals[0];
+    targetAnim[key] = vals.length <= 2 ? vals[vals.length - 1] : vals;
+  };
+
+  const sampleScalar = (
+    tr: MotionChannelTrack | undefined,
+    transform: (v: number) => number,
+  ): number[] | null => {
+    if (tr === undefined) return null;
+    return stops.map((ms) => {
+      const s = sampleChannelTrackAtTime(tr, ms);
+      return typeof s === 'number' && Number.isFinite(s) ? round3(transform(s)) : 0;
+    });
+  };
+
+  const hasSpatial = trackHasSpatialHandles(xTrack, yTrack);
+  if (xTrack !== undefined || yTrack !== undefined) {
+    if (hasSpatial || autoOrient) {
+      const sampledPts = stops.map((ms) =>
+        sampleMotionPositionAndOrient(xTrack, yTrack, x0, y0, ms, autoOrient),
+      );
+      if (xTrack !== undefined) {
+        assignValues(initialObj, animateObj, 'x', sampledPts.map((p) => round3(p.x - x0)));
+      }
+      if (yTrack !== undefined) {
+        assignValues(initialObj, animateObj, 'y', sampledPts.map((p) => round3(p.y - y0)));
+      }
+      if (autoOrient) {
+        const rotVals = stops.map((ms, idx) => {
+          const baseR = rotTrack !== undefined ? sampleChannelTrackAtTime(rotTrack, ms) : (liveNode?.rotation ?? 0);
+          const r = typeof baseR === 'number' && Number.isFinite(baseR) ? baseR : 0;
+          return round3(((r + sampledPts[idx]!.orientRad) * 180) / Math.PI);
+        });
+        assignValues(initialObj, animateObj, 'rotate', rotVals);
+      } else {
+        assignValues(initialObj, animateObj, 'rotate', sampleScalar(rotTrack, (v) => (v * 180) / Math.PI));
+      }
+    } else {
+      assignValues(initialObj, animateObj, 'x', sampleScalar(xTrack, (v) => v - x0));
+      assignValues(initialObj, animateObj, 'y', sampleScalar(yTrack, (v) => v - y0));
+      assignValues(initialObj, animateObj, 'rotate', sampleScalar(rotTrack, (v) => (v * 180) / Math.PI));
+    }
+  } else {
+    assignValues(initialObj, animateObj, 'rotate', sampleScalar(rotTrack, (v) => (v * 180) / Math.PI));
+  }
+  assignValues(initialObj, animateObj, 'opacity', sampleScalar(opTrack, (v) => v));
+  assignValues(initialObj, animateObj, 'width', sampleScalar(wTrack, (v) => v));
+  assignValues(initialObj, animateObj, 'height', sampleScalar(hTrack, (v) => v));
+  if (liveNode?.type !== 'ellipse' && liveNode?.type !== 'path') {
+    assignValues(initialObj, animateObj, 'borderRadius', sampleScalar(radTrack, (v) => v));
+  }
+
+  // Fill (solid + gradient + text color + path SVG fill).
+  if (fillTrack !== undefined) {
+    if (liveNode?.type === 'text') {
+      const vals = stops.map((ms) => {
+        const s = sampleChannelTrackAtTime(fillTrack, ms);
+        return typeof s === 'string' ? s : resolveColorValueString(s, liveNode.color || '#000000');
+      });
+      assignValues(initialObj, animateObj, 'color', vals);
+    } else if (liveNode?.type === 'path') {
+      const vals = stops.map((ms) => {
+        const s = sampleChannelTrackAtTime(fillTrack, ms);
+        return typeof s === 'string' ? applyNodeFillOpacity(s, liveNode) : resolveColorValueString(s);
+      });
+      assignValues(pathInitial, pathAnimate, 'fill', vals);
+    } else {
+      const hasGradient = stops.some((ms) => {
+        const s = sampleChannelTrackAtTime(fillTrack, ms);
+        return s !== null && isGradientPaintValue(s);
+      });
+      if (hasGradient) {
+        const gradVals = stops.map((ms) => {
+          const s = sampleChannelTrackAtTime(fillTrack, ms);
+          return s !== null && isGradientPaintValue(s) ? formatCssGradient(s) : 'none';
+        });
+        assignValues(initialObj, animateObj, 'backgroundImage', gradVals);
+      }
+      const hasSolid = stops.some((ms) => typeof sampleChannelTrackAtTime(fillTrack, ms) === 'string');
+      if (hasSolid) {
+        const bgVals = stops.map((ms) => {
+          const s = sampleChannelTrackAtTime(fillTrack, ms);
+          if (typeof s === 'string') return applyNodeFillOpacity(s, liveNode);
+          return s !== null && isGradientPaintValue(s)
+            ? applyNodeFillOpacity(s.stops[0]?.color ?? '#7C5CFF', liveNode)
+            : 'transparent';
+        });
+        assignValues(initialObj, animateObj, 'backgroundColor', bgVals);
+      }
+    }
+  }
+
+  // Stroke / strokeWidth (path SVG stroke vs border vs outside ring boxShadow).
+  if (strokeTrack !== undefined || strokeWidthTrack !== undefined) {
+    if (liveNode?.type === 'path') {
+      if (strokeTrack !== undefined) {
+        const vals = stops.map((ms) => {
+          const s = sampleChannelTrackAtTime(strokeTrack, ms);
+          return typeof s === 'string' ? applyNodeStrokeOpacity(s, liveNode) : liveNode.strokes[0]?.color ?? '#FFFFFF';
+        });
+        assignValues(pathInitial, pathAnimate, 'stroke', vals);
+      }
+      if (strokeWidthTrack !== undefined) {
+        const vals = stops.map((ms) => {
+          const s = sampleChannelTrackAtTime(strokeWidthTrack, ms);
+          return typeof s === 'number' && Number.isFinite(s) ? Math.max(0, round3(s)) : 0;
+        });
+        assignValues(pathInitial, pathAnimate, 'strokeWidth', vals);
+      }
+    } else if (liveNode?.type !== 'text' && !isOutsideStroke) {
+      initialObj['borderStyle'] = 'solid';
+      animateObj['borderStyle'] = 'solid';
+      if (strokeTrack !== undefined) {
+        const vals = stops.map((ms) => {
+          const s = sampleChannelTrackAtTime(strokeTrack, ms);
+          return typeof s === 'string' ? applyNodeStrokeOpacity(s, liveNode) : liveNode?.strokes[0]?.color ?? '#FFFFFF';
+        });
+        assignValues(initialObj, animateObj, 'borderColor', vals);
+      }
+      if (strokeWidthTrack !== undefined) {
+        const vals = stops.map((ms) => {
+          const s = sampleChannelTrackAtTime(strokeWidthTrack, ms);
+          return typeof s === 'number' && Number.isFinite(s) ? Math.max(0, round3(s)) : 0;
+        });
+        assignValues(initialObj, animateObj, 'borderWidth', vals);
+      }
+    }
+  }
+
+  // Shadow (merged cleanly with outside stroke ring when both apply).
+  if (shadowTrack !== undefined || (isOutsideStroke && (strokeTrack !== undefined || strokeWidthTrack !== undefined))) {
+    const vals = stops.map(
+      (ms) => resolveBoxShadowCss(liveNode, ms, strokeTrack, strokeWidthTrack, shadowTrack, isOutsideStroke) ?? 'none',
+    );
+    assignValues(initialObj, animateObj, 'boxShadow', vals);
+  }
+
+  if (layerBlurTrack !== undefined) {
+    const vals = stops.map((ms) => {
+      const lb = sampleChannelTrackAtTime(layerBlurTrack, ms);
+      return formatBlurCss(typeof lb === 'number' ? lb : 0);
+    });
+    assignValues(initialObj, animateObj, 'filter', vals);
+  }
+  if (bgBlurTrack !== undefined) {
+    const vals = stops.map((ms) => {
+      const bb = sampleChannelTrackAtTime(bgBlurTrack, ms);
+      return formatBlurCss(typeof bb === 'number' ? bb : 0);
+    });
+    assignValues(initialObj, animateObj, 'backdropFilter', vals);
+  }
+
+  if (letterSpacingTrack !== undefined && liveNode?.type === 'text') {
+    assignValues(initialObj, animateObj, 'letterSpacing', sampleScalar(letterSpacingTrack, (v) => v));
+  }
+  if (textRevealTrack !== undefined && liveNode?.type === 'text') {
+    const vals = stops.map((ms) => {
+      const rv = sampleChannelTrackAtTime(textRevealTrack, ms);
+      return formatTextRevealClipPath(typeof rv === 'number' ? rv : 100, isRtl);
+    });
+    assignValues(initialObj, animateObj, 'clipPath', vals);
+  }
+
+  if (pathTrack !== undefined && liveNode?.type === 'path') {
+    const vals = stops.map((ms) => {
+      const p = sampleChannelTrackAtTime(pathTrack, ms);
+      return isPathContoursVal(p) ? contoursToSvgPathD(p) : contoursToSvgPathD(liveNode.contours);
+    });
+    assignValues(pathInitial, pathAnimate, 'd', vals);
+  }
+  if (
+    liveNode?.type === 'path' &&
+    (trimStartTrack !== undefined ||
+      trimEndTrack !== undefined ||
+      trimOffsetTrack !== undefined ||
+      liveNode.trimStart !== undefined ||
+      liveNode.trimEnd !== undefined ||
+      liveNode.trimOffset !== undefined)
+  ) {
+    const lenVals: number[] = [];
+    const offVals: number[] = [];
+    for (const ms of stops) {
+      const tsRaw = trimStartTrack !== undefined ? sampleChannelTrackAtTime(trimStartTrack, ms) : (liveNode.trimStart ?? 0);
+      const teRaw = trimEndTrack !== undefined ? sampleChannelTrackAtTime(trimEndTrack, ms) : (liveNode.trimEnd ?? 100);
+      const toRaw = trimOffsetTrack !== undefined ? sampleChannelTrackAtTime(trimOffsetTrack, ms) : (liveNode.trimOffset ?? 0);
+      const s = Math.max(0, Math.min(100, typeof tsRaw === 'number' && Number.isFinite(tsRaw) ? tsRaw : 0));
+      const e = Math.max(0, Math.min(100, typeof teRaw === 'number' && Number.isFinite(teRaw) ? teRaw : 100));
+      const startPct = Math.min(s, e);
+      const endPct = Math.max(s, e);
+      const normOff = (((typeof toRaw === 'number' && Number.isFinite(toRaw) ? toRaw : 0) % 360) + 360) % 360;
+      lenVals.push(round3((endPct - startPct) / 100));
+      offVals.push(round3(startPct / 100 + normOff / 360));
+    }
+    assignValues(pathInitial, pathAnimate, 'pathLength', lenVals);
+    assignValues(pathInitial, pathAnimate, 'pathOffset', offVals);
+  }
+
+  return {
+    initialObj,
+    animateObj,
+    pathInitial,
+    pathAnimate,
+    hasPathProps: Object.keys(pathInitial).length > 0 || Object.keys(pathAnimate).length > 0,
+  };
+}
+
+function buildFramerTransitionObject(
+  nodeTracks: readonly MotionChannelTrack[],
+  stops: readonly number[],
+  startMs: number,
+  spanMs: number,
+  inMs: number,
+  mode: MotionClip['mode'],
+  rate = 1,
+): string {
+  const safeRate = Math.max(0.1, Math.min(5, finiteNum(rate, 1)));
+  const trInfo = resolvePrimaryTransition(nodeTracks);
+  const transitionObj: Record<string, unknown> = trInfo.isSpring
+    ? {
+        type: 'spring',
+        stiffness: Math.round(finiteNum(trInfo.spring.stiffness, DEFAULT_SPRING.stiffness)),
+        damping: Math.round(finiteNum(trInfo.spring.damping, DEFAULT_SPRING.damping)),
+        mass: round3(Math.max(0.05, finiteNum(trInfo.spring.mass, DEFAULT_SPRING.mass))),
+      }
+    : {
+        duration: round3(spanMs / safeRate / 1000),
+        ease: [
+          round3(trInfo.bezier[0]),
+          round3(trInfo.bezier[1]),
+          round3(trInfo.bezier[2]),
+          round3(trInfo.bezier[3]),
+        ],
+      };
+
+  if (inMs > 0) transitionObj['delay'] = round3(inMs / safeRate / 1000);
+  if (stops.length > 2 && !trInfo.isSpring) {
+    const safeSpan = Math.max(1, spanMs);
+    transitionObj['times'] = stops.map((ms) =>
+      Math.max(0, Math.min(1, round3((ms - startMs) / safeSpan))),
+    );
+  }
+  if (mode === 'loop' || mode === 'ping-pong') {
+    transitionObj['repeat'] = 'Infinity';
+    if (mode === 'ping-pong') transitionObj['repeatType'] = 'reverse';
+  }
+  return JSON.stringify(transitionObj).replace('"Infinity"', 'Infinity');
+}
+
 /**
  * Generates clean, production-ready React TypeScript code using `motion/react`
- * with exact keyframe arrays, cubic-bezier / spring physics transitions, trigger
- * mapping (`animate` / `whileHover` / `whileTap`), and Layer In/Out timing.
+ * with exact keyframe arrays across all 16 EcoMotion channels, cubic-bezier / spring
+ * physics transitions, trigger mapping (`animate` / `whileHover` / `whileTap`),
+ * custom Return (`reverse`) track variants, and Layer In/Out timing.
  */
 export function exportMotionToFramerMotion(
   nodes: NodeMap,
@@ -1309,7 +2296,14 @@ export function exportMotionToFramerMotion(
   clip: MotionClip,
 ): string {
   const durationMs = collectClipDurationMs(clip);
-  const byNode = collectExportNodeTracks(nodes, clip);
+  const byNode = collectExportNodeTracks(nodes, clip, 'forward');
+  const revByNode = collectExportNodeTracks(nodes, clip, 'reverse');
+  const hasExplicitReverse =
+    hasExplicitReverseData(clip) &&
+    revByNode.size > 0 &&
+    (clip.trigger === 'click' || clip.mode === 'toggle');
+  const reverseDurationMs = hasExplicitReverse ? collectClipDurationMs(clip, 'reverse') : durationMs;
+
   const baseName = toPascalIdent(clip.name, 'Clip');
   const compName = baseName.endsWith('Motion') ? baseName : `${baseName}Motion`;
 
@@ -1318,121 +2312,186 @@ export function exportMotionToFramerMotion(
   }
 
   const lines: string[] = [
-    `// EcoMotion Motion (React) Export — Clip: ${clip.name} (${Math.round(durationMs)}ms · ${clip.trigger} · ${clip.mode})`,
-    `import { motion } from 'motion/react';`,
-    ``,
-    `export function ${compName}() {`,
-    `  return (`,
-    `    <div className="relative">`,
+    `// EcoMotion Motion (React) Export — Clip: ${clip.name} (${Math.round(durationMs)}ms · ${clip.trigger} · ${clip.mode}${hasExplicitReverse ? ` · return ${Math.round(reverseDurationMs)}ms` : ''})`,
   ];
+  if (hasExplicitReverse) {
+    lines.push(`import { useState } from 'react';`);
+  }
+  lines.push(`import { motion } from 'motion/react';`);
+  lines.push(``);
+  lines.push(`export function ${compName}() {`);
+  if (hasExplicitReverse) {
+    lines.push(`  const [isOpen, setIsOpen] = useState(false);`);
+    lines.push(`  return (`);
+    lines.push(`    <div className="relative" onClick={() => setIsOpen((v) => !v)}>`);
+  } else {
+    lines.push(`  return (`);
+    lines.push(`    <div className="relative">`);
+  }
 
   const propTarget =
     clip.trigger === 'hover' ? 'whileHover' : clip.trigger === 'press' ? 'whileTap' : 'animate';
 
-  for (const [nodeId, nodeTracks] of byNode.entries()) {
+  const allNodeIds = new Set<NodeId>([...byNode.keys(), ...(hasExplicitReverse ? revByNode.keys() : [])]);
+
+  for (const nodeId of allNodeIds) {
+    const nodeTracks = byNode.get(nodeId) ?? [];
+    const revTracks = hasExplicitReverse ? (revByNode.get(nodeId) ?? []) : [];
     const liveNode = nodes[nodeId];
     const layerName = liveNode?.name ?? nodeId;
+    const safeComment = sanitizeJsxComment(layerName);
+    const slug = slugifyName(layerName, nodeId);
     const bar = clip.layerBars?.[nodeId];
     const inMs = bar !== undefined ? Math.max(0, bar.inMs) : 0;
     const outMs = bar !== undefined ? Math.max(inMs, Math.min(durationMs, bar.outMs)) : durationMs;
 
-    const timeSet = new Set<number>();
-    for (const tr of nodeTracks) {
-      for (const kf of tr.keyframes) timeSet.add(kf.timeMs);
-    }
-    if (timeSet.size === 0) {
-      timeSet.add(inMs);
-      timeSet.add(outMs);
-    }
-    const stops = [...timeSet].sort((a, b) => a - b);
-    const startMs = Math.min(stops[0] ?? 0, inMs);
-    const endMs = Math.max(stops[stops.length - 1] ?? durationMs, startMs + 50);
-    const spanMs = Math.max(50, endMs - startMs);
+    const nodeAutoOrient = bar?.autoOrient === true;
+    const originStyleProp = isCustomAnchor(bar?.anchorPoint)
+      ? `style={{ transformOrigin: ${JSON.stringify(formatTransformOriginPct(bar.anchorPoint))} }}`
+      : null;
 
-    const xTrack = nodeTracks.find((t) => t.channel === 'x');
-    const yTrack = nodeTracks.find((t) => t.channel === 'y');
-    const rotTrack = nodeTracks.find((t) => t.channel === 'rotation');
-    const opTrack = nodeTracks.find((t) => t.channel === 'opacity');
-    const wTrack = nodeTracks.find((t) => t.channel === 'width');
-    const hTrack = nodeTracks.find((t) => t.channel === 'height');
-    const radTrack = nodeTracks.find((t) => t.channel === 'cornerRadius');
+    const rate = resolveClipPlaybackRate(clip);
+    const collectStops = (tracks: readonly MotionChannelTrack[], fallbackEnd: number) => {
+      const timeSet = new Set<number>();
+      for (const tr of tracks) {
+        for (const kf of tr.keyframes) timeSet.add(kf.timeMs);
+      }
+      if (timeSet.size === 0) {
+        timeSet.add(inMs);
+        timeSet.add(Math.max(inMs, fallbackEnd));
+      }
+      const baseSorted = [...timeSet].sort((a, b) => a - b);
+      // Duplicate pre-jump stop for Hold (step) keyframes so React holds visually before snapping.
+      const withHolds = new Set<number>(baseSorted);
+      for (let i = 0; i < baseSorted.length - 1; i++) {
+        const t0 = baseSorted[i]!;
+        const t1 = baseSorted[i + 1]!;
+        const hasHoldAtT0 = tracks.some((tr) =>
+          tr.keyframes.some((k) => Math.abs(k.timeMs - t0) <= 2 && k.hold === true),
+        );
+        if (hasHoldAtT0 && t1 - t0 > 2) {
+          withHolds.add(t1 - 1);
+        }
+      }
+      const xTr = tracks.find((t) => t.channel === 'x');
+      const yTr = tracks.find((t) => t.channel === 'y');
+      const stops = expandTimesForSpatialAndOrient(
+        [...withHolds].sort((a, b) => a - b),
+        xTr,
+        yTr,
+        nodeAutoOrient,
+      );
+      const startMs = Math.min(stops[0] ?? 0, inMs);
+      const endMs = Math.max(stops[stops.length - 1] ?? fallbackEnd, startMs + 50);
+      return { stops, startMs, spanMs: Math.max(50, endMs - startMs) };
+    };
 
-    const baseX = liveNode?.position.x ?? 0;
-    const baseY = liveNode?.position.y ?? 0;
+    const fwdTiming = collectStops(nodeTracks, outMs);
+    const baseX = finiteNum(liveNode?.position.x ?? 0);
+    const baseY = finiteNum(liveNode?.position.y ?? 0);
+    const fwdXTrack = nodeTracks.find((t) => t.channel === 'x');
+    const fwdYTrack = nodeTracks.find((t) => t.channel === 'y');
     const x0 =
-      xTrack !== undefined && typeof sortChannelKeyframes(xTrack.keyframes)[0]?.value === 'number'
-        ? (sortChannelKeyframes(xTrack.keyframes)[0]!.value as number)
+      fwdXTrack !== undefined && typeof sortChannelKeyframes(fwdXTrack.keyframes)[0]?.value === 'number'
+        ? finiteNum(sortChannelKeyframes(fwdXTrack.keyframes)[0]!.value as number, baseX)
         : baseX;
     const y0 =
-      yTrack !== undefined && typeof sortChannelKeyframes(yTrack.keyframes)[0]?.value === 'number'
-        ? (sortChannelKeyframes(yTrack.keyframes)[0]!.value as number)
+      fwdYTrack !== undefined && typeof sortChannelKeyframes(fwdYTrack.keyframes)[0]?.value === 'number'
+        ? finiteNum(sortChannelKeyframes(fwdYTrack.keyframes)[0]!.value as number, baseY)
         : baseY;
 
-    const initialObj: Record<string, unknown> = {};
-    const animateObj: Record<string, unknown> = {};
+    const fwdState = buildFramerSampledState(liveNode, nodeTracks, fwdTiming.stops, x0, y0, nodeAutoOrient);
+    const fwdTransitionStr = buildFramerTransitionObject(
+      nodeTracks.length > 0 ? nodeTracks : revTracks,
+      fwdTiming.stops,
+      fwdTiming.startMs,
+      fwdTiming.spanMs,
+      inMs,
+      clip.mode,
+      rate,
+    );
 
-    const sampleScalar = (
-      tr: MotionChannelTrack | undefined,
-      transform: (v: number) => number,
-    ): number[] | null => {
-      if (tr === undefined) return null;
-      return stops.map((ms) => {
-        const s = sampleChannelTrackAtTime(tr, ms);
-        return typeof s === 'number' ? round3(transform(s)) : 0;
-      });
-    };
+    const revTiming = hasExplicitReverse && revTracks.length > 0 ? collectStops(revTracks, reverseDurationMs) : null;
+    const revState =
+      revTiming !== null ? buildFramerSampledState(liveNode, revTracks, revTiming.stops, x0, y0, nodeAutoOrient) : null;
+    const revTransitionStr =
+      revTiming !== null
+        ? buildFramerTransitionObject(revTracks, revTiming.stops, revTiming.startMs, revTiming.spanMs, 0, 'once', rate)
+        : null;
 
-    const assignChannel = (key: string, vals: number[] | null) => {
-      if (vals === null || vals.length === 0) return;
-      initialObj[key] = vals[0];
-      animateObj[key] = vals.length <= 2 ? vals[vals.length - 1] : vals;
-    };
+    const hasTextContent = liveNode?.type === 'text' && liveNode.text.length > 0;
+    const trimLabel = inMs > 0 || outMs < durationMs ? ` (${Math.round(inMs)}ms–${Math.round(outMs)}ms)` : '';
+    lines.push(`      {/* ${safeComment}${trimLabel} */}`);
 
-    assignChannel('x', sampleScalar(xTrack, (v) => v - x0));
-    assignChannel('y', sampleScalar(yTrack, (v) => v - y0));
-    assignChannel('rotate', sampleScalar(rotTrack, (v) => (v * 180) / Math.PI));
-    assignChannel('opacity', sampleScalar(opTrack, (v) => v));
-    assignChannel('width', sampleScalar(wTrack, (v) => v));
-    assignChannel('height', sampleScalar(hTrack, (v) => v));
-    if (liveNode?.type !== 'ellipse' && liveNode?.type !== 'path') {
-      assignChannel('borderRadius', sampleScalar(radTrack, (v) => v));
+    if (liveNode?.type === 'path') {
+      const svgW = Math.max(1, round2(finiteNum(liveNode.size.width, 1)));
+      const svgH = Math.max(1, round2(finiteNum(liveNode.size.height, 1)));
+      const baseD = contoursToSvgPathD(liveNode.contours);
+      const pathInit = Object.keys(fwdState.pathInitial).length > 0 ? fwdState.pathInitial : { d: baseD };
+      const pathAnim = Object.keys(fwdState.pathAnimate).length > 0 ? fwdState.pathAnimate : { d: baseD };
+      const pathFill = liveNode.fills[0]?.type === 'solid' ? applyNodeFillOpacity(liveNode.fills[0].color, liveNode) : 'none';
+      const pathStroke = liveNode.strokes[0]?.color ?? 'none';
+      const pathStrokeW = liveNode.strokes[0]?.width ?? 0;
+
+      lines.push(`      <motion.svg`);
+      lines.push(`        data-layer="${slug}"`);
+      lines.push(`        width={${svgW}}`);
+      lines.push(`        height={${svgH}}`);
+      lines.push(`        viewBox="0 0 ${svgW} ${svgH}"`);
+      lines.push(`        fill="none"`);
+      if (originStyleProp !== null) lines.push(`        ${originStyleProp}`);
+      if (hasExplicitReverse && revState !== null && revTransitionStr !== null) {
+        const variants = `{ forward: ${JSON.stringify({ ...fwdState.animateObj, transition: '__FWD_TR__' }).replace('"__FWD_TR__"', fwdTransitionStr)}, reverse: ${JSON.stringify({ ...revState.animateObj, transition: '__REV_TR__' }).replace('"__REV_TR__"', revTransitionStr)} }`;
+        lines.push(`        initial={${JSON.stringify(fwdState.initialObj)}}`);
+        lines.push(`        variants={${variants}}`);
+        lines.push(`        animate={isOpen ? 'forward' : 'reverse'}`);
+      } else {
+        lines.push(`        initial={${JSON.stringify(fwdState.initialObj)}}`);
+        lines.push(`        ${propTarget}={${JSON.stringify(fwdState.animateObj)}}`);
+        lines.push(`        transition={${fwdTransitionStr}}`);
+      }
+      lines.push(`      >`);
+      lines.push(`        <motion.path`);
+      lines.push(`          d=${JSON.stringify(baseD)}`);
+      if (!('fill' in pathInit)) lines.push(`          fill=${JSON.stringify(pathFill)}`);
+      if (!('stroke' in pathInit) && pathStroke !== 'none') lines.push(`          stroke=${JSON.stringify(pathStroke)}`);
+      if (!('strokeWidth' in pathInit) && pathStrokeW > 0) lines.push(`          strokeWidth={${pathStrokeW}}`);
+      if (hasExplicitReverse && revState !== null && revTransitionStr !== null && (Object.keys(revState.pathAnimate).length > 0 || fwdState.hasPathProps)) {
+        const revPathTarget = Object.keys(revState.pathAnimate).length > 0 ? revState.pathAnimate : pathInit;
+        const pVariants = `{ forward: ${JSON.stringify({ ...pathAnim, transition: '__FWD_TR__' }).replace('"__FWD_TR__"', fwdTransitionStr)}, reverse: ${JSON.stringify({ ...revPathTarget, transition: '__REV_TR__' }).replace('"__REV_TR__"', revTransitionStr)} }`;
+        lines.push(`          initial={${JSON.stringify(pathInit)}}`);
+        lines.push(`          variants={${pVariants}}`);
+        lines.push(`          animate={isOpen ? 'forward' : 'reverse'}`);
+      } else if (fwdState.hasPathProps) {
+        lines.push(`          initial={${JSON.stringify(pathInit)}}`);
+        lines.push(`          ${propTarget}={${JSON.stringify(pathAnim)}}`);
+        lines.push(`          transition={${fwdTransitionStr}}`);
+      }
+      lines.push(`        />`);
+      lines.push(`      </motion.svg>`);
+      continue;
     }
 
-    const trInfo = resolvePrimaryTransition(nodeTracks);
-    const transitionObj: Record<string, unknown> = trInfo.isSpring
-      ? {
-          type: 'spring',
-          stiffness: Math.round(trInfo.spring.stiffness),
-          damping: Math.round(trInfo.spring.damping),
-          mass: round3(trInfo.spring.mass),
-        }
-      : {
-          duration: round3(spanMs / 1000),
-          ease: [
-            round3(trInfo.bezier[0]),
-            round3(trInfo.bezier[1]),
-            round3(trInfo.bezier[2]),
-            round3(trInfo.bezier[3]),
-          ],
-        };
-
-    if (inMs > 0) transitionObj['delay'] = round3(inMs / 1000);
-    if (stops.length > 2 && !trInfo.isSpring) {
-      transitionObj['times'] = stops.map((ms) => round3((ms - startMs) / spanMs));
-    }
-    if (clip.mode === 'loop' || clip.mode === 'ping-pong') {
-      transitionObj['repeat'] = 'Infinity';
-      if (clip.mode === 'ping-pong') transitionObj['repeatType'] = 'reverse';
-    }
-
-    const transitionStr = JSON.stringify(transitionObj).replace('"Infinity"', 'Infinity');
-    lines.push(`      {/* ${layerName}${inMs > 0 || outMs < durationMs ? ` (${Math.round(inMs)}ms–${Math.round(outMs)}ms)` : ''} */}`);
     lines.push(`      <motion.div`);
-    lines.push(`        data-layer="${slugifyName(layerName, nodeId)}"`);
-    lines.push(`        initial={${JSON.stringify(initialObj)}}`);
-    lines.push(`        ${propTarget}={${JSON.stringify(animateObj)}}`);
-    lines.push(`        transition={${transitionStr}}`);
-    lines.push(`      />`);
+    lines.push(`        data-layer="${slug}"`);
+    if (originStyleProp !== null) lines.push(`        ${originStyleProp}`);
+    if (hasExplicitReverse && revState !== null && revTransitionStr !== null) {
+      const variants = `{ forward: ${JSON.stringify({ ...fwdState.animateObj, transition: '__FWD_TR__' }).replace('"__FWD_TR__"', fwdTransitionStr)}, reverse: ${JSON.stringify({ ...revState.animateObj, transition: '__REV_TR__' }).replace('"__REV_TR__"', revTransitionStr)} }`;
+      lines.push(`        initial={${JSON.stringify(fwdState.initialObj)}}`);
+      lines.push(`        variants={${variants}}`);
+      lines.push(`        animate={isOpen ? 'forward' : 'reverse'}`);
+    } else {
+      lines.push(`        initial={${JSON.stringify(fwdState.initialObj)}}`);
+      lines.push(`        ${propTarget}={${JSON.stringify(fwdState.animateObj)}}`);
+      lines.push(`        transition={${fwdTransitionStr}}`);
+    }
+    if (hasTextContent) {
+      lines.push(`      >`);
+      lines.push(`        {${JSON.stringify(liveNode.text)}}`);
+      lines.push(`      </motion.div>`);
+    } else {
+      lines.push(`      />`);
+    }
   }
 
   lines.push(`    </div>`);
@@ -1462,47 +2521,23 @@ function formatGsapEase(kf: MotionChannelKeyframe | undefined): string {
   }
 }
 
-/**
- * Generates clean, production-ready GSAP 3 Timeline TypeScript code honoring
- * Layer In/Out visibility (`autoAlpha`), per-segment offsets, transforms, and easing.
- */
-export function exportMotionToGsapTimeline(
+function appendGsapTrackBody(
+  lines: string[],
   nodes: NodeMap,
-  _rootId: NodeId,
   clip: MotionClip,
-): string {
-  const durationMs = collectClipDurationMs(clip);
-  const byNode = collectExportNodeTracks(nodes, clip);
-  const fnName = `create${toPascalIdent(clip.name, 'Clip')}Timeline`;
-
-  if (byNode.size === 0) {
-    return `// EcoMotion "${clip.name}" — no animated channels yet\nimport gsap from 'gsap';\n\nexport function ${fnName}() {\n  return gsap.timeline();\n}\n`;
-  }
-
-  const repeatCfg =
-    clip.mode === 'loop'
-      ? '{ repeat: -1 }'
-      : clip.mode === 'ping-pong'
-        ? '{ repeat: -1, yoyo: true }'
-        : '{}';
-
-  const lines: string[] = [
-    `// EcoMotion GSAP Timeline Export — Clip: ${clip.name} (${Math.round(durationMs)}ms · ${clip.trigger} · ${clip.mode})`,
-    `import gsap from 'gsap';`,
-    ``,
-    `export function ${fnName}(scope?: HTMLElement | null) {`,
-    `  const tl = gsap.timeline(${repeatCfg});`,
-    `  const q = (sel: string) => (scope ? scope.querySelector(sel) : sel);`,
-    ``,
-  ];
-
+  byNode: Map<NodeId, MotionChannelTrack[]>,
+  durationMs: number,
+  applyLayerBars: boolean,
+): void {
+  let rvSeq = 0;
   for (const [nodeId, nodeTracks] of byNode.entries()) {
     const liveNode = nodes[nodeId];
     const layerName = liveNode?.name ?? nodeId;
-    const selector = `[data-layer="${slugifyName(layerName, nodeId)}"]`;
+    const selector = `[data-layer="${slugifyName(layerName, slugifyName(nodeId, 'layer'))}"]`;
     const bar = clip.layerBars?.[nodeId];
-    const inMs = bar !== undefined ? Math.max(0, bar.inMs) : 0;
-    const outMs = bar !== undefined ? Math.max(inMs, Math.min(durationMs, bar.outMs)) : durationMs;
+    const inMs = applyLayerBars && bar !== undefined ? Math.max(0, bar.inMs) : 0;
+    const outMs =
+      applyLayerBars && bar !== undefined ? Math.max(inMs, Math.min(durationMs, bar.outMs)) : durationMs;
 
     const timeSet = new Set<number>();
     for (const tr of nodeTracks) {
@@ -1521,34 +2556,66 @@ export function exportMotionToGsapTimeline(
     const fillTrack = nodeTracks.find((t) => t.channel === 'fill');
     const strokeTrack = nodeTracks.find((t) => t.channel === 'stroke');
     const strokeWidthTrack = nodeTracks.find((t) => t.channel === 'strokeWidth');
+    const shadowTrack = nodeTracks.find((t) => t.channel === 'shadow');
+    const layerBlurTrack = nodeTracks.find((t) => t.channel === 'layerBlur');
+    const bgBlurTrack = nodeTracks.find((t) => t.channel === 'backgroundBlur');
+    const letterSpacingTrack = nodeTracks.find((t) => t.channel === 'letterSpacing');
+    const textRevealTrack = nodeTracks.find((t) => t.channel === 'textReveal');
+    const pathTrack = nodeTracks.find((t) => t.channel === 'path');
+    const trimStartTrack = nodeTracks.find((t) => t.channel === 'trimStart');
+    const trimEndTrack = nodeTracks.find((t) => t.channel === 'trimEnd');
+    const trimOffsetTrack = nodeTracks.find((t) => t.channel === 'trimOffset');
+    const nodeAutoOrient = bar?.autoOrient === true;
+    const hasPathTrim =
+      liveNode?.type === 'path' &&
+      (trimStartTrack !== undefined ||
+        trimEndTrack !== undefined ||
+        trimOffsetTrack !== undefined ||
+        liveNode.trimStart !== undefined ||
+        liveNode.trimEnd !== undefined ||
+        liveNode.trimOffset !== undefined);
+    const pathTotalLen = liveNode?.type === 'path' ? computeContoursLength(liveNode.contours) : 0;
+
+    const expandedStops = expandTimesForSpatialAndOrient(stops, xTrack, yTrack, nodeAutoOrient);
+
     const isOutsideStroke =
       liveNode !== undefined &&
       liveNode.type !== 'path' &&
       liveNode.type !== 'text' &&
       liveNode.strokes[0]?.align === 'outside';
 
-    const baseX = liveNode?.position.x ?? 0;
-    const baseY = liveNode?.position.y ?? 0;
+    const fillHasGradient =
+      fillTrack !== undefined &&
+      liveNode?.type !== 'path' &&
+      liveNode?.type !== 'text' &&
+      stops.some((ms) => {
+        const s = sampleChannelTrackAtTime(fillTrack, ms);
+        return s !== null && isGradientPaintValue(s);
+      });
+
+    const baseX = finiteNum(liveNode?.position.x ?? 0);
+    const baseY = finiteNum(liveNode?.position.y ?? 0);
     const x0 =
       xTrack !== undefined && typeof sortChannelKeyframes(xTrack.keyframes)[0]?.value === 'number'
-        ? (sortChannelKeyframes(xTrack.keyframes)[0]!.value as number)
+        ? finiteNum(sortChannelKeyframes(xTrack.keyframes)[0]!.value as number, baseX)
         : baseX;
     const y0 =
       yTrack !== undefined && typeof sortChannelKeyframes(yTrack.keyframes)[0]?.value === 'number'
-        ? (sortChannelKeyframes(yTrack.keyframes)[0]!.value as number)
+        ? finiteNum(sortChannelKeyframes(yTrack.keyframes)[0]!.value as number, baseY)
         : baseY;
 
     const buildVarsAt = (ms: number): Record<string, unknown> => {
       const vars: Record<string, unknown> = {};
-      if (xTrack !== undefined) {
-        const s = sampleChannelTrackAtTime(xTrack, ms);
-        if (typeof s === 'number') vars['x'] = round3(s - x0);
-      }
-      if (yTrack !== undefined) {
-        const s = sampleChannelTrackAtTime(yTrack, ms);
-        if (typeof s === 'number') vars['y'] = round3(s - y0);
-      }
-      if (rotTrack !== undefined) {
+      if (xTrack !== undefined || yTrack !== undefined) {
+        const sp = sampleMotionPositionAndOrient(xTrack, yTrack, baseX, baseY, ms, nodeAutoOrient);
+        if (xTrack !== undefined) vars['x'] = round3(sp.x - x0);
+        if (yTrack !== undefined) vars['y'] = round3(sp.y - y0);
+        if (rotTrack !== undefined || nodeAutoOrient) {
+          const sr = rotTrack !== undefined ? sampleChannelTrackAtTime(rotTrack, ms) : (liveNode?.rotation ?? 0);
+          const baseRot = typeof sr === 'number' && Number.isFinite(sr) ? sr : 0;
+          vars['rotation'] = round3(((baseRot + sp.orientRad) * 180) / Math.PI);
+        }
+      } else if (rotTrack !== undefined) {
         const s = sampleChannelTrackAtTime(rotTrack, ms);
         if (typeof s === 'number') vars['rotation'] = round3((s * 180) / Math.PI);
       }
@@ -1571,22 +2638,50 @@ export function exportMotionToGsapTimeline(
       if (fillTrack !== undefined && liveNode?.type !== 'path') {
         const s = sampleChannelTrackAtTime(fillTrack, ms);
         if (typeof s === 'string') {
-          vars[liveNode?.type === 'text' ? 'color' : 'backgroundColor'] =
-            liveNode?.type === 'text' ? s : applyNodeFillOpacity(s, liveNode);
+          if (liveNode?.type === 'text') {
+            vars['color'] = s;
+          } else {
+            if (fillHasGradient) vars['backgroundImage'] = 'none';
+            vars['backgroundColor'] = applyNodeFillOpacity(s, liveNode);
+          }
+        } else if (s !== null && isGradientPaintValue(s)) {
+          vars['backgroundImage'] = formatCssGradient(s);
         }
       }
-      if ((strokeTrack !== undefined || strokeWidthTrack !== undefined) && liveNode?.type !== 'path' && liveNode?.type !== 'text') {
-        const scRaw = strokeTrack !== undefined ? sampleChannelTrackAtTime(strokeTrack, ms) : liveNode?.strokes[0]?.color ?? '#FFFFFF';
-        const swRaw = strokeWidthTrack !== undefined ? sampleChannelTrackAtTime(strokeWidthTrack, ms) : liveNode?.strokes[0]?.width ?? 1;
+      if (
+        (strokeTrack !== undefined || strokeWidthTrack !== undefined) &&
+        liveNode?.type !== 'path' &&
+        liveNode?.type !== 'text' &&
+        !isOutsideStroke
+      ) {
+        const scRaw =
+          strokeTrack !== undefined
+            ? sampleChannelTrackAtTime(strokeTrack, ms)
+            : liveNode?.strokes[0]?.color ?? '#FFFFFF';
+        const swRaw =
+          strokeWidthTrack !== undefined
+            ? sampleChannelTrackAtTime(strokeWidthTrack, ms)
+            : liveNode?.strokes[0]?.width ?? 1;
         const sc = typeof scRaw === 'string' ? applyNodeStrokeOpacity(scRaw, liveNode) : null;
         const sw = typeof swRaw === 'number' && Number.isFinite(swRaw) ? Math.max(0, round3(swRaw)) : null;
-        if (isOutsideStroke && sc !== null) {
-          const ringW = sw ?? Math.max(0, liveNode?.strokes[0]?.width ?? 1);
-          vars['boxShadow'] = ringW > 0 ? `0 0 0 ${ringW}px ${sc}` : 'none';
-        } else {
-          if (sc !== null) vars['borderColor'] = sc;
-          if (sw !== null) vars['borderWidth'] = sw;
-        }
+        if (sc !== null) vars['borderColor'] = sc;
+        if (sw !== null) vars['borderWidth'] = sw;
+      }
+      if (shadowTrack !== undefined || (isOutsideStroke && (strokeTrack !== undefined || strokeWidthTrack !== undefined))) {
+        const bs = resolveBoxShadowCss(liveNode, ms, strokeTrack, strokeWidthTrack, shadowTrack, isOutsideStroke);
+        if (bs !== null) vars['boxShadow'] = bs;
+      }
+      if (layerBlurTrack !== undefined) {
+        const lb = sampleChannelTrackAtTime(layerBlurTrack, ms);
+        if (typeof lb === 'number') vars['filter'] = formatBlurCss(lb);
+      }
+      if (bgBlurTrack !== undefined) {
+        const bb = sampleChannelTrackAtTime(bgBlurTrack, ms);
+        if (typeof bb === 'number') vars['backdropFilter'] = formatBlurCss(bb);
+      }
+      if (letterSpacingTrack !== undefined && liveNode?.type === 'text') {
+        const ls = sampleChannelTrackAtTime(letterSpacingTrack, ms);
+        if (typeof ls === 'number' && Number.isFinite(ls)) vars['letterSpacing'] = round3(ls);
       }
       return vars;
     };
@@ -1606,48 +2701,187 @@ export function exportMotionToGsapTimeline(
         const s = sampleChannelTrackAtTime(strokeWidthTrack, ms);
         if (typeof s === 'number' && Number.isFinite(s)) pv['strokeWidth'] = Math.max(0, round3(s));
       }
+      if (pathTrack !== undefined) {
+        const p = sampleChannelTrackAtTime(pathTrack, ms);
+        if (isPathContoursVal(p)) {
+          pv['attr'] = { d: contoursToSvgPathD(p) };
+        }
+      }
+      if (hasPathTrim && liveNode.type === 'path') {
+        const tsRaw = trimStartTrack !== undefined ? sampleChannelTrackAtTime(trimStartTrack, ms) : (liveNode.trimStart ?? 0);
+        const teRaw = trimEndTrack !== undefined ? sampleChannelTrackAtTime(trimEndTrack, ms) : (liveNode.trimEnd ?? 100);
+        const toRaw = trimOffsetTrack !== undefined ? sampleChannelTrackAtTime(trimOffsetTrack, ms) : (liveNode.trimOffset ?? 0);
+        const trim = resolveTrimDashPattern(
+          pathTotalLen,
+          typeof tsRaw === 'number' ? tsRaw : 0,
+          typeof teRaw === 'number' ? teRaw : 100,
+          typeof toRaw === 'number' ? toRaw : 0,
+        );
+        if (trim.mode === 'full') {
+          pv['strokeDasharray'] = 'none';
+          pv['strokeDashoffset'] = 0;
+        } else {
+          pv['strokeDasharray'] = `${round2(trim.dashArray[0])} ${round2(trim.dashArray[1])}`;
+          pv['strokeDashoffset'] = round2(trim.dashOffset);
+        }
+      }
       return Object.keys(pv).length > 0 ? pv : null;
     };
 
-    lines.push(`  // Layer: ${layerName}`);
+    lines.push(`  // Layer: ${sanitizeJsxComment(layerName)}`);
+    if (isCustomAnchor(bar?.anchorPoint)) {
+      lines.push(
+        `  tl.set(q('${selector}'), { transformOrigin: ${JSON.stringify(formatTransformOriginPct(bar.anchorPoint))} }, 0);`,
+      );
+    }
     if (inMs > 0) {
       lines.push(`  tl.set(q('${selector}'), { autoAlpha: 0 }, 0);`);
       lines.push(`  tl.set(q('${selector}'), { autoAlpha: 1 }, ${round3(inMs / 1000)});`);
     }
 
-    const startVars = buildVarsAt(stops[0]!);
+    const startVars = buildVarsAt(expandedStops[0]!);
     if (Object.keys(startVars).length > 0) {
-      lines.push(`  tl.set(q('${selector}'), ${JSON.stringify(startVars)}, ${round3(stops[0]! / 1000)});`);
+      lines.push(`  tl.set(q('${selector}'), ${JSON.stringify(startVars)}, ${round3(expandedStops[0]! / 1000)});`);
     }
-    const startPathPaint = buildPathPaintAt(stops[0]!);
+    const startPathPaint = buildPathPaintAt(expandedStops[0]!);
     if (startPathPaint !== null) {
-      lines.push(`  tl.set(q('${selector} path'), ${JSON.stringify(startPathPaint)}, ${round3(stops[0]! / 1000)});`);
+      lines.push(`  tl.set(q('${selector} path'), ${JSON.stringify(startPathPaint)}, ${round3(expandedStops[0]! / 1000)});`);
     }
 
-    for (let i = 1; i < stops.length; i++) {
-      const prevMs = stops[i - 1]!;
-      const currMs = stops[i]!;
+    if (textRevealTrack !== undefined && liveNode?.type === 'text') {
+      const rvId = `${slugifyName(layerName, 'text').replace(/-/g, '_')}_${rvSeq++}`;
+      const stateVar = `__reveal_${rvId}`;
+      const charsVar = `__chars_${rvId}`;
+      const startPctRaw = sampleChannelTrackAtTime(textRevealTrack, stops[0]!);
+      const startPct = typeof startPctRaw === 'number' && Number.isFinite(startPctRaw) ? Math.max(0, Math.min(100, startPctRaw)) : 100;
+      lines.push(`  const ${charsVar} = Array.from(${JSON.stringify(liveNode.text)});`);
+      lines.push(`  const ${stateVar} = { p: ${round2(startPct)} };`);
+      lines.push(
+        `  const apply_${rvId} = () => { const el = q('${selector}'); if (el && typeof el !== 'string') el.textContent = ${charsVar}.slice(0, Math.round((${charsVar}.length * ${stateVar}.p) / 100)).join(''); };`,
+      );
+      lines.push(`  tl.call(apply_${rvId}, [], ${round3(stops[0]! / 1000)});`);
+      const isTrackHoldCovering = (tr: MotionChannelTrack | undefined, ms: number): boolean => {
+        if (tr === undefined || tr.keyframes.length === 0) return false;
+        const sorted = sortChannelKeyframes(tr.keyframes);
+        let active: MotionChannelKeyframe | undefined;
+        for (const k of sorted) {
+          if (k.timeMs <= ms + 2) active = k;
+          else break;
+        }
+        return active?.hold === true;
+      };
+      for (let i = 1; i < stops.length; i++) {
+        const prevMs = stops[i - 1]!;
+        const currMs = stops[i]!;
+        const segDurSec = round3(Math.max(0.01, (currMs - prevMs) / 1000));
+        const rvKf = textRevealTrack.keyframes.find((k) => Math.abs(k.timeMs - currMs) <= 2);
+        const endPctRaw = sampleChannelTrackAtTime(textRevealTrack, currMs);
+        const endPct = typeof endPctRaw === 'number' && Number.isFinite(endPctRaw) ? Math.max(0, Math.min(100, endPctRaw)) : 100;
+        if (isTrackHoldCovering(textRevealTrack, prevMs)) {
+          lines.push(`  tl.set(${stateVar}, { p: ${round2(endPct)} }, ${round3(currMs / 1000)});`);
+          lines.push(`  tl.call(apply_${rvId}, [], ${round3(currMs / 1000)});`);
+        } else {
+          lines.push(
+            `  tl.to(${stateVar}, { p: ${round2(endPct)}, duration: ${segDurSec}, ease: ${JSON.stringify(formatGsapEase(rvKf))}, onUpdate: apply_${rvId} }, ${round3(prevMs / 1000)});`,
+          );
+        }
+      }
+    }
+
+    const isChannelHoldAt = (tracks: readonly (MotionChannelTrack | undefined)[], ms: number): boolean =>
+      tracks.some((tr) => {
+        if (tr === undefined || tr.keyframes.length === 0) return false;
+        const sorted = sortChannelKeyframes(tr.keyframes);
+        let active: MotionChannelKeyframe | undefined;
+        for (const k of sorted) {
+          if (k.timeMs <= ms + 2) active = k;
+          else break;
+        }
+        return active?.hold === true;
+      });
+
+    const splitVarsByHold = (
+      vars: Record<string, unknown>,
+      prevMs: number,
+      keyTracksMap: Readonly<Record<string, readonly (MotionChannelTrack | undefined)[]>>,
+    ): { holdVars: Record<string, unknown>; smoothVars: Record<string, unknown> } => {
+      const holdVars: Record<string, unknown> = {};
+      const smoothVars: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(vars)) {
+        const owners = keyTracksMap[k] ?? [];
+        if (owners.length > 0 && isChannelHoldAt(owners, prevMs)) {
+          holdVars[k] = v;
+        } else {
+          smoothVars[k] = v;
+        }
+      }
+      return { holdVars, smoothVars };
+    };
+
+    const gsapKeyOwners: Readonly<Record<string, readonly (MotionChannelTrack | undefined)[]>> = {
+      x: [xTrack],
+      y: [yTrack],
+      rotation: nodeAutoOrient ? [rotTrack, xTrack, yTrack] : [rotTrack],
+      opacity: [opTrack],
+      width: [wTrack],
+      height: [hTrack],
+      borderRadius: [radTrack],
+      color: [fillTrack],
+      backgroundColor: [fillTrack],
+      backgroundImage: [fillTrack],
+      borderColor: [strokeTrack],
+      borderWidth: [strokeWidthTrack],
+      boxShadow: isOutsideStroke ? [shadowTrack, strokeTrack, strokeWidthTrack] : [shadowTrack],
+      filter: [layerBlurTrack],
+      backdropFilter: [bgBlurTrack],
+      letterSpacing: [letterSpacingTrack],
+    };
+
+    const gsapPathKeyOwners: Readonly<Record<string, readonly (MotionChannelTrack | undefined)[]>> = {
+      fill: [fillTrack],
+      stroke: [strokeTrack],
+      strokeWidth: [strokeWidthTrack],
+      attr: [pathTrack],
+      strokeDasharray: [trimStartTrack, trimEndTrack, trimOffsetTrack],
+      strokeDashoffset: [trimStartTrack, trimEndTrack, trimOffsetTrack],
+    };
+
+    for (let i = 1; i < expandedStops.length; i++) {
+      const prevMs = expandedStops[i - 1]!;
+      const currMs = expandedStops[i]!;
       const segDurSec = round3(Math.max(0.01, (currMs - prevMs) / 1000));
       const segKf = nodeTracks
         .map((tr) => tr.keyframes.find((k) => Math.abs(k.timeMs - currMs) <= 2))
         .find((k) => k !== undefined);
       const currVars = buildVarsAt(currMs);
       if (Object.keys(currVars).length > 0) {
-        const toVars = {
-          ...currVars,
-          duration: segDurSec,
-          ease: formatGsapEase(segKf),
-        };
-        lines.push(`  tl.to(q('${selector}'), ${JSON.stringify(toVars)}, ${round3(prevMs / 1000)});`);
+        const { holdVars, smoothVars } = splitVarsByHold(currVars, prevMs, gsapKeyOwners);
+        if (Object.keys(holdVars).length > 0) {
+          lines.push(`  tl.set(q('${selector}'), ${JSON.stringify(holdVars)}, ${round3(currMs / 1000)});`);
+        }
+        if (Object.keys(smoothVars).length > 0) {
+          const toVars = {
+            ...smoothVars,
+            duration: segDurSec,
+            ease: expandedStops.length > stops.length ? 'none' : formatGsapEase(segKf),
+          };
+          lines.push(`  tl.to(q('${selector}'), ${JSON.stringify(toVars)}, ${round3(prevMs / 1000)});`);
+        }
       }
       const currPathPaint = buildPathPaintAt(currMs);
       if (currPathPaint !== null) {
-        const toPathVars = {
-          ...currPathPaint,
-          duration: segDurSec,
-          ease: formatGsapEase(segKf),
-        };
-        lines.push(`  tl.to(q('${selector} path'), ${JSON.stringify(toPathVars)}, ${round3(prevMs / 1000)});`);
+        const { holdVars, smoothVars } = splitVarsByHold(currPathPaint, prevMs, gsapPathKeyOwners);
+        if (Object.keys(holdVars).length > 0) {
+          lines.push(`  tl.set(q('${selector} path'), ${JSON.stringify(holdVars)}, ${round3(currMs / 1000)});`);
+        }
+        if (Object.keys(smoothVars).length > 0) {
+          const toPathVars = {
+            ...smoothVars,
+            duration: segDurSec,
+            ease: formatGsapEase(segKf),
+          };
+          lines.push(`  tl.to(q('${selector} path'), ${JSON.stringify(toPathVars)}, ${round3(prevMs / 1000)});`);
+        }
       }
     }
 
@@ -1656,9 +2890,78 @@ export function exportMotionToGsapTimeline(
     }
     lines.push(``);
   }
+}
 
+/**
+ * Generates clean, production-ready GSAP 3 Timeline TypeScript code honoring
+ * Layer In/Out visibility (`autoAlpha`), per-segment offsets, all 16 EcoMotion channels
+ * (transforms, gradients, stroke/outside rings, shadow, blurs, letterSpacing,
+ * UTF-16-safe textReveal, path morphing), and optional custom Return (`reverse`) timeline.
+ */
+export function exportMotionToGsapTimeline(
+  nodes: NodeMap,
+  _rootId: NodeId,
+  clip: MotionClip,
+): string {
+  const durationMs = collectClipDurationMs(clip);
+  const byNode = collectExportNodeTracks(nodes, clip, 'forward');
+  const revByNode = collectExportNodeTracks(nodes, clip, 'reverse');
+  const hasExplicitReverse = hasExplicitReverseData(clip) && revByNode.size > 0;
+  const baseIdent = toPascalIdent(clip.name, 'Clip');
+  const fnName = `create${baseIdent}Timeline`;
+
+  if (byNode.size === 0 && !hasExplicitReverse) {
+    return `// EcoMotion "${clip.name}" — no animated channels yet\nimport gsap from 'gsap';\n\nexport function ${fnName}() {\n  return gsap.timeline();\n}\n`;
+  }
+
+  const repeatCfg =
+    clip.mode === 'loop'
+      ? '{ repeat: -1 }'
+      : clip.mode === 'ping-pong'
+        ? '{ repeat: -1, yoyo: true }'
+        : '{}';
+
+  const rate = resolveClipPlaybackRate(clip);
+  const lines: string[] = [
+    `// EcoMotion GSAP Timeline Export — Clip: ${clip.name} (${Math.round(durationMs)}ms · ${clip.trigger} · ${clip.mode}${Math.abs(rate - 1) > 0.001 ? ` · ${round2(rate)}x` : ''}${hasExplicitReverse ? ` · return ${Math.round(collectClipDurationMs(clip, 'reverse'))}ms` : ''})`,
+    `import gsap from 'gsap';`,
+    ``,
+    `export function ${fnName}(scope?: HTMLElement | null) {`,
+    `  const tl = gsap.timeline(${repeatCfg});`,
+    `  const q = (sel: string) => (scope ? scope.querySelector(sel) : sel);`,
+    ``,
+  ];
+
+  if (Math.abs(rate - 1) > 0.001) {
+    lines.push(`  tl.timeScale(${round3(rate)});`);
+  }
+  if (clip.markers !== undefined && clip.markers.length > 0) {
+    for (const m of clip.markers) {
+      lines.push(`  tl.addLabel(${JSON.stringify(m.label)}, ${round3(m.timeMs / 1000)});`);
+    }
+    lines.push(``);
+  }
+
+  appendGsapTrackBody(lines, nodes, clip, byNode, durationMs, true);
   lines.push(`  return tl;`);
   lines.push(`}`);
+
+  if (hasExplicitReverse) {
+    const revDurMs = collectClipDurationMs(clip, 'reverse');
+    const revFnName = `create${baseIdent}ReverseTimeline`;
+    lines.push(``);
+    lines.push(`export function ${revFnName}(scope?: HTMLElement | null) {`);
+    lines.push(`  const tl = gsap.timeline({});`);
+    lines.push(`  const q = (sel: string) => (scope ? scope.querySelector(sel) : sel);`);
+    lines.push(``);
+    if (Math.abs(rate - 1) > 0.001) {
+      lines.push(`  tl.timeScale(${round3(rate)});`);
+    }
+    appendGsapTrackBody(lines, nodes, clip, revByNode, revDurMs, false);
+    lines.push(`  return tl;`);
+    lines.push(`}`);
+  }
+
   return lines.join('\n') + '\n';
 }
 

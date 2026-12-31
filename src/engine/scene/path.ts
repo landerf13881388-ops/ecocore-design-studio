@@ -158,3 +158,79 @@ export function hitPath(
 export function firstPathContour(node: Pick<PathNode, 'contours'>): PathContour | undefined {
   return node.contours[0];
 }
+
+const contoursLengthCache = new WeakMap<object, number>();
+
+/**
+ * Estimates total arc length across all path contours (linear + cubic Bézier),
+ * cached by contours array reference for zero per-frame allocation in Canvas2D.
+ */
+export function computeContoursLength(contours: readonly PathContour[], stepsPerCubic = 16): number {
+  const cached = contoursLengthCache.get(contours);
+  if (cached !== undefined && stepsPerCubic === 16) return cached;
+  let total = 0;
+  const safeSteps = Math.max(4, Math.trunc(stepsPerCubic));
+  for (const contour of contours) {
+    const segments = pathSegments(contour.points, contour.closed);
+    for (const seg of segments) {
+      if (seg.control1 === undefined && seg.control2 === undefined) {
+        total += Math.hypot(seg.to.x - seg.from.x, seg.to.y - seg.from.y);
+      } else {
+        let prev = seg.from;
+        for (let i = 1; i <= safeSteps; i += 1) {
+          const pt = cubicPoint(seg, i / safeSteps);
+          total += Math.hypot(pt.x - prev.x, pt.y - prev.y);
+          prev = pt;
+        }
+      }
+    }
+  }
+  const safeTotal = Number.isFinite(total) && total > 0 ? total : 0;
+  if (stepsPerCubic === 16) contoursLengthCache.set(contours, safeTotal);
+  return safeTotal;
+}
+
+export interface TrimDashPattern {
+  readonly mode: 'full' | 'empty' | 'trimmed';
+  readonly dashArray: readonly [number, number];
+  readonly dashOffset: number;
+}
+
+/**
+ * Converts Trim Paths parameters (`start`, `end` in `0..100`, `offset` in degrees)
+ * into deterministic Canvas2D/CSS/SVG stroke-dasharray & stroke-dashoffset values.
+ */
+export function resolveTrimDashPattern(
+  totalLength: number,
+  rawStart = 0,
+  rawEnd = 100,
+  rawOffsetDeg = 0,
+): TrimDashPattern {
+  const len = Number.isFinite(totalLength) && totalLength > 0 ? totalLength : 0;
+  const sClamped = Math.max(0, Math.min(100, Number.isFinite(rawStart) ? rawStart : 0));
+  const eClamped = Math.max(0, Math.min(100, Number.isFinite(rawEnd) ? rawEnd : 100));
+  const startPct = Math.min(sClamped, eClamped);
+  const endPct = Math.max(sClamped, eClamped);
+  const offsetDeg = Number.isFinite(rawOffsetDeg) ? rawOffsetDeg : 0;
+
+  if (startPct <= 0.001 && endPct >= 99.999) {
+    return { mode: 'full', dashArray: [len, 0], dashOffset: 0 };
+  }
+  if (len <= 0.001 || endPct - startPct <= 0.001) {
+    return { mode: 'empty', dashArray: [0, Math.max(1, len)], dashOffset: 0 };
+  }
+
+  const visibleLen = ((endPct - startPct) / 100) * len;
+  const gapLen = Math.max(0, len - visibleLen) + len * 0.01;
+  const normalizedOffset = ((offsetDeg % 360) + 360) % 360;
+  const shift = (startPct / 100 + normalizedOffset / 360) * len;
+  // Positive dash shifts backwards so subtracting `shift` advances start along path.
+  const dashOffset = -(shift % len);
+
+  return {
+    mode: 'trimmed',
+    dashArray: [visibleLen, Math.max(0.01, gapLen)],
+    dashOffset: Number.isFinite(dashOffset) ? dashOffset : 0,
+  };
+}
+

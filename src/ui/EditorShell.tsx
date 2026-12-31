@@ -1995,7 +1995,7 @@ export function EditorShell({
       const prevActiveClip =
         prevRootMotion !== undefined ? getMotionClip(prevRootMotion, clipId) : undefined;
       const prevEvalNodes =
-        playheadMs > 0 && prevActiveClip !== undefined
+        (playheadMs > 0 || trackKind === 'reverse') && prevActiveClip !== undefined
           ? evaluateMotionClipAtTime(prevResting, rootId, prevActiveClip, trackKind, playheadMs)
           : renderedNodesRef.current;
 
@@ -2017,6 +2017,7 @@ export function EditorShell({
           playheadMs,
           autoKeyArmed,
           animatedChannels: animatedChannelsByNode.get(id) ?? new Set<MotionPropertyChannel>(),
+          track: trackKind,
         });
 
         if (plan.channelsToKey.length > 0) {
@@ -7245,6 +7246,7 @@ export function EditorShell({
                   ecoMotionTargetId !== null &&
                   ecoMotionActiveClip !== undefined &&
                   ecoMotionActiveClip.reverseChannelTracks === undefined &&
+                  ecoMotionActiveClip.reversePresetBlocks === undefined &&
                   ecoMotionActiveClip.reverseKeyframes === undefined
                 ) {
                   store.createReverseMotionTrack(ecoMotionTargetId, ecoMotionActiveClip.id);

@@ -12859,6 +12859,18 @@ button {
   z-index: 5;
 }
 
+.ecomotion-kf-diamond.is-hold {
+  transform: translate(-50%, -50%) rotate(0deg);
+  border-radius: 1.5px;
+  background: #f59e0b;
+  border-color: #fef3c7;
+}
+
+.ecomotion-kf-diamond.is-hold.is-selected {
+  background: #fbbf24;
+  border-color: #ffffff;
+}
+
 .ecomotion-tracks-scroll {
   position: relative;
 }
@@ -14570,6 +14582,219 @@ button {
 .em-diamond-btn.is-keyed {
   color: #a78bfa;
   filter: drop-shadow(0 0 5px rgba(139, 92, 246, 0.72));
+}
+
+.em-pivot-row {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  margin-top: 2px;
+  border-top: 1px solid var(--border);
+}
+
+.em-pivot-label {
+  font-size: 11px;
+  color: var(--text-3);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.em-anchor-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.em-anchor-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 10px);
+  grid-template-rows: repeat(3, 10px);
+  gap: 2px;
+  padding: 3px;
+  border-radius: 5px;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+}
+
+.em-anchor-dot {
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.em-anchor-dot::before {
+  content: '';
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: transform 90ms ease, background-color 90ms ease;
+}
+
+.em-anchor-dot:hover::before {
+  background: var(--text);
+  transform: scale(1.25);
+}
+
+.em-anchor-dot.is-active::before {
+  width: 6px;
+  height: 6px;
+  background: #a78bfa;
+  box-shadow: 0 0 4px rgba(139, 92, 246, 0.7);
+}
+
+.em-orient-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-3);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.em-orient-toggle:hover {
+  color: var(--text);
+  border-color: var(--border-strong, var(--border));
+}
+
+.em-orient-toggle.is-active {
+  background: rgba(139, 92, 246, 0.16);
+  border-color: rgba(167, 139, 250, 0.55);
+  color: #c4b5fd;
+}
+
+.em-hold-btn,
+.ecomotion-rate-btn,
+.ecomotion-marker-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-3);
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.em-hold-btn:hover,
+.ecomotion-rate-btn:hover,
+.ecomotion-marker-btn:hover {
+  color: var(--text);
+  border-color: var(--control-line, var(--border));
+}
+
+.em-hold-btn.is-active {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fcd34d;
+}
+
+.ecomotion-rate-btn.is-active {
+  background: rgba(139, 92, 246, 0.16);
+  border-color: rgba(167, 139, 250, 0.55);
+  color: #c4b5fd;
+}
+
+.ecomotion-ruler-marker {
+  position: absolute;
+  top: 1px;
+  bottom: 0;
+  width: 0;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.ecomotion-ruler-marker::before {
+  content: '';
+  position: absolute;
+  top: 14px;
+  bottom: 0;
+  left: -0.5px;
+  width: 1px;
+  background: rgba(245, 158, 11, 0.55);
+}
+
+.ecomotion-marker-pin {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid rgba(251, 191, 36, 0.72);
+  background: rgba(245, 158, 11, 0.24);
+  color: #fde68a;
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.ecomotion-marker-pin:hover {
+  background: rgba(245, 158, 11, 0.42);
+  color: #ffffff;
+}
+
+.ecomotion-marker-remove {
+  position: absolute;
+  top: -3px;
+  left: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  background: #18181b;
+  color: #fde68a;
+  font-size: 9px;
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+  opacity: 0;
+  transition: opacity 100ms ease, background-color 100ms ease;
+}
+
+.ecomotion-ruler-marker:hover .ecomotion-marker-remove,
+.ecomotion-marker-remove:focus-visible {
+  opacity: 1;
+}
+
+.ecomotion-marker-remove:hover {
+  background: #b45309;
+  color: #ffffff;
 }
 
 .em-slider {

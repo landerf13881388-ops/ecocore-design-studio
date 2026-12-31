@@ -2398,6 +2398,8 @@ export interface MotionPathOverlayAnchor {
   readonly worldPoint: Vec2;
   readonly localX: number;
   readonly localY: number;
+  readonly spatialInWorld?: Vec2 | undefined;
+  readonly spatialOutWorld?: Vec2 | undefined;
 }
 
 export interface MotionPathOverlaySample {
@@ -2538,6 +2540,33 @@ export function paintMotionPathsOverlay(
         ctx.lineWidth = 1.5 * pixel;
         ctx.strokeStyle = '#ffffff';
         ctx.stroke();
+      }
+    }
+
+    // Spatial Bezier tangent handles on selected layer anchors
+    if (item.isSelected && item.keyframeAnchors !== undefined) {
+      const hr = 3.2 * pixel;
+      for (const anchor of item.keyframeAnchors) {
+        const arms: readonly (Vec2 | undefined)[] = [anchor.spatialInWorld, anchor.spatialOutWorld];
+        for (const handle of arms) {
+          if (handle === undefined) continue;
+          const dist = Math.hypot(handle.x - anchor.worldPoint.x, handle.y - anchor.worldPoint.y);
+          if (dist < 0.5) continue;
+          ctx.beginPath();
+          ctx.moveTo(anchor.worldPoint.x, anchor.worldPoint.y);
+          ctx.lineTo(handle.x, handle.y);
+          ctx.lineWidth = 1.15 * pixel;
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(handle.x, handle.y, hr, 0, Math.PI * 2);
+          ctx.fillStyle = '#ffffff';
+          ctx.fill();
+          ctx.lineWidth = 1.2 * pixel;
+          ctx.strokeStyle = '#0ea5e9';
+          ctx.stroke();
+        }
       }
     }
 

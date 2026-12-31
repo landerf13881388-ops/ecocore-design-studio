@@ -510,6 +510,12 @@ export interface PathNode extends NodeBase {
    * result paths, which remain fully editable vectors.
    */
   readonly shapeKind?: ShapeKind;
+  /** Optional Trim Paths start percentage (`0..100`, default `0`). */
+  readonly trimStart?: number;
+  /** Optional Trim Paths end percentage (`0..100`, default `100`). */
+  readonly trimEnd?: number;
+  /** Optional Trim Paths phase offset in degrees (`0..360`, default `0`). */
+  readonly trimOffset?: number;
 }
 
 export interface ImageAssetMetadata {

@@ -1,6 +1,7 @@
 import { applyToPoint, type Vec2 } from '../math';
 import type { NodeId } from '../scene/ids';
 import { worldMatrix, type NodeMap } from '../scene/scene';
+import { getSpatialTangentsAtTime } from './channelMotion';
 import {
   clipDurationMs,
   evaluateMotionClipAtTime,
@@ -16,6 +17,8 @@ export interface MotionPathKeyframeAnchor {
   readonly worldPoint: Vec2;
   readonly localX: number;
   readonly localY: number;
+  readonly spatialInWorld?: Vec2 | undefined;
+  readonly spatialOutWorld?: Vec2 | undefined;
 }
 
 export interface MotionPathSample {
@@ -98,12 +101,23 @@ export function sampleLayerMotionPaths(
     const times = [...(kfTimesByNode.get(nodeId) ?? [])].sort((a, b) => a - b);
     const keyframePoints: Vec2[] = [];
     const keyframeAnchors: MotionPathKeyframeAnchor[] = [];
+    const xTr = chTracks.find((t) => t.nodeId === nodeId && t.channel === 'x' && !t.muted);
+    const yTr = chTracks.find((t) => t.nodeId === nodeId && t.channel === 'y' && !t.muted);
     for (const t of times) {
       const evalNodes = evaluateMotionClipAtTime(nodes, rootId, clip, track, t);
       const n = evalNodes[nodeId];
       if (n === undefined) continue;
       const wm = worldMatrix(evalNodes, nodeId);
       const worldPoint = applyToPoint(wm, { x: n.size.width / 2, y: n.size.height / 2 });
+      const tans = getSpatialTangentsAtTime(xTr, yTr, t);
+      const spatialInWorld =
+        tans.spatialIn !== undefined && (Math.abs(tans.spatialIn.x) > 0.01 || Math.abs(tans.spatialIn.y) > 0.01)
+          ? applyToPoint(wm, { x: n.size.width / 2 + tans.spatialIn.x, y: n.size.height / 2 + tans.spatialIn.y })
+          : undefined;
+      const spatialOutWorld =
+        tans.spatialOut !== undefined && (Math.abs(tans.spatialOut.x) > 0.01 || Math.abs(tans.spatialOut.y) > 0.01)
+          ? applyToPoint(wm, { x: n.size.width / 2 + tans.spatialOut.x, y: n.size.height / 2 + tans.spatialOut.y })
+          : undefined;
       keyframePoints.push(worldPoint);
       keyframeAnchors.push({
         nodeId,
@@ -111,6 +125,8 @@ export function sampleLayerMotionPaths(
         worldPoint,
         localX: n.position.x,
         localY: n.position.y,
+        ...(spatialInWorld !== undefined ? { spatialInWorld } : {}),
+        ...(spatialOutWorld !== undefined ? { spatialOutWorld } : {}),
       });
     }
 

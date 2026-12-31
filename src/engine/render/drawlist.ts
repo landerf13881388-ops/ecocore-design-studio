@@ -190,6 +190,9 @@ export interface PathCommand extends BaseCommand {
   readonly height: number;
   readonly fill: ResolvedFill | null;
   readonly stroke: Stroke | null;
+  readonly trimStart?: number;
+  readonly trimEnd?: number;
+  readonly trimOffset?: number;
 }
 
 export interface ImageCommand extends BaseCommand {
@@ -662,6 +665,9 @@ export function buildDrawList(
               height,
               fill: resolveFill(node, variables),
               stroke,
+              ...(node.trimStart !== undefined ? { trimStart: node.trimStart } : {}),
+              ...(node.trimEnd !== undefined ? { trimEnd: node.trimEnd } : {}),
+              ...(node.trimOffset !== undefined ? { trimOffset: node.trimOffset } : {}),
               ...effectsFlag(nodeEffects),
               ...dimFlag(dimmed),
               ...overflow,

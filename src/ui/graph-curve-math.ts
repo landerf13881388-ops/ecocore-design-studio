@@ -27,6 +27,9 @@ export const CHANNEL_COLORS: Readonly<Record<MotionPropertyChannel, string>> = {
   path: '#eab308',
   textReveal: '#34d399',
   letterSpacing: '#60a5fa',
+  trimStart: '#0ea5e9',
+  trimEnd: '#22d3ee',
+  trimOffset: '#38bdf8',
 };
 
 export function channelAccentColor(channel: MotionPropertyChannel): string {

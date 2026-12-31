@@ -1034,6 +1034,114 @@ export function EcoMotionInspector({
                 onCommit={(v, t) => setChannelValue('rotation', v, t)}
               />
             </div>
+
+            {targetNodeId !== null && activeClip !== undefined ? (() => {
+              const layerBar = activeClip.layerBars?.[liveNode.id];
+              const curAnchor = layerBar?.anchorPoint ?? { x: 0.5, y: 0.5 };
+              const autoOrientOn = layerBar?.autoOrient === true;
+              const presets: readonly { readonly x: number; readonly y: number; readonly label: string }[] = [
+                { x: 0, y: 0, label: 'Top Left' },
+                { x: 0.5, y: 0, label: 'Top Center' },
+                { x: 1, y: 0, label: 'Top Right' },
+                { x: 0, y: 0.5, label: 'Middle Left' },
+                { x: 0.5, y: 0.5, label: 'Center' },
+                { x: 1, y: 0.5, label: 'Middle Right' },
+                { x: 0, y: 1, label: 'Bottom Left' },
+                { x: 0.5, y: 1, label: 'Bottom Center' },
+                { x: 1, y: 1, label: 'Bottom Right' },
+              ];
+              return (
+                <div className="em-pivot-row">
+                  <div className="em-anchor-wrap">
+                    <span className="em-pivot-label">Pivot</span>
+                    <div className="em-anchor-grid" role="group" aria-label="Anchor Point">
+                      {presets.map((p) => {
+                        const isActive =
+                          Math.abs(curAnchor.x - p.x) < 0.05 && Math.abs(curAnchor.y - p.y) < 0.05;
+                        return (
+                          <button
+                            key={p.label}
+                            type="button"
+                            className={`em-anchor-dot${isActive ? ' is-active' : ''}`}
+                            aria-label={`Anchor ${p.label}`}
+                            aria-pressed={isActive}
+                            title={`Anchor: ${p.label}`}
+                            onClick={() =>
+                              store.setMotionLayerBar(
+                                targetNodeId,
+                                liveNode.id,
+                                { anchorPoint: { x: p.x, y: p.y } },
+                                activeClip.id,
+                              )
+                            }
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`em-orient-toggle${autoOrientOn ? ' is-active' : ''}`}
+                    aria-pressed={autoOrientOn}
+                    aria-label="Auto-Orient along motion path"
+                    title="Auto-Orient along motion path"
+                    onClick={() =>
+                      store.setMotionLayerBar(
+                        targetNodeId,
+                        liveNode.id,
+                        { autoOrient: !autoOrientOn },
+                        activeClip.id,
+                      )
+                    }
+                  >
+                    Auto-Orient
+                  </button>
+                  {(() => {
+                    const exactKfs = channelTracks
+                      .filter((tr) => tr.nodeId === liveNode.id)
+                      .flatMap((tr) => {
+                        const kf = tr.keyframes.find((k) => Math.abs(k.timeMs - playheadMs) <= 8);
+                        return kf !== undefined ? [{ trackId: tr.id, kf }] : [];
+                      });
+                    if (exactKfs.length === 0) return null;
+                    const allHeld = exactKfs.every((item) => item.kf.hold === true);
+                    return (
+                      <button
+                        type="button"
+                        className={`em-hold-btn${allHeld ? ' is-active' : ''}`}
+                        aria-pressed={allHeld}
+                        aria-label="Toggle hold keyframe"
+                        title={
+                          allHeld
+                            ? 'Hold (step) interpolation ON at playhead · Click for smooth'
+                            : 'Toggle Hold (step) interpolation at playhead'
+                        }
+                        onClick={() => {
+                          const nextHold = !allHeld;
+                          store.transact(
+                            nextHold ? 'Enable Hold Keyframe' : 'Disable Hold Keyframe',
+                            () => {
+                              for (const item of exactKfs) {
+                                store.setMotionKeyframeHold(
+                                  targetNodeId,
+                                  item.trackId,
+                                  item.kf.id,
+                                  nextHold,
+                                  activeClip.id,
+                                  track,
+                                );
+                              }
+                            },
+                          );
+                        }}
+                      >
+                        Hold
+                      </button>
+                    );
+                  })()}
+                </div>
+              );
+            })() : null}
           </div>
         </section>
       ) : null}
@@ -1535,6 +1643,52 @@ export function EcoMotionInspector({
                 )
               ) : null}
             </div>
+
+            {/* Card 2.5: Trim Paths (Vector PathNode only) */}
+            {liveNode.type === 'path' ? (
+              <div className="em-mat-card" data-testid="em-trim-paths-card">
+                <div className="em-mat-card-head">
+                  <span className="em-mat-card-title">Trim Paths</span>
+                </div>
+                <div className="em-prop-row is-full">
+                  {renderDiamondBtn('trimStart', 'Trim Start')}
+                  <ScrubNumberField
+                    label="Start"
+                    ariaLabel="Motion Trim Start"
+                    value={liveNode.trimStart ?? 0}
+                    playheadMs={playheadMs}
+                    min={0}
+                    max={100}
+                    unit="%"
+                    onCommit={(v, t) => setChannelValue('trimStart', Math.max(0, Math.min(100, v)), t)}
+                  />
+                </div>
+                <div className="em-prop-row is-full">
+                  {renderDiamondBtn('trimEnd', 'Trim End')}
+                  <ScrubNumberField
+                    label="End"
+                    ariaLabel="Motion Trim End"
+                    value={liveNode.trimEnd ?? 100}
+                    playheadMs={playheadMs}
+                    min={0}
+                    max={100}
+                    unit="%"
+                    onCommit={(v, t) => setChannelValue('trimEnd', Math.max(0, Math.min(100, v)), t)}
+                  />
+                </div>
+                <div className="em-prop-row is-full">
+                  {renderDiamondBtn('trimOffset', 'Trim Offset')}
+                  <ScrubNumberField
+                    label="Offset"
+                    ariaLabel="Motion Trim Offset"
+                    value={liveNode.trimOffset ?? 0}
+                    playheadMs={playheadMs}
+                    unit="°"
+                    onCommit={(v, t) => setChannelValue('trimOffset', v, t)}
+                  />
+                </div>
+              </div>
+            ) : null}
 
             {/* Card 3: Effects (Full 3 Effects matching Design: Drop Shadow, Layer Blur, Background Blur) */}
             <div className="em-mat-card em-effects-card" data-testid="em-effects-card">

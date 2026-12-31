@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { transformSync } from 'esbuild';
 import {
   advanceMotionRuntimes,
   applyMotionPresetToStore,
+  applyPivotRotationCompensation,
   applyPresetBlockToSelection,
   applyPresetBlockToStore,
+  applyToPoint,
   buildMotionPresetKeyframes,
   buildRestingPatchForChannels,
   clipDurationMs,
@@ -13,6 +16,7 @@ import {
   collectMotionHotspots,
   composeFrameWithMotion,
   computeAutoKeyChannelPlan,
+  computeContoursLength,
   createCamera,
   createDocumentWithArtboard,
   createEllipse,
@@ -29,6 +33,7 @@ import {
   evaluateMotionClipAtTime,
   evaluateMotionCompositionAtTime,
   evaluatePresetBlockCurve,
+  evaluateSpatialBezierSegment,
   evaluateSpringPhysics,
   exportMotionToCssKeyframes,
   exportMotionToFramerMotion,
@@ -44,9 +49,14 @@ import {
   isGradientPaintValue,
   lerpColorString,
   loadDocument,
+  localMatrix,
+  resolveClipPlaybackRate,
   resolveMotionHitTarget,
   resolvePresetSpan,
+  resolveTrimDashPattern,
+  sampleChannelTrackAtTime,
   sampleLayerMotionPaths,
+  sampleSpatialPositionAndTangent,
   saveDocument,
   snapPresetDropMs,
   stepPrototypePlayerBatch,
@@ -2987,6 +2997,1096 @@ test('v69.5: EcoMotion supports Stroke color & strokeWidth channels plus Auto-Ty
   assert.ok(reloadedClip.channelTracks?.some((t) => t.channel === 'strokeWidth'));
   assert.ok(reloadedClip.channelTracks?.some((t) => t.channel === 'letterSpacing'));
   assert.ok(reloadedClip.presetBlocks?.some((b) => b.presetId === 'auto-type'));
+});
+
+test('Return track at 0ms never mutates resting Design coords and auto-seeds return-to-rest end keyframe', () => {
+  const store = new DocumentStore();
+  const board = store.add(
+    createFrame({ name: 'Stage', position: { x: 0, y: 0 }, size: { width: 800, height: 600 }, isArtboard: true }),
+    store.rootId,
+  );
+  const btn = store.add(
+    createFrame({
+      name: 'ReturnButton',
+      position: { x: 100, y: 200 },
+      size: { width: 160, height: 48 },
+    }),
+    board.id,
+  );
+  const tl = store.createChannelMotionTimeline(board.id);
+  const clipId = getMotionClip(tl).id;
+  store.updateMotionSettings(board.id, { name: 'BtnSlide', trigger: 'click', mode: 'toggle', durationMs: 300 }, clipId);
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: btn.id, channel: 'x', timeMs: 0, value: 100 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: btn.id, channel: 'x', timeMs: 300, value: 260 }, clipId, 'forward');
+  store.createReverseMotionTrack(board.id, clipId);
+
+  const prevBtn = store.require(btn.id);
+  const movedBtn = { ...prevBtn, position: { x: 260, y: 200 } };
+  const plan = computeAutoKeyChannelPlan({
+    prevNode: prevBtn,
+    nextNode: movedBtn,
+    prevRenderNode: prevBtn,
+    writtenFields: ['position'],
+    baseLabel: 'Move',
+    playheadMs: 0,
+    autoKeyArmed: true,
+    animatedChannels: new Set<MotionPropertyChannel>(),
+    track: 'reverse',
+  });
+  assert.equal(plan.channelsToKey.length, 1);
+  assert.equal(plan.channelsToKey[0]!.channel, 'x');
+  assert.ok(plan.channelsToRestore.includes('x'), 'Return track edit at 0ms must restore resting X');
+
+  // Simulate EditorShell committing move -> auto-key -> restore resting design
+  store.update(btn.id, { position: { x: 260, y: 200 } }, 'Move');
+  store.recordAutoKeyChannelDiffs(board.id, plan.channelsToKey, 0, clipId, 'reverse');
+  store.update(btn.id, buildRestingPatchForChannels(prevBtn, movedBtn, plan.channelsToRestore), 'Restore Resting Design');
+
+  // Resting Design stays locked at X=100 so Present hit-testing never shifts!
+  assert.equal(store.require(btn.id).position.x, 100);
+  assert.ok(resolveMotionHitTarget(store.nodes, board.id, { x: 150, y: 224 }, 'click') !== null);
+  assert.equal(resolveMotionHitTarget(store.nodes, board.id, { x: 310, y: 224 }, 'click'), null);
+
+  // Auto-seeded reverse channel track returns cleanly from 260 -> 100 at 300ms
+  const clip = getMotionClip(store.require(board.id).motion!, clipId);
+  const revAt0 = evaluateMotionClipAtTime(store.nodes, board.id, clip, 'reverse', 0);
+  const revAt300 = evaluateMotionClipAtTime(store.nodes, board.id, clip, 'reverse', 300);
+  assert.equal(revAt0[btn.id]!.position.x, 260);
+  assert.equal(revAt300[btn.id]!.position.x, 100);
+});
+
+test('Component-level Return track offsets against Forward resting origin (never teleports negative)', () => {
+  const store = new DocumentStore();
+  const board = store.add(
+    createFrame({ name: 'Stage', position: { x: 0, y: 0 }, size: { width: 800, height: 600 }, isArtboard: true }),
+    store.rootId,
+  );
+  const btn = store.add(
+    createFrame({
+      name: 'CompBtn',
+      position: { x: 100, y: 100 },
+      size: { width: 120, height: 40 },
+    }),
+    board.id,
+  );
+  const tl = store.createChannelMotionTimeline(btn.id);
+  const clipId = getMotionClip(tl).id;
+  store.updateMotionSettings(btn.id, { name: 'ToggleSlide', trigger: 'click', mode: 'toggle', durationMs: 300 }, clipId);
+  store.upsertMotionChannelKeyframe(btn.id, { targetNodeId: btn.id, channel: 'x', timeMs: 0, value: 100 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(btn.id, { targetNodeId: btn.id, channel: 'x', timeMs: 300, value: 260 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(btn.id, { targetNodeId: btn.id, channel: 'x', timeMs: 0, value: 260 }, clipId, 'reverse');
+  store.upsertMotionChannelKeyframe(btn.id, { targetNodeId: btn.id, channel: 'x', timeMs: 300, value: 100 }, clipId, 'reverse');
+
+  const clip = getMotionClip(store.require(btn.id).motion!, clipId);
+  assert.equal(evaluateMotionClipAtTime(store.nodes, btn.id, clip, 'reverse', 0)[btn.id]!.position.x, 260);
+  assert.equal(evaluateMotionClipAtTime(store.nodes, btn.id, clip, 'reverse', 300)[btn.id]!.position.x, 100);
+
+  // Also preserves exact delta if component is moved elsewhere on the artboard (e.g. X=500 -> 660 -> 500)
+  store.update(btn.id, { position: { x: 500, y: 100 } }, 'Move');
+  assert.equal(evaluateMotionClipAtTime(store.nodes, btn.id, clip, 'forward', 300)[btn.id]!.position.x, 660);
+  assert.equal(evaluateMotionClipAtTime(store.nodes, btn.id, clip, 'reverse', 0)[btn.id]!.position.x, 660);
+  assert.equal(evaluateMotionClipAtTime(store.nodes, btn.id, clip, 'reverse', 300)[btn.id]!.position.x, 500);
+});
+
+test('Return track with only reversePresetBlocks plays reverse track and Lottie exports animated scale', () => {
+  const store = new DocumentStore();
+  const board = store.add(
+    createFrame({ name: 'Stage', position: { x: 0, y: 0 }, size: { width: 800, height: 600 }, isArtboard: true }),
+    store.rootId,
+  );
+  const card = store.add(
+    createRect({
+      name: 'ScaleCard',
+      position: { x: 60, y: 80 },
+      size: { width: 200, height: 100 },
+    }),
+    board.id,
+  );
+  const tl = store.createChannelMotionTimeline(board.id);
+  const clipId = getMotionClip(tl).id;
+  store.updateMotionSettings(board.id, { name: 'CardToggle', trigger: 'click', mode: 'toggle', durationMs: 300 }, clipId);
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: card.id, channel: 'width', timeMs: 0, value: 200 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: card.id, channel: 'width', timeMs: 300, value: 300 }, clipId, 'forward');
+  applyPresetBlockToStore(store, {
+    targetNodeId: board.id,
+    layerNodeId: card.id,
+    clipId,
+    track: 'reverse',
+    presetId: 'fade-out',
+    startMs: 0,
+    mode: 'drop',
+  });
+
+  const liveTl = store.require(board.id).motion!;
+  let rt = triggerMotionRuntime(liveTl, undefined, board.id, 'click', 0, clipId)!;
+  assert.equal(rt.track, 'forward');
+  rt = triggerMotionRuntime(liveTl, rt, board.id, 'click', 400, clipId)!;
+  assert.equal(rt.track, 'reverse');
+  assert.equal(rt.direction, 1);
+
+  const cmdRt = triggerMotionClipByCommand(liveTl, undefined, board.id, clipId, 'reverse', 0)!;
+  assert.equal(cmdRt.track, 'reverse');
+  assert.equal(cmdRt.direction, 1);
+
+  const lottie = exportMotionToLottieJson(store.nodes, board.id, getMotionClip(liveTl, clipId)) as unknown as {
+    readonly layers: readonly {
+      readonly nm: string;
+      readonly ks: { readonly s: { readonly a: number; readonly k: readonly { readonly s: readonly number[] }[] } };
+    }[];
+  };
+  const layer = lottie.layers.find((l) => l.nm === 'ScaleCard')!;
+  assert.equal(layer.ks.s.a, 1);
+  assert.deepEqual(layer.ks.s.k[layer.ks.s.k.length - 1]!.s, [150, 100, 100]);
+});
+
+function assertValidTsSyntax(code: string, loader: 'ts' | 'tsx', label: string): void {
+  try {
+    transformSync(code, { loader, target: 'es2022', jsx: 'automatic' });
+  } catch (err) {
+    assert.fail(`${label} produced invalid ${loader.toUpperCase()} syntax: ${err instanceof Error ? err.message : String(err)}\n---\n${code}`);
+  }
+}
+
+function assertAllNumbersFinite(value: unknown, path = '$'): void {
+  if (typeof value === 'number') {
+    assert.ok(Number.isFinite(value), `Non-finite number at ${path}: ${value}`);
+    return;
+  }
+  assert.notEqual(value, undefined, `Unexpected undefined at ${path}`);
+  if (Array.isArray(value)) {
+    value.forEach((v, i) => assertAllNumbersFinite(v, `${path}[${i}]`));
+    return;
+  }
+  if (value !== null && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value)) {
+      assertAllNumbersFinite(v, `${path}.${k}`);
+    }
+  }
+}
+
+test('Phase 1 Export Parity: all 16 channels across CSS, Framer Motion, GSAP, and Lottie v5.7 with AST & finite checks', () => {
+  const store = new DocumentStore();
+  const board = store.add(
+    createFrame({ name: 'Parity Stage', position: { x: 0, y: 0 }, size: { width: 800, height: 600 }, isArtboard: true }),
+    store.rootId,
+  );
+  const card = store.add(
+    createRect({
+      name: 'Hero */ Card',
+      position: { x: 80, y: 100 },
+      size: { width: 220, height: 140 },
+      cornerRadius: 12,
+      fills: [{ type: 'solid', color: '#1E293B', opacity: 1 }],
+      strokes: [{ color: '#22C55E', width: 2, align: 'outside' }],
+      effects: {
+        dropShadow: { color: '#000000', opacity: 0.35, x: 0, y: 8, blur: 20, visible: true },
+      },
+    }),
+    board.id,
+  );
+  const title1 = store.add(
+    createText({
+      name: 'عنوان',
+      text: 'سلام 🚀 EcoCore',
+      position: { x: 100, y: 140 },
+      size: { width: 180, height: 40 },
+      fontSize: 20,
+      fontFamily: 'Vazirmatn',
+      textAlign: 'right',
+      textDirection: 'rtl',
+      color: '#F8FAFC',
+    }),
+    board.id,
+  );
+  const title2 = store.add(
+    createText({
+      name: 'عنوان',
+      text: 'دوم "تست"',
+      position: { x: 100, y: 190 },
+      size: { width: 180, height: 40 },
+      fontSize: 18,
+      fontFamily: 'Vazirmatn',
+      textAlign: 'center',
+      color: '#38BDF8',
+    }),
+    board.id,
+  );
+
+  // Multi-contour PathNode with absolute handleIn/handleOut coordinates
+  const c0a = {
+    points: [
+      { x: 10, y: 10, handleOut: { x: 30, y: 0 } },
+      { x: 90, y: 10, handleIn: { x: 70, y: 0 } },
+      { x: 50, y: 90 },
+    ],
+    closed: true,
+  };
+  const c0b = {
+    points: [
+      { x: 0, y: 20, handleOut: { x: 25, y: 10 } },
+      { x: 100, y: 20, handleIn: { x: 75, y: 10 } },
+      { x: 50, y: 100 },
+    ],
+    closed: true,
+  };
+  const hole = {
+    points: [
+      { x: 40, y: 35 },
+      { x: 60, y: 35 },
+      { x: 50, y: 55 },
+    ],
+    closed: true,
+  };
+  const morphNode = store.add(
+    {
+      ...createRect({ name: 'MorphIcon', position: { x: 400, y: 120 }, size: { width: 100, height: 100 } }),
+      type: 'path',
+      contours: [c0a, hole],
+      points: c0a.points,
+      closed: true,
+      fills: [{ type: 'solid', color: '#7C5CFF', opacity: 1 }],
+      strokes: [{ color: '#38BDF8', width: 2, align: 'center' }],
+    } as unknown as PathNode,
+    board.id,
+  );
+
+  const tl = store.createChannelMotionTimeline(board.id);
+  const clipId = getMotionClip(tl).id;
+  store.updateMotionSettings(
+    board.id,
+    { name: 'Full Parity', trigger: 'click', mode: 'toggle', durationMs: 600 },
+    clipId,
+  );
+  store.updateMotionSettings(
+    board.id,
+    { durationMs: 220, track: 'reverse' },
+    clipId,
+  );
+
+  // Hero card: solid <-> gradient fill, outside stroke + shadow, layerBlur, backgroundBlur, cornerRadius, width
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: card.id, channel: 'fill', timeMs: 0, value: '#1E293B' }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(
+    board.id,
+    {
+      targetNodeId: card.id,
+      channel: 'fill',
+      timeMs: 600,
+      value: {
+        type: 'gradient',
+        opacity: 1,
+        gradient: { type: 'linear', start: { x: 0, y: 0 }, end: { x: 1, y: 1 } },
+        stops: [
+          { position: 0, color: '#6366F1', alpha: 1 },
+          { position: 1, color: '#EC4899', alpha: 1 },
+        ],
+      },
+    },
+    clipId,
+    'forward',
+  );
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: card.id, channel: 'stroke', timeMs: 0, value: 'rgba(34, 197, 94, 0.8)' }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: card.id, channel: 'stroke', timeMs: 600, value: '#F59E0B' }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: card.id, channel: 'strokeWidth', timeMs: 0, value: 2 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: card.id, channel: 'strokeWidth', timeMs: 600, value: 5 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(
+    board.id,
+    { targetNodeId: card.id, channel: 'shadow', timeMs: 0, value: { color: '#000000', opacity: 0.25, x: 0, y: 4, blur: 10, visible: true } },
+    clipId,
+    'forward',
+  );
+  store.upsertMotionChannelKeyframe(
+    board.id,
+    { targetNodeId: card.id, channel: 'shadow', timeMs: 600, value: { color: '#6366F1', opacity: 0.5, x: 0, y: 16, blur: 32, visible: true } },
+    clipId,
+    'forward',
+  );
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: card.id, channel: 'layerBlur', timeMs: 0, value: 0 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: card.id, channel: 'layerBlur', timeMs: 600, value: 8 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: card.id, channel: 'backgroundBlur', timeMs: 0, value: 0 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: card.id, channel: 'backgroundBlur', timeMs: 600, value: 14 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: card.id, channel: 'cornerRadius', timeMs: 0, value: 12 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: card.id, channel: 'cornerRadius', timeMs: 600, value: 32 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: card.id, channel: 'width', timeMs: 0, value: 220 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: card.id, channel: 'width', timeMs: 600, value: 330 }, clipId, 'forward');
+
+  // Custom asymmetric reverse track on card
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: card.id, channel: 'x', timeMs: 0, value: 140 }, clipId, 'reverse');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: card.id, channel: 'x', timeMs: 220, value: 80 }, clipId, 'reverse');
+
+  // Two RTL/emoji text layers sharing the exact same Persian name
+  for (const tId of [title1.id, title2.id]) {
+    store.upsertMotionChannelKeyframe(board.id, { targetNodeId: tId, channel: 'letterSpacing', timeMs: 0, value: 0 }, clipId, 'forward');
+    store.upsertMotionChannelKeyframe(board.id, { targetNodeId: tId, channel: 'letterSpacing', timeMs: 600, value: 4 }, clipId, 'forward');
+    store.upsertMotionChannelKeyframe(board.id, { targetNodeId: tId, channel: 'textReveal', timeMs: 0, value: 0 }, clipId, 'forward');
+    store.upsertMotionChannelKeyframe(board.id, { targetNodeId: tId, channel: 'textReveal', timeMs: 600, value: 100 }, clipId, 'forward');
+  }
+
+  // PathNode morphing + stroke + fill
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: morphNode.id, channel: 'path', timeMs: 0, value: [c0a, hole] }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: morphNode.id, channel: 'path', timeMs: 600, value: [c0b, hole] }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: morphNode.id, channel: 'stroke', timeMs: 0, value: '#38BDF8' }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: morphNode.id, channel: 'stroke', timeMs: 600, value: '#22C55E' }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: morphNode.id, channel: 'strokeWidth', timeMs: 0, value: 2 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: morphNode.id, channel: 'strokeWidth', timeMs: 600, value: 6 }, clipId, 'forward');
+
+  const clip = getMotionClip(store.require(board.id).motion!, clipId);
+
+  // 1) CSS @keyframes
+  const css = exportMotionToCssKeyframes(store.nodes, board.id, clip);
+  assert.ok(css.includes('letter-spacing: 4px;'), 'CSS must animate letter-spacing');
+  assert.ok(css.includes('clip-path: inset(0 0 0 100%);'), 'CSS RTL textReveal must clip from left');
+  assert.ok(css.includes('background-image: linear-gradient('), 'CSS must emit linear-gradient');
+  assert.ok(css.includes('filter: blur(8px);'), 'CSS must emit layerBlur');
+  assert.ok(css.includes('backdrop-filter: blur(14px);'), 'CSS must emit backgroundBlur');
+
+  // 2) Framer Motion (`motion/react`) — full channel parity + custom Return variants + valid TSX AST
+  const framer = exportMotionToFramerMotion(store.nodes, board.id, clip);
+  assertValidTsSyntax(framer, 'tsx', 'Framer Motion export');
+  assert.ok(framer.includes("import { useState } from 'react';"));
+  assert.ok(framer.includes("animate={isOpen ? 'forward' : 'reverse'}"));
+  assert.ok(framer.includes('"backgroundImage":"linear-gradient('));
+  assert.ok(framer.includes('"filter":"blur(8px)"'));
+  assert.ok(framer.includes('"backdropFilter":"blur(14px)"'));
+  assert.ok(framer.includes('"boxShadow":"0 0 0 5px #F59E0B, 0px 16px 32px rgba(99, 102, 241, 0.5)"'));
+  assert.ok(framer.includes('"letterSpacing":4'));
+  assert.ok(framer.includes('"clipPath":"inset(0 0 0 100%)"'));
+  assert.ok(framer.includes('<motion.svg'));
+  assert.ok(framer.includes('<motion.path'));
+  assert.ok(framer.includes('"d":"M 0 20 C 25 10, 75 10, 100 20'));
+  assert.ok(framer.includes('"duration":0.22'), 'Framer Motion reverse variant must use 220ms reverseDurationMs');
+
+  // 3) GSAP 3 Timeline — full channel parity + companion Reverse timeline + unique textReveal vars + valid TS AST
+  const gsap = exportMotionToGsapTimeline(store.nodes, board.id, clip);
+  assertValidTsSyntax(gsap, 'ts', 'GSAP export');
+  assert.ok(gsap.includes('createFullParityReverseTimeline'), 'GSAP must emit companion reverse timeline');
+  assert.ok(gsap.includes('"backgroundImage":"linear-gradient('));
+  assert.ok(gsap.includes('"backgroundImage":"none"'), 'GSAP must clear gradient when transitioning from solid');
+  assert.ok(gsap.includes('"filter":"blur(8px)"'));
+  assert.ok(gsap.includes('"backdropFilter":"blur(14px)"'));
+  assert.ok(gsap.includes('"boxShadow":"0 0 0 5px #F59E0B, 0px 16px 32px rgba(99, 102, 241, 0.5)"'));
+  assert.ok(gsap.includes('"letterSpacing":4'));
+  assert.ok(gsap.includes('"attr":{"d":"M 0 20 C 25 10, 75 10, 100 20'));
+  assert.ok(gsap.includes('Array.from("سلام 🚀 EcoCore")'), 'GSAP textReveal must preserve Persian + emoji safely');
+  // Unique identifiers for duplicate Persian text layer names
+  assert.ok(gsap.includes('__reveal_') && gsap.includes('_0') && gsap.includes('_1'));
+
+  // 4) Lottie v5.7 JSON — PathNode sh morph, TextNode ty:5, animated st & rc.r, rgba() parsing, zero NaN/Infinity
+  const lottie = exportMotionToLottieJson(store.nodes, board.id, clip, { fps: 60 });
+  const roundTripped = JSON.parse(JSON.stringify(lottie)) as LottieLike;
+  assertAllNumbersFinite(lottie);
+
+  interface LottieLike {
+    readonly layers: readonly {
+      readonly ty: number;
+      readonly nm: string;
+      readonly ip: number;
+      readonly op: number;
+      readonly ks: { readonly s: { readonly a: number } };
+      readonly t?: { readonly d: { readonly k: readonly { readonly t: number; readonly s: { readonly t: string; readonly j: number; readonly tr: number; readonly fc: readonly number[] } }[] } };
+      readonly shapes?: readonly { readonly it: readonly { readonly ty: string; readonly ks?: { readonly a: number; readonly k: unknown }; readonly c?: { readonly a: number; readonly k: readonly { readonly s: readonly number[] }[] }; readonly w?: { readonly a: number }; readonly r?: { readonly a: number } }[] }[];
+    }[];
+  }
+
+  for (const l of roundTripped.layers) {
+    assert.ok(l.op > l.ip, `Layer ${l.nm} must have op > ip`);
+  }
+
+  const cardLayer = roundTripped.layers.find((l) => l.nm === 'Hero */ Card')!;
+  assert.equal(cardLayer.ty, 4);
+  assert.equal(cardLayer.ks.s.a, 1);
+  const cardRc = cardLayer.shapes![0]!.it.find((i) => i.ty === 'rc')!;
+  assert.equal(cardRc.r!.a, 1, 'Lottie rectangle corner radius must be animated');
+  const cardSt = cardLayer.shapes![0]!.it.find((i) => i.ty === 'st')!;
+  assert.equal(cardSt.c!.a, 1, 'Lottie stroke color must be animated');
+  assert.equal(cardSt.w!.a, 1, 'Lottie stroke width must be animated');
+  // Verify rgba(34, 197, 94, 0.8) was parsed accurately (NOT purple fallback!)
+  const firstStrokeRgba = cardSt.c!.k[0]!.s;
+  assert.ok(Math.abs(firstStrokeRgba[0]! - 34 / 255) < 0.01);
+  assert.ok(Math.abs(firstStrokeRgba[1]! - 197 / 255) < 0.01);
+  assert.ok(Math.abs(firstStrokeRgba[3]! - 0.8) < 0.01);
+
+  const pathLayer = roundTripped.layers.find((l) => l.nm === 'MorphIcon')!;
+  assert.equal(pathLayer.ty, 4);
+  const shItems = pathLayer.shapes![0]!.it.filter((i) => i.ty === 'sh');
+  assert.equal(shItems.length, 2, 'Multi-contour PathNode must emit 2 sh items');
+  assert.equal(shItems[0]!.ks!.a, 1, 'Matching-vertex contour must animate ks');
+  const firstShapeKf = (shItems[0]!.ks!.k as readonly { readonly s: readonly { readonly v: readonly [number, number][]; readonly i: readonly [number, number][]; readonly o: readonly [number, number][]; readonly c: boolean }[] }[])[0]!.s[0]!;
+  // Verify vertex centered around (50, 50) and out-tangent relative to vertex (30 - 10 = 20, 0 - 10 = -10)
+  assert.deepEqual(firstShapeKf.v[0], [-40, -40]);
+  assert.deepEqual(firstShapeKf.o[0], [20, -10]);
+  assert.equal(firstShapeKf.v.length, firstShapeKf.i.length);
+  assert.equal(firstShapeKf.v.length, firstShapeKf.o.length);
+
+  const textLayer = roundTripped.layers.find((l) => l.ty === 5 && l.t!.d.k[l.t!.d.k.length - 1]!.s.t === 'سلام 🚀 EcoCore')!;
+  assert.ok(textLayer !== undefined, 'Lottie must emit TextNode as ty: 5 with Persian/emoji text');
+  assert.equal(textLayer.t!.d.k[0]!.s.j, 1, 'RTL right-aligned text must use Lottie j=1');
+  assert.equal(textLayer.t!.d.k[0]!.s.fc.length, 3, 'Lottie text fc must be 3-component RGB');
+  assert.ok(textLayer.t!.d.k.length >= 3, 'Lottie textReveal/letterSpacing must emit multiple t.d.k keyframes');
+  assert.equal(textLayer.t!.d.k[0]!.s.t, '', 'Text reveal starts empty at 0%');
+  assert.equal(textLayer.t!.d.k[textLayer.t!.d.k.length - 1]!.s.tr, Math.round((4 / 20) * 1000), 'Lottie tracking maps 4px/20px -> 200');
+});
+
+test('Phase 1 Edge Cases: zero-size node, mismatched path morph fallback, and reversePresetBlocks-only Framer variants', () => {
+  const store = new DocumentStore();
+  const board = store.add(
+    createFrame({ name: 'Edge Stage', position: { x: 0, y: 0 }, size: { width: 400, height: 300 }, isArtboard: true }),
+    store.rootId,
+  );
+  const zeroBox = store.add(
+    createRect({ name: 'ZeroBox', position: { x: 20, y: 20 }, size: { width: 0, height: 0 } }),
+    board.id,
+  );
+  const triContour = {
+    points: [
+      { x: 0, y: 0 },
+      { x: 50, y: 0 },
+      { x: 25, y: 50 },
+    ],
+    closed: true,
+  };
+  const quadContour = {
+    points: [
+      { x: 0, y: 0 },
+      { x: 50, y: 0 },
+      { x: 50, y: 50 },
+      { x: 0, y: 50 },
+    ],
+    closed: true,
+  };
+  const mismatchPath = store.add(
+    {
+      ...createRect({ name: 'MismatchPath', position: { x: 100, y: 100 }, size: { width: 50, height: 50 } }),
+      type: 'path',
+      contours: [triContour],
+      points: triContour.points,
+      closed: true,
+      fills: [],
+      strokes: [{ color: '#FFFFFF', width: 2, align: 'center' }],
+    } as unknown as PathNode,
+    board.id,
+  );
+
+  const tl = store.createChannelMotionTimeline(board.id);
+  const clipId = getMotionClip(tl).id;
+  store.updateMotionSettings(board.id, { name: 'EdgeClip', trigger: 'click', mode: 'toggle', durationMs: 300 }, clipId);
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: zeroBox.id, channel: 'width', timeMs: 0, value: 0 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: zeroBox.id, channel: 'width', timeMs: 300, value: 80 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: mismatchPath.id, channel: 'path', timeMs: 0, value: [triContour] }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: mismatchPath.id, channel: 'path', timeMs: 300, value: [quadContour] }, clipId, 'forward');
+  applyPresetBlockToStore(store, {
+    targetNodeId: board.id,
+    layerNodeId: zeroBox.id,
+    clipId,
+    track: 'reverse',
+    presetId: 'fade-out',
+    startMs: 0,
+    mode: 'drop',
+  });
+
+  const clip = getMotionClip(store.require(board.id).motion!, clipId);
+  const lottie = exportMotionToLottieJson(store.nodes, board.id, clip);
+  assertAllNumbersFinite(lottie);
+
+  const mismatchLayer = lottie.layers.find((l) => l.nm === 'MismatchPath') as {
+    shapes: { it: { ty: string; ks?: { a: number }; o?: { k: number } }[] }[];
+  };
+  const sh = mismatchLayer.shapes[0]!.it.find((i) => i.ty === 'sh')!;
+  assert.equal(sh.ks!.a, 0, 'Mismatched contour vertex count must fall back cleanly to static shape');
+  const fl = mismatchLayer.shapes[0]!.it.find((i) => i.ty === 'fl')!;
+  assert.equal(fl.o!.k, 0, 'Unfilled stroked PathNode must export Lottie fill opacity 0');
+
+  const framer = exportMotionToFramerMotion(store.nodes, board.id, clip);
+  assertValidTsSyntax(framer, 'tsx', 'Edge Framer Motion export');
+  assert.ok(framer.includes('variants={'), 'reversePresetBlocks-only clip must emit Framer variants');
+
+  const gsap = exportMotionToGsapTimeline(store.nodes, board.id, clip);
+  assertValidTsSyntax(gsap, 'ts', 'Edge GSAP export');
+  assert.ok(gsap.includes('createEdgeClipReverseTimeline'));
+});
+
+test('Phase 2: Pivot / Anchor Point invariance math, bar preservation, and persistence', () => {
+  const store = new DocumentStore();
+  const board = store.add(
+    createFrame({ name: 'Stage', position: { x: 0, y: 0 }, size: { width: 400, height: 300 }, isArtboard: true }),
+    store.rootId,
+  );
+  const arm = store.add(
+    createRect({ name: 'Arm', position: { x: 100, y: 80 }, size: { width: 120, height: 40 } }),
+    board.id,
+  );
+
+  // Verify exact world-space pivot invariance across 0°, 45°, 90°, 180° for multiple anchors.
+  const anchors = [
+    { x: 0, y: 0 },
+    { x: 1, y: 1 },
+    { x: 0.25, y: 0.75 },
+  ];
+  const anglesDeg = [0, 45, 90, 180];
+  for (const anchor of anchors) {
+    const restWorld = {
+      x: arm.position.x + anchor.x * arm.size.width,
+      y: arm.position.y + anchor.y * arm.size.height,
+    };
+    for (const deg of anglesDeg) {
+      const rotated = applyPivotRotationCompensation(
+        { ...arm, rotation: (deg * Math.PI) / 180 },
+        anchor,
+      );
+      const localPt = { x: anchor.x * arm.size.width, y: anchor.y * arm.size.height };
+      const worldPt = applyToPoint(localMatrix(rotated), localPt);
+      assert.ok(
+        Math.abs(worldPt.x - restWorld.x) < 1e-9 && Math.abs(worldPt.y - restWorld.y) < 1e-9,
+        `Anchor (${anchor.x},${anchor.y}) drifted at ${deg}°: got (${worldPt.x},${worldPt.y}) vs (${restWorld.x},${restWorld.y})`,
+      );
+    }
+  }
+
+  // setMotionLayerBar must preserve anchorPoint and autoOrient when updating inMs/outMs/solo/hidden.
+  const tl = store.createChannelMotionTimeline(board.id);
+  const clipId = getMotionClip(tl).id;
+  store.setMotionLayerBar(board.id, arm.id, { anchorPoint: { x: 0, y: 0 }, autoOrient: true }, clipId);
+  store.setMotionLayerBar(board.id, arm.id, { inMs: 100, outMs: 500, solo: true }, clipId);
+
+  const savedBar = getMotionClip(store.require(board.id).motion!, clipId).layerBars?.[arm.id];
+  assert.deepEqual(savedBar?.anchorPoint, { x: 0, y: 0 });
+  assert.equal(savedBar?.autoOrient, true);
+  assert.equal(savedBar?.inMs, 100);
+  assert.equal(savedBar?.outMs, 500);
+  assert.equal(savedBar?.solo, true);
+
+  // Persistence round-trip preserves anchorPoint, autoOrient, AND solo!
+  const reloaded = loadDocument(saveDocument(store.document));
+  const reloadedBar = getMotionClip(reloaded.nodes[board.id]!.motion!, clipId).layerBars?.[arm.id];
+  assert.deepEqual(reloadedBar?.anchorPoint, { x: 0, y: 0 });
+  assert.equal(reloadedBar?.autoOrient, true);
+  assert.equal(reloadedBar?.solo, true);
+});
+
+test('Phase 2: Spatial Bezier handles curve trajectory, analytical tangent matches finite difference, Auto-Orient works cleanly', () => {
+  const seg = evaluateSpatialBezierSegment(
+    { x: 0, y: 0 },
+    { x: 200, y: 0 },
+    { x: 0, y: -120 },
+    { x: 0, y: -120 },
+    0.5,
+  );
+  // Straight midpoint would be (100, 0); curved arc must lift well above y = 0.
+  assert.ok(Math.abs(seg.x - 100) < 1e-6);
+  assert.ok(seg.y < -60, `Expected arched spatial midpoint y < -60, got ${seg.y}`);
+
+  // Analytical tangent matches central finite difference.
+  const eps = 1e-4;
+  const pMinus = evaluateSpatialBezierSegment({ x: 0, y: 0 }, { x: 200, y: 0 }, { x: 0, y: -120 }, { x: 0, y: -120 }, 0.35 - eps);
+  const pPlus = evaluateSpatialBezierSegment({ x: 0, y: 0 }, { x: 200, y: 0 }, { x: 0, y: -120 }, { x: 0, y: -120 }, 0.35 + eps);
+  const pAt = evaluateSpatialBezierSegment({ x: 0, y: 0 }, { x: 200, y: 0 }, { x: 0, y: -120 }, { x: 0, y: -120 }, 0.35);
+  const fdAngle = Math.atan2(pPlus.y - pMinus.y, pPlus.x - pMinus.x);
+  const anaAngle = Math.atan2(pAt.dy, pAt.dx);
+  assert.ok(Math.abs(anaAngle - fdAngle) < 1e-4);
+
+  // Store integration + persistence + overlay anchors + autoOrient evaluation.
+  const store = new DocumentStore();
+  const board = store.add(
+    createFrame({ name: 'Stage', position: { x: 0, y: 0 }, size: { width: 500, height: 300 }, isArtboard: true }),
+    store.rootId,
+  );
+  const rocket = store.add(
+    createRect({ name: 'Rocket', position: { x: 40, y: 150 }, size: { width: 40, height: 20 } }),
+    board.id,
+  );
+  const tl = store.createChannelMotionTimeline(board.id);
+  const clipId = getMotionClip(tl).id;
+  store.updateMotionSettings(board.id, { name: 'Orbit', durationMs: 400 }, clipId);
+  store.upsertMotionChannelKeyframe(
+    board.id,
+    { targetNodeId: rocket.id, channel: 'x', timeMs: 0, value: 40, spatialOut: { x: 0, y: -120 } },
+    clipId,
+    'forward',
+  );
+  store.upsertMotionChannelKeyframe(
+    board.id,
+    { targetNodeId: rocket.id, channel: 'y', timeMs: 0, value: 150, spatialOut: { x: 0, y: -120 } },
+    clipId,
+    'forward',
+  );
+  store.upsertMotionChannelKeyframe(
+    board.id,
+    { targetNodeId: rocket.id, channel: 'x', timeMs: 400, value: 340, easing: 'linear', spatialIn: { x: 0, y: -120 } },
+    clipId,
+    'forward',
+  );
+  store.upsertMotionChannelKeyframe(
+    board.id,
+    { targetNodeId: rocket.id, channel: 'y', timeMs: 400, value: 150, easing: 'linear', spatialIn: { x: 0, y: -120 } },
+    clipId,
+    'forward',
+  );
+  store.setMotionLayerBar(board.id, rocket.id, { autoOrient: true }, clipId);
+
+  const reloaded = loadDocument(saveDocument(store.document));
+  const clip = getMotionClip(reloaded.nodes[board.id]!.motion!, clipId);
+  const midEval = evaluateMotionClipAtTime(reloaded.nodes, board.id, clip, 'forward', 200);
+  const rMid = midEval[rocket.id]!;
+  assert.ok(rMid.position.y < 100, `Rocket must arch upward along spatial curve, got y=${rMid.position.y}`);
+  assert.ok(Number.isFinite(rMid.rotation));
+
+  // Near t=0, rocket launches straight up (tangent ≈ -π/2).
+  const startEval = evaluateMotionClipAtTime(reloaded.nodes, board.id, clip, 'forward', 20);
+  assert.ok(startEval[rocket.id]!.rotation < -0.7, `Expected upward auto-orient near start, got ${startEval[rocket.id]!.rotation}`);
+
+  // sampleLayerMotionPaths exposes spatial handles for canvas overlay.
+  const paths = sampleLayerMotionPaths(reloaded.nodes, board.id, clip, 'forward', [rocket.id], 20);
+  assert.equal(paths.length, 1);
+  assert.ok(paths[0]!.keyframeAnchors[0]!.spatialOutWorld !== undefined);
+  assert.ok(paths[0]!.keyframeAnchors[1]!.spatialInWorld !== undefined);
+
+  // Zero-delta safety check (never NaN/Infinity; returns null when no x/y tracks exist).
+  const xTr = clip.channelTracks?.find((t) => t.channel === 'x');
+  const yTr = clip.channelTracks?.find((t) => t.channel === 'y');
+  const staticSp = sampleSpatialPositionAndTangent(undefined, undefined, 10, 20, 0);
+  assert.equal(staticSp, null);
+  assert.ok(xTr && yTr);
+
+  // All 4 exporters produce valid outputs with Pivot + Spatial + Auto-Orient.
+  const css = exportMotionToCssKeyframes(reloaded.nodes, board.id, clip);
+  assert.ok(css.includes('rotate('), 'CSS autoOrient must emit rotate() stops');
+  const framer = exportMotionToFramerMotion(reloaded.nodes, board.id, clip);
+  assertValidTsSyntax(framer, 'tsx', 'Phase 2 Spatial Framer export');
+  const gsap = exportMotionToGsapTimeline(reloaded.nodes, board.id, clip);
+  assertValidTsSyntax(gsap, 'ts', 'Phase 2 Spatial GSAP export');
+  const lottie = exportMotionToLottieJson(reloaded.nodes, board.id, clip);
+  assertAllNumbersFinite(lottie);
+  const layer0 = lottie.layers[0] as { ao?: number; ks: { p: { k: { to?: number[]; ti?: number[] }[] } } };
+  assert.equal(layer0.ao, 1, 'Lottie must set ao: 1 when autoOrient is enabled');
+  assert.ok(Array.isArray(layer0.ks.p.k[0]?.to) && Array.isArray(layer0.ks.p.k[0]?.ti), 'Lottie must emit spatial to/ti tangents');
+});
+
+test('Phase 2: Trim Paths math, persistence, clamping, zero-length safety, and 4-exporter parity', () => {
+  // Contour arc length check (200px horizontal segment).
+  const lineContours = [{ points: [{ x: 0, y: 10 }, { x: 200, y: 10 }], closed: false }];
+  assert.ok(Math.abs(computeContoursLength(lineContours) - 200) < 1e-6);
+
+  // resolveTrimDashPattern edge cases.
+  assert.equal(resolveTrimDashPattern(200, 0, 100, 0).mode, 'full');
+  assert.equal(resolveTrimDashPattern(200, 50, 50, 0).mode, 'empty');
+  assert.equal(resolveTrimDashPattern(0, 0, 50, 0).mode, 'empty');
+  const swapped = resolveTrimDashPattern(200, 75, 25, 0);
+  assert.equal(swapped.mode, 'trimmed');
+  assert.ok(Math.abs(swapped.dashArray[0] - 100) < 1e-6, 'Swapped start/end must measure 50% (100px)');
+  assert.ok(Number.isFinite(swapped.dashOffset));
+
+  const store = new DocumentStore();
+  const board = store.add(
+    createFrame({ name: 'Stage', position: { x: 0, y: 0 }, size: { width: 400, height: 300 }, isArtboard: true }),
+    store.rootId,
+  );
+  const strokePath = store.add(
+    {
+      id: 'trim-path-1',
+      name: 'Signature',
+      parent: board.id,
+      children: [],
+      position: { x: 50, y: 50 },
+      size: { width: 200, height: 20 },
+      rotation: 0,
+      opacity: 1,
+      visible: true,
+      locked: false,
+      type: 'path',
+      contours: lineContours,
+      points: lineContours[0]!.points,
+      closed: false,
+      fills: [],
+      strokes: [{ color: '#38BDF8', width: 4, align: 'center' }],
+      trimStart: 0,
+      trimEnd: 100,
+      trimOffset: 0,
+    } as unknown as PathNode,
+    board.id,
+  );
+
+  const tl = store.createChannelMotionTimeline(board.id);
+  const clipId = getMotionClip(tl).id;
+  store.updateMotionSettings(board.id, { name: 'TrimClip', durationMs: 600 }, clipId);
+  store.setMotionLayerBar(board.id, strokePath.id, { anchorPoint: { x: 0, y: 0.5 } }, clipId);
+  // Out-of-range trimEnd/trimStart must clamp to 0..100.
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: strokePath.id, channel: 'trimStart', timeMs: 0, value: -20 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: strokePath.id, channel: 'trimEnd', timeMs: 0, value: 15 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: strokePath.id, channel: 'trimEnd', timeMs: 600, value: 140, easing: 'linear' }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: strokePath.id, channel: 'trimOffset', timeMs: 0, value: 0 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: strokePath.id, channel: 'trimOffset', timeMs: 600, value: 180, easing: 'linear' }, clipId, 'forward');
+
+  const reloaded = loadDocument(saveDocument(store.document));
+  const clip = getMotionClip(reloaded.nodes[board.id]!.motion!, clipId);
+  const ev0 = evaluateMotionClipAtTime(reloaded.nodes, board.id, clip, 'forward', 0)[strokePath.id] as PathNode;
+  const evMid = evaluateMotionClipAtTime(reloaded.nodes, board.id, clip, 'forward', 300)[strokePath.id] as PathNode;
+  const evEnd = evaluateMotionClipAtTime(reloaded.nodes, board.id, clip, 'forward', 600)[strokePath.id] as PathNode;
+  assert.equal(ev0.trimStart, 0, 'trimStart must clamp below 0');
+  assert.equal(ev0.trimEnd, 15);
+  assert.equal(evEnd.trimEnd, 100, 'trimEnd must clamp above 100');
+  assert.ok(Math.abs((evMid.trimEnd ?? 0) - 57.5) < 1e-6);
+  assert.ok(Math.abs((evMid.trimOffset ?? 0) - 90) < 1e-6);
+
+  // CSS export: transform-origin + stroke-dasharray + stroke-dashoffset.
+  const css = exportMotionToCssKeyframes(reloaded.nodes, board.id, clip);
+  assert.ok(css.includes('transform-origin: 0% 50%;'));
+  assert.ok(css.includes('stroke-dasharray:'));
+  assert.ok(css.includes('stroke-dashoffset:'));
+
+  // Framer Motion export: valid TSX + style transformOrigin + pathLength + pathOffset.
+  const framer = exportMotionToFramerMotion(reloaded.nodes, board.id, clip);
+  assertValidTsSyntax(framer, 'tsx', 'Phase 2 Trim Framer export');
+  assert.ok(framer.includes('transformOrigin: "0% 50%"'));
+  assert.ok(framer.includes('"pathLength"'));
+  assert.ok(framer.includes('"pathOffset"'));
+
+  // GSAP export: valid TS + transformOrigin + strokeDasharray + strokeDashoffset.
+  const gsap = exportMotionToGsapTimeline(reloaded.nodes, board.id, clip);
+  assertValidTsSyntax(gsap, 'ts', 'Phase 2 Trim GSAP export');
+  assert.ok(gsap.includes('transformOrigin: "0% 50%"'));
+  assert.ok(gsap.includes('"strokeDasharray"'));
+  assert.ok(gsap.includes('"strokeDashoffset"'));
+
+  // Lottie v5.7 export: native ty: 'tm' Trim Paths modifier before ty: 'st' + shifted ks.a + finite numbers.
+  const lottie = exportMotionToLottieJson(reloaded.nodes, board.id, clip);
+  assertAllNumbersFinite(lottie);
+  const pathLayer = lottie.layers[0] as {
+    ks: { a: { k: number[] } };
+    shapes: { it: { ty: string; e?: { a: number } }[] }[];
+  };
+  assert.deepEqual(pathLayer.ks.a.k, [-100, 0, 0], 'Lottie anchor must shift to [-w/2, 0, 0] for {0, 0.5}');
+  const items = pathLayer.shapes[0]!.it;
+  const tmIdx = items.findIndex((i) => i.ty === 'tm');
+  const stIdx = items.findIndex((i) => i.ty === 'st');
+  assert.ok(tmIdx >= 0 && stIdx > tmIdx, 'Lottie must emit ty: tm before ty: st');
+  assert.equal(items[tmIdx]!.e!.a, 1, 'Lottie Trim End must be animated');
+});
+
+test('EcoMotion Phase 3: Timeline Markers — CRUD, undo/redo, sorting, persistence, Lottie & GSAP export', () => {
+  const store = new DocumentStore();
+  const board = store.add(
+    createFrame({
+      name: 'MarkerBoard',
+      isArtboard: true,
+      position: { x: 0, y: 0 },
+      size: { width: 400, height: 300 },
+      fills: [{ type: 'solid', color: '#111827', opacity: 1 }],
+    }),
+    store.rootId,
+  );
+  const box = store.add(
+    createRect({
+      name: 'Card',
+      position: { x: 40, y: 40 },
+      size: { width: 100, height: 60 },
+      fills: [{ type: 'solid', color: '#3B82F6', opacity: 1 }],
+    }),
+    board.id,
+  );
+
+  const tl = store.createChannelMotionTimeline(board.id);
+  const clipId = getMotionClip(tl).id;
+  store.updateMotionSettings(board.id, { name: 'MarkerClip', durationMs: 1000 }, clipId);
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: box.id, channel: 'opacity', timeMs: 0, value: 0 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: box.id, channel: 'opacity', timeMs: 1000, value: 1 }, clipId, 'forward');
+
+  // Add out-of-order markers and confirm chronological sorting.
+  const idLate = store.addMotionMarker(board.id, { timeMs: 750, label: 'Outro', color: '#f59e0b' }, clipId);
+  const idEarly = store.addMotionMarker(board.id, { timeMs: 250, label: 'Reveal' }, clipId);
+  assert.ok(idLate !== null && idEarly !== null);
+  let clip = getMotionClip(store.document.nodes[board.id]!.motion!, clipId);
+  assert.deepEqual(
+    clip.markers?.map((m) => [m.label, m.timeMs]),
+    [
+      ['Reveal', 250],
+      ['Outro', 750],
+    ],
+  );
+
+  // Update marker timeMs past Outro -> must re-sort.
+  store.updateMotionMarker(board.id, idEarly!, { timeMs: 900, label: 'Finale' }, clipId);
+  clip = getMotionClip(store.document.nodes[board.id]!.motion!, clipId);
+  assert.deepEqual(
+    clip.markers?.map((m) => [m.label, m.timeMs]),
+    [
+      ['Outro', 750],
+      ['Finale', 900],
+    ],
+  );
+
+  // Undo update restores original sort & label.
+  store.undo();
+  clip = getMotionClip(store.document.nodes[board.id]!.motion!, clipId);
+  assert.deepEqual(
+    clip.markers?.map((m) => [m.label, m.timeMs]),
+    [
+      ['Reveal', 250],
+      ['Outro', 750],
+    ],
+  );
+
+  // Redo, persist, reload, and verify markers survive round-trip.
+  store.redo();
+  const reloaded = loadDocument(saveDocument(store.document));
+  const reloadedClip = getMotionClip(reloaded.nodes[board.id]!.motion!, clipId);
+  assert.deepEqual(
+    reloadedClip.markers?.map((m) => [m.label, m.timeMs]),
+    [
+      ['Outro', 750],
+      ['Finale', 900],
+    ],
+  );
+
+  // Lottie markers export + finite check.
+  const lottie = exportMotionToLottieJson(reloaded.nodes, board.id, reloadedClip);
+  assertAllNumbersFinite(lottie);
+  assert.equal(lottie.markers?.length, 2);
+  assert.equal(lottie.markers?.[0]?.cm, 'Outro');
+  assert.equal(lottie.markers?.[1]?.cm, 'Finale');
+
+  // GSAP labels export + TS syntax check.
+  const gsap = exportMotionToGsapTimeline(reloaded.nodes, board.id, reloadedClip);
+  assertValidTsSyntax(gsap, 'ts', 'Phase 3 Markers GSAP export');
+  assert.ok(gsap.includes('tl.addLabel("Outro", 0.75);'));
+  assert.ok(gsap.includes('tl.addLabel("Finale", 0.9);'));
+
+  // Remove markers & undo/redo cleanly (rapid identical deletes coalesce into one undo step).
+  store.removeMotionMarker(board.id, idLate!, clipId);
+  store.removeMotionMarker(board.id, idEarly!, clipId);
+  assert.equal(getMotionClip(store.document.nodes[board.id]!.motion!, clipId).markers, undefined);
+  store.undo();
+  assert.equal(getMotionClip(store.document.nodes[board.id]!.motion!, clipId).markers?.length, 2);
+  store.redo();
+  assert.equal(getMotionClip(store.document.nodes[board.id]!.motion!, clipId).markers, undefined);
+});
+
+test('EcoMotion Phase 3: Hold (Step) keyframes — engine sampling, spatial bezier, undo/redo, persistence & 4 exporters', () => {
+  const store = new DocumentStore();
+  const board = store.add(
+    createFrame({
+      name: 'HoldBoard',
+      isArtboard: true,
+      position: { x: 0, y: 0 },
+      size: { width: 400, height: 300 },
+      fills: [{ type: 'solid', color: '#0F172A', opacity: 1 }],
+    }),
+    store.rootId,
+  );
+  const dot = store.add(
+    createEllipse({
+      name: 'Dot',
+      position: { x: 20, y: 30 },
+      size: { width: 40, height: 40 },
+      fills: [{ type: 'solid', color: '#F59E0B', opacity: 1 }],
+    }),
+    board.id,
+  );
+
+  const tl = store.createChannelMotionTimeline(board.id);
+  const clipId = getMotionClip(tl).id;
+  store.updateMotionSettings(board.id, { name: 'HoldClip', durationMs: 1000 }, clipId);
+
+  // Hold on x, y (with spatial curve tangents that MUST be bypassed while held!), and rotation.
+  const kx0 = store.upsertMotionChannelKeyframe(
+    board.id,
+    {
+      targetNodeId: dot.id,
+      channel: 'x',
+      timeMs: 0,
+      value: 20,
+      hold: true,
+      spatialOut: { x: 120, y: -80 },
+    },
+    clipId,
+    'forward',
+  );
+  store.upsertMotionChannelKeyframe(
+    board.id,
+    { targetNodeId: dot.id, channel: 'x', timeMs: 500, value: 220, spatialIn: { x: -40, y: 50 } },
+    clipId,
+    'forward',
+  );
+  const ky0 = store.upsertMotionChannelKeyframe(
+    board.id,
+    { targetNodeId: dot.id, channel: 'y', timeMs: 0, value: 30, hold: true },
+    clipId,
+    'forward',
+  );
+  store.upsertMotionChannelKeyframe(
+    board.id,
+    { targetNodeId: dot.id, channel: 'y', timeMs: 500, value: 180 },
+    clipId,
+    'forward',
+  );
+  const kr0 = store.upsertMotionChannelKeyframe(
+    board.id,
+    { targetNodeId: dot.id, channel: 'rotation', timeMs: 0, value: 0 },
+    clipId,
+    'forward',
+  );
+  store.upsertMotionChannelKeyframe(
+    board.id,
+    { targetNodeId: dot.id, channel: 'rotation', timeMs: 500, value: Math.PI / 2 },
+    clipId,
+    'forward',
+  );
+  store.upsertMotionChannelKeyframe(
+    board.id,
+    { targetNodeId: dot.id, channel: 'rotation', timeMs: 1000, value: Math.PI, easing: 'linear' },
+    clipId,
+    'forward',
+  );
+
+  // Toggle Hold ON via setMotionKeyframeHold + undo/redo check.
+  const rotTrack = getMotionClip(store.document.nodes[board.id]!.motion!, clipId).channelTracks!.find(
+    (t) => t.channel === 'rotation',
+  )!;
+  store.setMotionKeyframeHold(board.id, rotTrack.id, kr0!, true, clipId, 'forward');
+  assert.equal(
+    getMotionClip(store.document.nodes[board.id]!.motion!, clipId).channelTracks!.find(
+      (t) => t.channel === 'rotation',
+    )!.keyframes[0]!.hold,
+    true,
+  );
+  store.undo();
+  assert.equal(
+    getMotionClip(store.document.nodes[board.id]!.motion!, clipId).channelTracks!.find(
+      (t) => t.channel === 'rotation',
+    )!.keyframes[0]!.hold,
+    undefined,
+  );
+  store.redo();
+
+  // Persistence round-trip preserves hold flags.
+  const reloaded = loadDocument(saveDocument(store.document));
+  const clip = getMotionClip(reloaded.nodes[board.id]!.motion!, clipId);
+  const xTrack = clip.channelTracks!.find((t) => t.channel === 'x')!;
+  const yTrack = clip.channelTracks!.find((t) => t.channel === 'y')!;
+  const rTrack = clip.channelTracks!.find((t) => t.channel === 'rotation')!;
+  assert.equal(sampleChannelTrackAtTime(rTrack, 0), 0);
+  assert.equal(sampleChannelTrackAtTime(rTrack, 250), 0, 'Hold must keep start value mid-segment');
+  assert.equal(sampleChannelTrackAtTime(rTrack, 499), 0, 'Hold must keep start value right before jump');
+  assert.equal(sampleChannelTrackAtTime(rTrack, 500), Math.PI / 2, 'Hold must snap cleanly at next keyframe');
+  assert.ok(Math.abs(Number(sampleChannelTrackAtTime(rTrack, 750)) - (Math.PI * 3) / 4) < 1e-6, 'Non-hold segment interpolates smoothly');
+
+  // Spatial position & tangent must hold without sweeping curve.
+  const spatialMid = sampleSpatialPositionAndTangent(xTrack, yTrack, 250, 20, 30);
+  assert.ok(spatialMid !== null);
+  assert.equal(spatialMid.x, 20);
+  assert.equal(spatialMid.y, 30);
+  assert.equal(spatialMid.hasCurve, false);
+
+  // CSS export: emits steps(1, end).
+  const css = exportMotionToCssKeyframes(reloaded.nodes, board.id, clip);
+  assert.ok(css.includes('animation-timing-function: steps(1, end);'), 'CSS export must emit steps(1, end) for Hold segments');
+
+  // Framer Motion export: duplicates pre-jump stop (t1 - 1) and compiles cleanly as TSX.
+  const framer = exportMotionToFramerMotion(reloaded.nodes, board.id, clip);
+  assertValidTsSyntax(framer, 'tsx', 'Phase 3 Hold Framer export');
+  assert.ok(framer.includes('0.499'), 'Framer Motion export must insert a pre-jump stop at 499ms / 1000ms = 0.499');
+
+  // GSAP export: emits tl.set(...) for Hold segments and compiles cleanly as TS.
+  const gsap = exportMotionToGsapTimeline(reloaded.nodes, board.id, clip);
+  assertValidTsSyntax(gsap, 'ts', 'Phase 3 Hold GSAP export');
+  assert.ok(gsap.includes('tl.set(q(') && gsap.includes('"rotation":90'), 'GSAP export must emit tl.set for Hold jump');
+
+  // Lottie export: emits h: 1 without o/i/to/ti tangents on Hold segment.
+  const lottie = exportMotionToLottieJson(reloaded.nodes, board.id, clip);
+  assertAllNumbersFinite(lottie);
+  const dotLayer = lottie.layers[0] as {
+    ks: {
+      p: { k: { h?: number; o?: unknown; i?: unknown; to?: unknown; ti?: unknown }[] };
+      r: { k: { h?: number; o?: unknown; i?: unknown }[] };
+    };
+  };
+  assert.equal(dotLayer.ks.p.k[0]?.h, 1, 'Lottie position Hold keyframe must emit h: 1');
+  assert.equal(dotLayer.ks.p.k[0]?.o, undefined, 'Lottie Hold keyframe must omit o tangent');
+  assert.equal(dotLayer.ks.p.k[0]?.to, undefined, 'Lottie Hold keyframe must omit spatial to tangent');
+  assert.equal(dotLayer.ks.r.k[0]?.h, 1, 'Lottie rotation Hold keyframe must emit h: 1');
+
+  // Suppress unused variable warnings for created keyframe IDs.
+  assert.ok(kx0 !== null && ky0 !== null);
+});
+
+test('EcoMotion Phase 3: Clip playbackRate — clamping, runtime speed scaling, persistence & 4 exporters', () => {
+  const store = new DocumentStore();
+  const board = store.add(
+    createFrame({
+      name: 'RateBoard',
+      isArtboard: true,
+      position: { x: 0, y: 0 },
+      size: { width: 400, height: 300 },
+      fills: [{ type: 'solid', color: '#111827', opacity: 1 }],
+    }),
+    store.rootId,
+  );
+  const bar = store.add(
+    createRect({
+      name: 'Bar',
+      position: { x: 0, y: 100 },
+      size: { width: 100, height: 24 },
+      fills: [{ type: 'solid', color: '#10B981', opacity: 1 }],
+    }),
+    board.id,
+  );
+
+  const tl = store.createChannelMotionTimeline(board.id);
+  const clipId = getMotionClip(tl).id;
+  store.updateMotionSettings(board.id, { name: 'RateClip', durationMs: 1000, trigger: 'auto' }, clipId);
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: bar.id, channel: 'x', timeMs: 0, value: 0 }, clipId, 'forward');
+  store.upsertMotionChannelKeyframe(board.id, { targetNodeId: bar.id, channel: 'x', timeMs: 1000, value: 200, easing: 'linear' }, clipId, 'forward');
+
+  // Clamp check above 5 and below 0.1.
+  store.updateMotionSettings(board.id, { playbackRate: 99 }, clipId);
+  assert.equal(resolveClipPlaybackRate(getMotionClip(store.document.nodes[board.id]!.motion!, clipId)), 5);
+  store.updateMotionSettings(board.id, { playbackRate: 0.01 }, clipId);
+  assert.equal(resolveClipPlaybackRate(getMotionClip(store.document.nodes[board.id]!.motion!, clipId)), 0.1);
+
+  // Set 2x speed, persist, reload, and verify runtime advances twice as fast.
+  store.updateMotionSettings(board.id, { playbackRate: 2 }, clipId);
+  const reloaded = loadDocument(saveDocument(store.document));
+  const clip2x = getMotionClip(reloaded.nodes[board.id]!.motion!, clipId);
+  assert.equal(resolveClipPlaybackRate(clip2x), 2);
+
+  let runtimes2x = createInitialMotionRuntimes(reloaded.nodes, board.id, 0);
+  for (const t of [50, 100, 150, 200, 250]) {
+    runtimes2x = advanceMotionRuntimes(reloaded.nodes, runtimes2x, t).runtimes;
+  }
+  const rt2x = runtimes2x[board.id]!.clipStates![clipId]!;
+  assert.ok(Math.abs(rt2x.currentMs - 500) < 1e-6, `At 2x speed, 250ms real time must advance 500ms (got ${rt2x.currentMs})`);
+
+  // CSS export duration halved (1000ms -> 500ms).
+  const css2x = exportMotionToCssKeyframes(reloaded.nodes, board.id, clip2x);
+  assert.ok(css2x.includes('500ms'), 'CSS export at 2x must emit 500ms duration');
+
+  // Framer Motion export duration halved (1s -> 0.5s) and times stay normalized in [0, 1].
+  const framer2x = exportMotionToFramerMotion(reloaded.nodes, board.id, clip2x);
+  assertValidTsSyntax(framer2x, 'tsx', 'Phase 3 Rate Framer export');
+  assert.ok(framer2x.includes('"duration":0.5'), 'Framer Motion export at 2x must emit "duration":0.5');
+  const timesMatch = framer2x.match(/"times":\[([^\]]+)\]/);
+  if (timesMatch !== null) {
+    const nums = timesMatch[1]!.split(',').map((s) => Number(s.trim()));
+    for (const n of nums) {
+      assert.ok(n >= 0 && n <= 1, `Framer times stop must stay in [0, 1], got ${n}`);
+    }
+  }
+
+  // Lottie export frame count halved (60 frames -> 30 frames).
+  const lottie2x = exportMotionToLottieJson(reloaded.nodes, board.id, clip2x);
+  assertAllNumbersFinite(lottie2x);
+  assert.equal(lottie2x.op, 30, 'Lottie export at 2x speed must halve op from 60 to 30 frames');
+
+  // GSAP export emits tl.timeScale(2).
+  const gsap2x = exportMotionToGsapTimeline(reloaded.nodes, board.id, clip2x);
+  assertValidTsSyntax(gsap2x, 'ts', 'Phase 3 Rate GSAP export');
+  assert.ok(gsap2x.includes('tl.timeScale(2);'), 'GSAP export at 2x must emit tl.timeScale(2);');
+
+  // Verify 0.5x speed runs at half pace across realistic 50ms ticks.
+  store.updateMotionSettings(board.id, { playbackRate: 0.5 }, clipId);
+  let runtimesSlow = createInitialMotionRuntimes(store.document.nodes, board.id, 0);
+  for (const t of [50, 100, 150, 200, 250, 300, 350, 400]) {
+    runtimesSlow = advanceMotionRuntimes(store.document.nodes, runtimesSlow, t).runtimes;
+  }
+  assert.ok(Math.abs(runtimesSlow[board.id]!.clipStates![clipId]!.currentMs - 200) < 1e-6);
 });
 
 

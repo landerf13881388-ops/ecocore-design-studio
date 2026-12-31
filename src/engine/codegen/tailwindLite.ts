@@ -313,6 +313,7 @@ export function tailwindClassToDecl(rawCls: string): string | null {
   if (cls === 'place-items-center') return 'place-items: center;';
   if (cls === 'place-content-center') return 'place-content: center;';
   if (cls === 'overflow-hidden') return 'overflow: hidden;';
+  if (cls === 'overflow-clip') return 'overflow: clip;';
   if (cls === 'overflow-auto') return 'overflow: auto;';
   if (cls === 'overflow-y-auto') return 'overflow-y: auto;';
   if (cls === 'overflow-x-auto') return 'overflow-x: auto;';
@@ -540,19 +541,31 @@ export function compileTailwindCssForHtml(html: string): string {
 
   const rules: string[] = [];
   for (const cls of classTokens) {
-    const mSpaceY = /^space-y-(.+)$/.exec(cls);
+    const mSpaceY = /^(-?)space-y-(.+)$/.exec(cls);
     if (mSpaceY) {
-      const val = resolveTailwindSize(mSpaceY[1]!);
+      if (mSpaceY[2] === 'reverse') {
+        rules.push(`.${escapeCssSelectorClass(cls)} { --tw-space-y-reverse: 1; }`);
+        continue;
+      }
+      const val = resolveTailwindSize(mSpaceY[2]!);
       if (val) {
-        rules.push(`.${escapeCssSelectorClass(cls)} > :not([hidden]) ~ :not([hidden]) { margin-top: ${val}; }`);
+        const signed = mSpaceY[1] === '-' ? `-${val}` : val;
+        const prop = classTokens.has('space-y-reverse') ? 'margin-bottom' : 'margin-top';
+        rules.push(`.${escapeCssSelectorClass(cls)} > :not([hidden]) ~ :not([hidden]) { ${prop}: ${signed}; }`);
         continue;
       }
     }
-    const mSpaceX = /^space-x-(.+)$/.exec(cls);
+    const mSpaceX = /^(-?)space-x-(.+)$/.exec(cls);
     if (mSpaceX) {
-      const val = resolveTailwindSize(mSpaceX[1]!);
+      if (mSpaceX[2] === 'reverse') {
+        rules.push(`.${escapeCssSelectorClass(cls)} { --tw-space-x-reverse: 1; }`);
+        continue;
+      }
+      const val = resolveTailwindSize(mSpaceX[2]!);
       if (val) {
-        rules.push(`.${escapeCssSelectorClass(cls)} > :not([hidden]) ~ :not([hidden]) { margin-left: ${val}; }`);
+        const signed = mSpaceX[1] === '-' ? `-${val}` : val;
+        const prop = classTokens.has('space-x-reverse') ? 'margin-right' : 'margin-left';
+        rules.push(`.${escapeCssSelectorClass(cls)} > :not([hidden]) ~ :not([hidden]) { ${prop}: ${signed}; }`);
         continue;
       }
     }

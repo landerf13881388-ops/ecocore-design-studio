@@ -47,6 +47,193 @@ function px(n: number): string {
   return r === 0 ? '0' : `${r}px`;
 }
 
+const GENERIC_FONT_FAMILIES = new Set([
+  'serif',
+  'sans-serif',
+  'monospace',
+  'cursive',
+  'fantasy',
+  'system-ui',
+  'ui-sans-serif',
+  'ui-serif',
+  'ui-monospace',
+  'ui-rounded',
+  'emoji',
+  'math',
+  'fangsong',
+  '-apple-system',
+  'blinkmacsystemfont',
+  'inherit',
+  'initial',
+]);
+
+const SYSTEM_ONLY_FONT_FAMILIES = new Set([
+  'arial',
+  'helvetica',
+  'helvetica neue',
+  'segoe ui',
+  'segoe ui symbol',
+  'tahoma',
+  'verdana',
+  'trebuchet ms',
+  'georgia',
+  'times new roman',
+  'times',
+  'courier new',
+  'courier',
+  'consolas',
+  'monaco',
+  'menlo',
+  'sf pro',
+  'sf pro display',
+  'sf pro text',
+  'sf mono',
+  'san francisco',
+  'pingfang sc',
+  'hiragino sans',
+  'microsoft yahei',
+  'calibri',
+  'cambria',
+  'candara',
+  'lucida console',
+  'lucida grande',
+  'apple color emoji',
+  'noto color emoji',
+]);
+
+function splitFontFamilies(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((part) => part.trim().replace(/^['"]+|['"]+$/g, '').trim())
+    .filter(Boolean);
+}
+
+function formatFontFamilyCss(raw: string): string {
+  const parts = splitFontFamilies(raw);
+  if (parts.length === 0) {
+    return "system-ui, -apple-system, 'Segoe UI', sans-serif";
+  }
+  const formatted: string[] = [];
+  const trailingGenerics: string[] = [];
+  const seen = new Set<string>();
+  for (const part of parts) {
+    const lower = part.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    if (lower === 'sans-serif' || lower === 'serif' || lower === 'monospace') {
+      trailingGenerics.push(part);
+    } else if (GENERIC_FONT_FAMILIES.has(lower)) {
+      formatted.push(part);
+    } else {
+      formatted.push(`'${part.replace(/'/g, "\\'")}'`);
+    }
+  }
+  const primaryLower = parts[0]!.toLowerCase();
+  const isMono = /mono|code|courier|consolas|menlo|monaco/i.test(primaryLower);
+  const fallbacks = isMono
+    ? ['ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace']
+    : ['system-ui', '-apple-system', 'sans-serif'];
+  for (const fb of fallbacks) {
+    const lower = fb.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      if (lower === 'sans-serif' || lower === 'serif' || lower === 'monospace') {
+        trailingGenerics.push(fb);
+      } else {
+        formatted.push(fb);
+      }
+    }
+  }
+  return [...formatted, ...trailingGenerics].join(', ');
+}
+
+function buildGoogleFontsStylesheetTag(doc: DesignDocument, rootIds: readonly NodeId[]): string {
+  const families = new Map<string, { weights: Set<number>; hasItalic: boolean; hasNormal: boolean }>();
+  const visited = new Set<NodeId>();
+
+  const walk = (id: NodeId) => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    const node = doc.nodes[id];
+    if (!node || !node.visible) return;
+    if (node.type === 'text') {
+      const primary = splitFontFamilies(node.fontFamily)[0];
+      if (primary) {
+        const lower = primary.toLowerCase();
+        if (
+          !GENERIC_FONT_FAMILIES.has(lower) &&
+          !SYSTEM_ONLY_FONT_FAMILIES.has(lower) &&
+          /^[A-Za-z][A-Za-z0-9 ]{1,48}$/.test(primary)
+        ) {
+          const entry = families.get(primary) ?? {
+            weights: new Set<number>(),
+            hasItalic: false,
+            hasNormal: false,
+          };
+          const w = Math.min(900, Math.max(100, Math.round(node.fontWeight / 100) * 100));
+          entry.weights.add(w);
+          if (node.fontStyle === 'italic') entry.hasItalic = true;
+          else entry.hasNormal = true;
+          families.set(primary, entry);
+        }
+      }
+    }
+    for (const cid of node.children) walk(cid);
+  };
+  for (const rid of rootIds) walk(rid);
+
+  if (families.size === 0) return '';
+
+  const queryParts: string[] = [];
+  const sortedNames = [...families.keys()].sort((a, b) => a.localeCompare(b));
+  for (const name of sortedNames) {
+    const info = families.get(name)!;
+    const weights = [...info.weights].sort((a, b) => a - b);
+    const encoded = encodeURIComponent(name).replace(/%20/g, '+');
+    if (info.hasItalic) {
+      const tuples: string[] = [];
+      for (const w of weights) {
+        if (info.hasNormal) tuples.push(`0,${w}`);
+        tuples.push(`1,${w}`);
+      }
+      queryParts.push(`family=${encoded}:ital,wght@${tuples.join(';')}`);
+    } else {
+      queryParts.push(`family=${encoded}:wght@${weights.join(';')}`);
+    }
+  }
+  const href = `https://fonts.googleapis.com/css2?${queryParts.join('&')}&display=swap`;
+  return `    <link rel="stylesheet" href="${escapeAttr(href)}" />`;
+}
+
+function hasFixedDescendant(doc: DesignDocument, node: SceneNode): boolean {
+  const seen = new Set<NodeId>();
+  const walk = (id: NodeId): boolean => {
+    if (seen.has(id)) return false;
+    seen.add(id);
+    const n = doc.nodes[id];
+    if (!n || !n.visible) return false;
+    const sb = n.scrollBehavior ?? (n.prototypeFixed ? 'fixed' : 'scroll');
+    if (sb === 'fixed') return true;
+    return n.children.some((cid) => walk(cid));
+  };
+  return node.children.some((cid) => walk(cid));
+}
+
+function hasNegativeItemSpacing(
+  node: SceneNode,
+  tokenMap: ReadonlyMap<VariableId, TokenCssEntry>,
+): boolean {
+  if (node.type !== 'frame') return false;
+  const mode = node.layoutMode ?? 'none';
+  if (mode !== 'horizontal' && mode !== 'vertical' && mode !== 'wrap') return false;
+  if (resolveTokenRef(node, 'itemSpacing', tokenMap)) return false;
+  return (node.itemSpacing ?? 0) < 0;
+}
+
+function stripCssSpaces(val: string): string {
+  return val.replace(/\s+/g, '');
+}
+
 function slugify(raw: string, fallback: string): string {
   const clean = raw
     .trim()
@@ -664,16 +851,19 @@ function formatEffectsCss(effects: NodeEffects | undefined): Record<string, stri
   }
   if (effects.backgroundBlur?.visible && effects.backgroundBlur.radius > 0) {
     const bg = effects.backgroundBlur;
-    const parts = [`blur(${px(bg.radius)})`];
-    if (bg.brightness !== undefined && bg.brightness !== 100) {
-      parts.push(`brightness(${round2(bg.brightness)}%)`);
+    const glassOpacity = bg.opacity === undefined ? 100 : Math.max(0, Math.min(100, bg.opacity));
+    if (glassOpacity > 0) {
+      const parts = [`blur(${px(bg.radius)})`];
+      if (bg.brightness !== undefined && bg.brightness !== 100) {
+        parts.push(`brightness(${round2(bg.brightness)}%)`);
+      }
+      if (bg.saturation !== undefined && bg.saturation !== 100) {
+        parts.push(`saturate(${round2(bg.saturation)}%)`);
+      }
+      const val = parts.join(' ');
+      out['backdrop-filter'] = val;
+      out['-webkit-backdrop-filter'] = val;
     }
-    if (bg.saturation !== undefined && bg.saturation !== 100) {
-      parts.push(`saturate(${round2(bg.saturation)}%)`);
-    }
-    const val = parts.join(' ');
-    out['backdrop-filter'] = val;
-    out['-webkit-backdrop-filter'] = val;
   }
   return out;
 }
@@ -837,7 +1027,11 @@ function computeCssDeclarations(
 
   // Compensate CSS border-box stroke width against frame padding so child box space matches Design exact pixels
   const activeStroke =
-    node.type !== 'text' && node.type !== 'path' && node.type !== 'line' && node.strokes.length > 0
+    node.type !== 'text' &&
+    node.type !== 'path' &&
+    node.type !== 'line' &&
+    node.type !== 'group' &&
+    node.strokes.length > 0
       ? node.strokes[0]!
       : undefined;
   const strokeInsetCompensation =
@@ -889,25 +1083,42 @@ function computeCssDeclarations(
       }
       css['justify-content'] = getPrimaryAlignCss(node.primaryAxisAlignItems);
       css['align-items'] = getCounterAlignCss(node.counterAxisAlignItems);
-      const gap = resolveTokenRef(node, 'itemSpacing', tokenMap) ?? px(node.itemSpacing ?? 0);
+      const rawGap = node.itemSpacing ?? 0;
+      const gapToken = resolveTokenRef(node, 'itemSpacing', tokenMap);
+      const gap = gapToken ?? px(rawGap);
       if (mode === 'wrap' && node.counterAxisSpacing !== undefined) {
         const rowGap =
           resolveTokenRef(node, 'counterAxisSpacing', tokenMap) ?? px(node.counterAxisSpacing);
-        css['column-gap'] = gap;
-        css['row-gap'] = rowGap;
-      } else if (gap !== '0') {
-        css['gap'] = gap;
+        if (gapToken || rawGap >= 0) css['column-gap'] = gap;
+        if (rowGap !== '0') css['row-gap'] = rowGap;
+      } else if (gapToken || rawGap > 0) {
+        if (gap !== '0') css['gap'] = gap;
       }
     }
 
-    // Padding
-    if (node.padding) {
-      const [pt, pr, pb, pl] = node.padding;
+    // Padding (with leading-edge compensation when flex-wrap overlaps items via negative spacing)
+    const isWrapNegSpacing =
+      mode === 'wrap' && hasNegativeItemSpacing(node, tokenMap);
+    const wrapNegAbs = isWrapNegSpacing ? Math.abs(node.itemSpacing!) : 0;
+    if (node.padding || isWrapNegSpacing) {
+      const [pt, pr, pb, pl] = node.padding ?? [0, 0, 0, 0];
       const adj = (val: number) => Math.max(0, round2(val - strokeInsetCompensation));
       const tVal = resolveTokenRef(node, 'paddingTop', tokenMap) ?? px(adj(pt));
-      const rVal = resolveTokenRef(node, 'paddingRight', tokenMap) ?? px(adj(pr));
+      const rawRVal = resolveTokenRef(node, 'paddingRight', tokenMap);
+      const rVal =
+        isWrapNegSpacing && node.layoutReverse
+          ? rawRVal
+            ? `calc(${rawRVal} + ${px(wrapNegAbs)})`
+            : px(round2(adj(pr) + wrapNegAbs))
+          : (rawRVal ?? px(adj(pr)));
       const bVal = resolveTokenRef(node, 'paddingBottom', tokenMap) ?? px(adj(pb));
-      const lVal = resolveTokenRef(node, 'paddingLeft', tokenMap) ?? px(adj(pl));
+      const rawLVal = resolveTokenRef(node, 'paddingLeft', tokenMap);
+      const lVal =
+        isWrapNegSpacing && !node.layoutReverse
+          ? rawLVal
+            ? `calc(${rawLVal} + ${px(wrapNegAbs)})`
+            : px(round2(adj(pl) + wrapNegAbs))
+          : (rawLVal ?? px(adj(pl)));
       if (tVal !== '0' || rVal !== '0' || bVal !== '0' || lVal !== '0') {
         if (tVal === rVal && rVal === bVal && bVal === lVal) {
           css['padding'] = tVal;
@@ -929,7 +1140,7 @@ function computeCssDeclarations(
     } else if (node.overflowScroll === 'both') {
       css['overflow'] = 'auto';
     } else if (node.clipsContent) {
-      css['overflow'] = 'hidden';
+      css['overflow'] = 'clip';
     }
   }
 
@@ -956,6 +1167,9 @@ function computeCssDeclarations(
       css['margin'] = 'auto';
       css['flex-shrink'] = '0';
     }
+    if (hasFixedDescendant(doc, node)) {
+      css['contain'] = 'layout';
+    }
   } else {
     if (parentLayoutMode === 'grid') {
       if (node.gridColumnSpan && node.gridColumnSpan > 1) {
@@ -975,7 +1189,7 @@ function computeCssDeclarations(
       parent.type === 'frame' &&
       parent.primaryAxisAlignItems === 'center' &&
       parent.size.width <= 260 &&
-      /btn|button|cta|send|submit|chip|pill|tab/i.test(parent.name);
+      /btn|button|cta|send|submit|chip|pill|tab|دکمه|تایید|ارسال|ورود|ثبت|بج/i.test(parent.name);
 
     // Width
     if (wSizing === 'percent' && node.layoutWidthPercent !== undefined) {
@@ -1037,8 +1251,14 @@ function computeCssDeclarations(
   if (node.minHeight !== undefined) css['min-height'] = px(node.minHeight);
   if (node.maxHeight !== undefined) css['max-height'] = px(node.maxHeight);
 
-  // Fill (non-text, non-path, non-line)
-  if (node.type !== 'text' && node.type !== 'path' && node.type !== 'line' && node.fills.length > 0) {
+  // Fill (non-text, non-path, non-line, non-group)
+  if (
+    node.type !== 'text' &&
+    node.type !== 'path' &&
+    node.type !== 'line' &&
+    node.type !== 'group' &&
+    node.fills.length > 0
+  ) {
     const tokenFill = resolveTokenRef(node, 'fill.color', tokenMap);
     const primaryFill = node.fills[0]!;
     if (tokenFill && primaryFill.type === 'solid') {
@@ -1050,13 +1270,18 @@ function computeCssDeclarations(
     }
   }
 
-  // Stroke (non-text, non-path, non-line)
+  // Stroke (non-text, non-path, non-line, non-group)
   let outsideStrokeShadow: string | null = null;
   if (activeStroke && activeStroke.width > 0) {
     const strokeColor = resolveTokenRef(node, 'stroke.color', tokenMap) ?? activeStroke.color;
-    const strokeW = resolveTokenRef(node, 'stroke.width', tokenMap) ?? px(activeStroke.width);
+    const strokeWToken = resolveTokenRef(node, 'stroke.width', tokenMap);
+    const strokeW = strokeWToken ?? px(activeStroke.width);
     if (activeStroke.align === 'outside') {
       outsideStrokeShadow = `0 0 0 ${strokeW} ${strokeColor}`;
+    } else if (activeStroke.align === 'center') {
+      const halfW = strokeWToken ? `calc(${strokeWToken} / 2)` : px(activeStroke.width / 2);
+      css['border'] = `${halfW} solid ${strokeColor}`;
+      outsideStrokeShadow = `0 0 0 ${halfW} ${strokeColor}`;
     } else {
       css['border'] = `${strokeW} solid ${strokeColor}`;
     }
@@ -1105,6 +1330,12 @@ function computeCssDeclarations(
     delete effectsCss['box-shadow'];
     const dsFilter = `drop-shadow(${px(s.x)} ${px(s.y)} ${px(s.blur)} ${hexToRgba(s.color, s.opacity)})`;
     effectsCss['filter'] = effectsCss['filter'] ? `${effectsCss['filter']} ${dsFilter}` : dsFilter;
+  } else if (node.type === 'text' && node.effects?.dropShadow?.visible) {
+    const s = node.effects.dropShadow;
+    delete effectsCss['box-shadow'];
+    effectsCss['text-shadow'] = `${px(s.x)} ${px(s.y)} ${px(s.blur)} ${hexToRgba(s.color, s.opacity)}`;
+  } else if (node.type === 'group') {
+    delete effectsCss['box-shadow'];
   } else if (outsideStrokeShadow) {
     effectsCss['box-shadow'] = effectsCss['box-shadow']
       ? `${outsideStrokeShadow}, ${effectsCss['box-shadow']}`
@@ -1116,7 +1347,7 @@ function computeCssDeclarations(
   if (node.type === 'text') {
     const textColor = resolveTokenRef(node, 'text.color', tokenMap) ?? node.color;
     css['color'] = textColor;
-    css['font-family'] = `'${node.fontFamily}', system-ui, -apple-system, sans-serif`;
+    css['font-family'] = formatFontFamilyCss(node.fontFamily);
     css['font-size'] = px(node.fontSize);
     css['font-weight'] = String(node.fontWeight);
     if (node.fontStyle === 'italic') css['font-style'] = 'italic';
@@ -1125,13 +1356,31 @@ function computeCssDeclarations(
       css['letter-spacing'] = px(node.letterSpacing);
     }
     css['text-align'] = node.textAlign;
-    if (
+    const textStroke = node.strokes[0];
+    if (textStroke && textStroke.width > 0) {
+      const textStrokeColor = resolveTokenRef(node, 'stroke.color', tokenMap) ?? textStroke.color;
+      css['-webkit-text-stroke'] = `${px(textStroke.width)} ${textStrokeColor}`;
+      css['paint-order'] = 'stroke fill';
+    }
+    const useParagraphFlex =
+      node.paragraphSpacing !== undefined &&
+      node.paragraphSpacing > 0 &&
+      node.text.includes('\n');
+    const needsVerticalFlex =
       (node.verticalAlign === 'middle' || node.verticalAlign === 'bottom') &&
-      (hSizing === 'fill' || hSizing === 'percent' || (hSizing !== 'hug' && node.autoSize === 'fixed'))
-    ) {
+      (hSizing === 'fill' || hSizing === 'percent' || (hSizing !== 'hug' && node.autoSize === 'fixed'));
+    if (useParagraphFlex || needsVerticalFlex) {
       css['display'] = 'flex';
       css['flex-direction'] = 'column';
-      css['justify-content'] = node.verticalAlign === 'middle' ? 'center' : 'flex-end';
+      if (needsVerticalFlex) {
+        css['justify-content'] = node.verticalAlign === 'middle' ? 'center' : 'flex-end';
+      }
+      if (useParagraphFlex) {
+        css['gap'] = px(node.paragraphSpacing!);
+      }
+    }
+    if (node.verticalTrim === 'cap') {
+      css['text-box'] = 'trim-both cap alphabetic';
     }
     if (node.textDecoration && node.textDecoration !== 'none') {
       css['text-decoration'] = node.textDecoration;
@@ -1146,9 +1395,34 @@ function computeCssDeclarations(
   // Line node
   if (node.type === 'line') {
     const stroke = node.strokes[0];
-    css['height'] = px(Math.max(1, stroke?.width ?? 1));
-    css['background-color'] = stroke?.color ?? '#94a3b8';
-    if (node.capStyle === 'round') css['border-radius'] = '9999px';
+    const strokeWToken = resolveTokenRef(node, 'stroke.width', tokenMap);
+    const strokeW = stroke?.width ?? 0;
+    if (stroke && strokeW > 0) {
+      const strokeColor = resolveTokenRef(node, 'stroke.color', tokenMap) ?? stroke.color;
+      css['height'] = strokeWToken ?? px(strokeW);
+      css['background-color'] = strokeColor;
+      if (isAbsoluteInParent && node.size.height > strokeW) {
+        css['top'] = px(node.position.y + (node.size.height - strokeW) / 2);
+      } else if (!isAbsoluteInParent && node.size.height > strokeW) {
+        const halfPad = px((node.size.height - strokeW) / 2);
+        css['margin-top'] = halfPad;
+        css['margin-bottom'] = halfPad;
+      }
+      if (node.capStyle === 'round' || node.capStyle === 'projecting') {
+        const halfCap = px(strokeW / 2);
+        css['box-sizing'] = 'content-box';
+        css['padding-left'] = halfCap;
+        css['padding-right'] = halfCap;
+        css['margin-left'] = px(-strokeW / 2);
+        css['margin-right'] = px(-strokeW / 2);
+      }
+      if (node.capStyle === 'round') {
+        css['border-radius'] = '9999px';
+      }
+    } else {
+      css['height'] = '0';
+      css['background-color'] = 'transparent';
+    }
   }
 
   return css;
@@ -1187,7 +1461,11 @@ function cssDeclsToTailwind(
   }
 
   const activeStroke =
-    node.type !== 'text' && node.type !== 'path' && node.type !== 'line' && node.strokes.length > 0
+    node.type !== 'text' &&
+    node.type !== 'path' &&
+    node.type !== 'line' &&
+    node.type !== 'group' &&
+    node.strokes.length > 0
       ? node.strokes[0]!
       : undefined;
   const strokeInsetCompensation =
@@ -1232,25 +1510,74 @@ function cssDeclsToTailwind(
       }
       tw.push(getPrimaryAlignTw(node.primaryAxisAlignItems));
       tw.push(getCounterAlignTw(node.counterAxisAlignItems));
-      const gap = resolveTokenRef(node, 'itemSpacing', tokenMap) ?? px(node.itemSpacing ?? 0);
+      const rawGap = node.itemSpacing ?? 0;
+      const gapToken = resolveTokenRef(node, 'itemSpacing', tokenMap);
+      const gap = gapToken ?? px(rawGap);
       if (mode === 'wrap' && node.counterAxisSpacing !== undefined) {
         const rowGap =
           resolveTokenRef(node, 'counterAxisSpacing', tokenMap) ?? px(node.counterAxisSpacing);
-        if (gap !== '0') tw.push(`gap-x-[${gap}]`);
+        if (gapToken || rawGap > 0) {
+          if (gap !== '0') tw.push(`gap-x-[${gap}]`);
+        } else if (rawGap < 0) {
+          tw.push(
+            node.layoutReverse
+              ? `[&>*:not([data-ec-abs='true'])]:-mr-[${px(Math.abs(rawGap))}]`
+              : `[&>*:not([data-ec-abs='true'])]:-ml-[${px(Math.abs(rawGap))}]`,
+          );
+        }
         if (rowGap !== '0') tw.push(`gap-y-[${rowGap}]`);
-      } else if (gap !== '0') {
-        tw.push(`gap-[${gap}]`);
+      } else if (gapToken || rawGap > 0) {
+        if (gap !== '0') tw.push(`gap-[${gap}]`);
+      } else if (rawGap < 0) {
+        if (mode === 'wrap') {
+          tw.push(
+            node.layoutReverse
+              ? `[&>*:not([data-ec-abs='true'])]:-mr-[${px(Math.abs(rawGap))}]`
+              : `[&>*:not([data-ec-abs='true'])]:-ml-[${px(Math.abs(rawGap))}]`,
+          );
+        } else if (mode === 'vertical') {
+          tw.push(`-space-y-[${px(Math.abs(rawGap))}]`);
+          if (node.layoutReverse) tw.push('space-y-reverse');
+        } else {
+          tw.push(`-space-x-[${px(Math.abs(rawGap))}]`);
+          if (node.layoutReverse) tw.push('space-x-reverse');
+        }
       }
     }
 
-    if (node.padding) {
-      const [pt, pr, pb, pl] = node.padding;
+    const isWrapNegSpacingTw =
+      mode === 'wrap' && hasNegativeItemSpacing(node, tokenMap);
+    const wrapNegAbsTw = isWrapNegSpacingTw ? Math.abs(node.itemSpacing!) : 0;
+    if (node.padding || isWrapNegSpacingTw) {
+      const [pt, pr, pb, pl] = node.padding ?? [0, 0, 0, 0];
       const adj = (val: number) => Math.max(0, round2(val - strokeInsetCompensation));
       const tVal = resolveTokenRef(node, 'paddingTop', tokenMap) ?? px(adj(pt));
-      const rVal = resolveTokenRef(node, 'paddingRight', tokenMap) ?? px(adj(pr));
+      const rawRVal = resolveTokenRef(node, 'paddingRight', tokenMap);
+      const rVal =
+        isWrapNegSpacingTw && node.layoutReverse
+          ? rawRVal
+            ? `calc(${rawRVal} + ${px(wrapNegAbsTw)})`
+            : px(round2(adj(pr) + wrapNegAbsTw))
+          : (rawRVal ?? px(adj(pr)));
       const bVal = resolveTokenRef(node, 'paddingBottom', tokenMap) ?? px(adj(pb));
-      const lVal = resolveTokenRef(node, 'paddingLeft', tokenMap) ?? px(adj(pl));
-      if (tVal === rVal && rVal === bVal && bVal === lVal) {
+      const rawLVal = resolveTokenRef(node, 'paddingLeft', tokenMap);
+      const lVal =
+        isWrapNegSpacingTw && !node.layoutReverse
+          ? rawLVal
+            ? `calc(${rawLVal} + ${px(wrapNegAbsTw)})`
+            : px(round2(adj(pl) + wrapNegAbsTw))
+          : (rawLVal ?? px(adj(pl)));
+      const needsStylePad =
+        tVal.startsWith('calc(') ||
+        rVal.startsWith('calc(') ||
+        bVal.startsWith('calc(') ||
+        lVal.startsWith('calc(');
+      if (needsStylePad) {
+        style['paddingTop'] = tVal;
+        style['paddingRight'] = rVal;
+        style['paddingBottom'] = bVal;
+        style['paddingLeft'] = lVal;
+      } else if (tVal === rVal && rVal === bVal && bVal === lVal) {
         if (tVal !== '0') tw.push(`p-[${tVal}]`);
       } else if (tVal === bVal && rVal === lVal) {
         if (tVal !== '0') tw.push(`py-[${tVal}]`);
@@ -1266,7 +1593,7 @@ function cssDeclsToTailwind(
     if (node.overflowScroll === 'vertical') tw.push('overflow-y-auto', 'overflow-x-hidden');
     else if (node.overflowScroll === 'horizontal') tw.push('overflow-x-auto', 'overflow-y-hidden');
     else if (node.overflowScroll === 'both') tw.push('overflow-auto');
-    else if (node.clipsContent) tw.push('overflow-hidden');
+    else if (node.clipsContent) tw.push('overflow-clip');
   }
 
   // Sizing
@@ -1288,6 +1615,9 @@ function cssDeclsToTailwind(
     } else {
       tw.push(`w-[${px(node.size.width)}]`, `h-[${px(node.size.height)}]`, 'm-auto', 'shrink-0');
     }
+    if (hasFixedDescendant(doc, node)) {
+      style['contain'] = 'layout';
+    }
   } else {
     if (parentLayoutMode === 'grid') {
       if (node.gridColumnSpan && node.gridColumnSpan > 1) {
@@ -1307,7 +1637,7 @@ function cssDeclsToTailwind(
       parent.type === 'frame' &&
       parent.primaryAxisAlignItems === 'center' &&
       parent.size.width <= 260 &&
-      /btn|button|cta|send|submit|chip|pill|tab/i.test(parent.name);
+      /btn|button|cta|send|submit|chip|pill|tab|دکمه|تایید|ارسال|ورود|ثبت|بج/i.test(parent.name);
 
     if (wSizing === 'percent' && node.layoutWidthPercent !== undefined) {
       tw.push(`w-[${round2(node.layoutWidthPercent)}%]`);
@@ -1334,7 +1664,9 @@ function cssDeclsToTailwind(
       if (parentLayoutMode === 'horizontal') tw.push('shrink-0');
     }
 
-    if (hSizing === 'percent' && node.layoutHeightPercent !== undefined) {
+    if (node.type === 'line') {
+      // Height is derived strictly from stroke width below to prevent conflicting h-[...] utilities.
+    } else if (hSizing === 'percent' && node.layoutHeightPercent !== undefined) {
       tw.push(`h-[${round2(node.layoutHeightPercent)}%]`);
     } else if (hSizing === 'fill') {
       if (parentLayoutMode === 'vertical') tw.push('flex-1', 'min-h-0');
@@ -1367,13 +1699,19 @@ function cssDeclsToTailwind(
   if (node.maxHeight !== undefined) tw.push(`max-h-[${px(node.maxHeight)}]`);
 
   // Visual fills
-  if (node.type !== 'text' && node.type !== 'path' && node.type !== 'line' && node.fills.length > 0) {
+  if (
+    node.type !== 'text' &&
+    node.type !== 'path' &&
+    node.type !== 'line' &&
+    node.type !== 'group' &&
+    node.fills.length > 0
+  ) {
     const tokenFill = resolveTokenRef(node, 'fill.color', tokenMap);
     const primaryFill = node.fills[0]!;
     if (tokenFill && primaryFill.type === 'solid') {
       tw.push(`bg-[${tokenFill}]`);
     } else if (primaryFill.type === 'solid') {
-      const colorCss = paintToCss(primaryFill, node.size).replace(/\s+/g, '');
+      const colorCss = stripCssSpaces(paintToCss(primaryFill, node.size));
       tw.push(`bg-[${colorCss}]`);
     } else {
       style['background'] = paintToCss(primaryFill, node.size);
@@ -1384,11 +1722,28 @@ function cssDeclsToTailwind(
   let outsideStrokeShadow: string | null = null;
   if (activeStroke && activeStroke.width > 0) {
     const strokeColor = resolveTokenRef(node, 'stroke.color', tokenMap) ?? activeStroke.color;
-    const strokeW = resolveTokenRef(node, 'stroke.width', tokenMap) ?? px(activeStroke.width);
+    const strokeWToken = resolveTokenRef(node, 'stroke.width', tokenMap);
+    const strokeW = strokeWToken ?? px(activeStroke.width);
     if (activeStroke.align === 'outside') {
       outsideStrokeShadow = `0 0 0 ${strokeW} ${strokeColor}`;
+    } else if (activeStroke.align === 'center') {
+      const halfW = strokeWToken ? `calc(${strokeWToken} / 2)` : px(activeStroke.width / 2);
+      if (strokeWToken || strokeColor.startsWith('var(')) {
+        tw.push('border-solid');
+        style['borderWidth'] = halfW;
+        style['borderColor'] = strokeColor;
+      } else {
+        tw.push('border-solid', `border-[${halfW}]`, `border-[${stripCssSpaces(strokeColor)}]`);
+      }
+      outsideStrokeShadow = `0 0 0 ${halfW} ${strokeColor}`;
     } else {
-      tw.push('border-solid', `border-[${strokeW}]`, `border-[${strokeColor}]`);
+      if (strokeWToken || strokeColor.startsWith('var(')) {
+        tw.push('border-solid');
+        style['borderWidth'] = strokeW;
+        style['borderColor'] = strokeColor;
+      } else {
+        tw.push('border-solid', `border-[${strokeW}]`, `border-[${stripCssSpaces(strokeColor)}]`);
+      }
     }
   }
 
@@ -1436,15 +1791,25 @@ function cssDeclsToTailwind(
     style['filter'] = hasLayerBlur
       ? `blur(${px(node.effects!.layerBlur!.radius)}) ${dsFilter}`
       : dsFilter;
-  } else {
-    const shadowParts: string[] = [];
-    if (outsideStrokeShadow) shadowParts.push(outsideStrokeShadow);
+  } else if (node.type === 'text') {
     if (node.effects?.dropShadow?.visible) {
       const s = node.effects.dropShadow;
-      shadowParts.push(`${px(s.x)} ${px(s.y)} ${px(s.blur)} ${hexToRgba(s.color, s.opacity)}`);
+      style['textShadow'] = `${px(s.x)} ${px(s.y)} ${px(s.blur)} ${hexToRgba(s.color, s.opacity)}`;
     }
-    if (shadowParts.length > 0) {
-      style['boxShadow'] = shadowParts.join(', ');
+    if (hasLayerBlur) {
+      tw.push(`blur-[${px(node.effects!.layerBlur!.radius)}]`);
+    }
+  } else {
+    if (node.type !== 'group') {
+      const shadowParts: string[] = [];
+      if (outsideStrokeShadow) shadowParts.push(outsideStrokeShadow);
+      if (node.effects?.dropShadow?.visible) {
+        const s = node.effects.dropShadow;
+        shadowParts.push(`${px(s.x)} ${px(s.y)} ${px(s.blur)} ${hexToRgba(s.color, s.opacity)}`);
+      }
+      if (shadowParts.length > 0) {
+        style['boxShadow'] = shadowParts.join(', ');
+      }
     }
     if (hasLayerBlur) {
       tw.push(`blur-[${px(node.effects!.layerBlur!.radius)}]`);
@@ -1452,17 +1817,25 @@ function cssDeclsToTailwind(
   }
   if (node.effects?.backgroundBlur?.visible && node.effects.backgroundBlur.radius > 0) {
     const bg = node.effects.backgroundBlur;
-    const parts = [`blur(${px(bg.radius)})`];
-    if (bg.brightness !== undefined && bg.brightness !== 100) parts.push(`brightness(${round2(bg.brightness)}%)`);
-    if (bg.saturation !== undefined && bg.saturation !== 100) parts.push(`saturate(${round2(bg.saturation)}%)`);
-    style['backdropFilter'] = parts.join(' ');
-    style['WebkitBackdropFilter'] = parts.join(' ');
+    const glassOpacity = bg.opacity === undefined ? 100 : Math.max(0, Math.min(100, bg.opacity));
+    if (glassOpacity > 0) {
+      const parts = [`blur(${px(bg.radius)})`];
+      if (bg.brightness !== undefined && bg.brightness !== 100) parts.push(`brightness(${round2(bg.brightness)}%)`);
+      if (bg.saturation !== undefined && bg.saturation !== 100) parts.push(`saturate(${round2(bg.saturation)}%)`);
+      style['backdropFilter'] = parts.join(' ');
+      style['WebkitBackdropFilter'] = parts.join(' ');
+    }
   }
 
   // Typography
   if (node.type === 'text') {
     const textColor = resolveTokenRef(node, 'text.color', tokenMap) ?? node.color;
-    tw.push(`text-[${textColor}]`, `text-[${px(node.fontSize)}]`, `font-[${node.fontWeight}]`);
+    if (textColor.startsWith('var(')) {
+      style['color'] = textColor;
+    } else {
+      tw.push(`text-[${stripCssSpaces(textColor)}]`);
+    }
+    tw.push(`text-[${px(node.fontSize)}]`, `font-[${node.fontWeight}]`);
     if (node.fontStyle === 'italic') tw.push('italic');
     tw.push(`leading-[${round2(node.lineHeight)}]`);
     if (Math.abs(node.letterSpacing) > 0.001) tw.push(`tracking-[${px(node.letterSpacing)}]`);
@@ -1473,11 +1846,30 @@ function cssDeclsToTailwind(
           ? 'text-right'
           : 'text-left',
     );
-    if (
+    const textStroke = node.strokes[0];
+    if (textStroke && textStroke.width > 0) {
+      const textStrokeColor = resolveTokenRef(node, 'stroke.color', tokenMap) ?? textStroke.color;
+      style['WebkitTextStroke'] = `${px(textStroke.width)} ${textStrokeColor}`;
+      style['paintOrder'] = 'stroke fill';
+    }
+    const useParagraphFlex =
+      node.paragraphSpacing !== undefined &&
+      node.paragraphSpacing > 0 &&
+      node.text.includes('\n');
+    const needsVerticalFlex =
       (node.verticalAlign === 'middle' || node.verticalAlign === 'bottom') &&
-      (hSizing === 'fill' || hSizing === 'percent' || (hSizing !== 'hug' && node.autoSize === 'fixed'))
-    ) {
-      tw.push('flex', 'flex-col', node.verticalAlign === 'middle' ? 'justify-center' : 'justify-end');
+      (hSizing === 'fill' || hSizing === 'percent' || (hSizing !== 'hug' && node.autoSize === 'fixed'));
+    if (useParagraphFlex || needsVerticalFlex) {
+      tw.push('flex', 'flex-col');
+      if (needsVerticalFlex) {
+        tw.push(node.verticalAlign === 'middle' ? 'justify-center' : 'justify-end');
+      }
+      if (useParagraphFlex) {
+        tw.push(`gap-[${px(node.paragraphSpacing!)}]`);
+      }
+    }
+    if (node.verticalTrim === 'cap') {
+      style['textBox'] = 'trim-both cap alphabetic';
     }
     if (node.textDecoration === 'underline') tw.push('underline');
     else if (node.textDecoration === 'line-through') tw.push('line-through');
@@ -1485,15 +1877,44 @@ function cssDeclsToTailwind(
     else if (node.textTransform === 'lowercase') tw.push('lowercase');
     else if (node.textTransform === 'capitalize') tw.push('capitalize');
     tw.push(node.autoSize === 'auto-width' ? 'whitespace-pre' : 'whitespace-pre-wrap');
-    if (node.fontFamily && node.fontFamily !== 'Inter') {
-      style['fontFamily'] = `'${node.fontFamily}', system-ui, sans-serif`;
+    if (node.fontFamily) {
+      style['fontFamily'] = formatFontFamilyCss(node.fontFamily);
     }
   }
 
   if (node.type === 'line') {
     const stroke = node.strokes[0];
-    tw.push(`h-[${px(Math.max(1, stroke?.width ?? 1))}]`, `bg-[${stroke?.color ?? '#94a3b8'}]`);
-    if (node.capStyle === 'round') tw.push('rounded-full');
+    const strokeWToken = resolveTokenRef(node, 'stroke.width', tokenMap);
+    const strokeW = stroke?.width ?? 0;
+    if (stroke && strokeW > 0) {
+      const strokeColor = resolveTokenRef(node, 'stroke.color', tokenMap) ?? stroke.color;
+      tw.push(`h-[${strokeWToken ?? px(strokeW)}]`);
+      if (strokeColor.startsWith('var(')) {
+        style['backgroundColor'] = strokeColor;
+      } else {
+        tw.push(`bg-[${stripCssSpaces(strokeColor)}]`);
+      }
+      if (isAbsoluteInParent && node.size.height > strokeW) {
+        // Remove the raw top-[...] class so inlineStyle.top is not duplicated.
+        const topIdx = tw.findIndex((c) => c.startsWith('top-['));
+        if (topIdx >= 0) tw.splice(topIdx, 1);
+        style['top'] = px(node.position.y + (node.size.height - strokeW) / 2);
+      } else if (!isAbsoluteInParent && node.size.height > strokeW) {
+        const halfPad = px((node.size.height - strokeW) / 2);
+        style['marginTop'] = halfPad;
+        style['marginBottom'] = halfPad;
+      }
+      if (node.capStyle === 'round' || node.capStyle === 'projecting') {
+        style['boxSizing'] = 'content-box';
+        style['paddingLeft'] = px(strokeW / 2);
+        style['paddingRight'] = px(strokeW / 2);
+        style['marginLeft'] = px(-strokeW / 2);
+        style['marginRight'] = px(-strokeW / 2);
+      }
+      if (node.capStyle === 'round') tw.push('rounded-full');
+    } else {
+      tw.push('h-[0]', 'bg-transparent');
+    }
   }
 
   return { classNames: tw, inlineStyle: style };
@@ -1764,16 +2185,85 @@ export function generateCodeProject(
       Boolean(node.effects?.backgroundBlur?.visible && node.effects.backgroundBlur.radius > 0) &&
       !isEllipseLikePathNode(node);
     const clipId = `${cls}-clip`;
-    if (needsArbitraryPathClip) {
+    const pathHasStroke = node.type === 'path' && node.strokes.some((s) => s.width > 0);
+    const bgBlur = node.effects?.backgroundBlur;
+    const pathGlassOpacity =
+      bgBlur?.opacity === undefined ? 100 : Math.max(0, Math.min(100, bgBlur.opacity));
+    const wrapClippedPathGlass =
+      needsArbitraryPathClip && (pathHasStroke || (pathGlassOpacity > 0 && pathGlassOpacity < 100));
+    let pathBackdropFilterVal = '';
+    if (wrapClippedPathGlass) {
+      pathBackdropFilterVal = decls['backdrop-filter'] ?? '';
+      delete decls['backdrop-filter'];
+      delete decls['-webkit-backdrop-filter'];
+      decls['isolation'] = 'isolate';
+    } else if (needsArbitraryPathClip) {
       decls['clip-path'] = `url(#${clipId})`;
+    }
+
+    const needsGlassOpacityPseudo =
+      node.type !== 'image' &&
+      node.type !== 'path' &&
+      Boolean(
+        bgBlur?.visible &&
+          bgBlur.radius > 0 &&
+          bgBlur.opacity !== undefined &&
+          bgBlur.opacity > 0 &&
+          bgBlur.opacity < 100,
+      );
+    let glassPseudoRule = '';
+    if (needsGlassOpacityPseudo && bgBlur) {
+      const bfVal = decls['backdrop-filter'];
+      delete decls['backdrop-filter'];
+      delete decls['-webkit-backdrop-filter'];
+      decls['isolation'] = 'isolate';
+      if (bfVal) {
+        glassPseudoRule = [
+          `.${cls}::before {`,
+          '  content: "";',
+          '  position: absolute;',
+          '  inset: 0;',
+          '  border-radius: inherit;',
+          '  pointer-events: none;',
+          '  z-index: -1;',
+          `  backdrop-filter: ${bfVal};`,
+          `  -webkit-backdrop-filter: ${bfVal};`,
+          `  opacity: ${round2(bgBlur.opacity! / 100)};`,
+          '}',
+        ].join('\n');
+      }
     }
 
     const ruleBody = Object.entries(decls)
       .map(([k, v]) => `  ${k}: ${v};`)
       .join('\n');
     cssRules.push(`.${cls} {\n${ruleBody}\n}`);
+    if (glassPseudoRule) {
+      cssRules.push(glassPseudoRule);
+    }
+    if (hasNegativeItemSpacing(node, tokens.byId) && node.type === 'frame') {
+      const negGap = px(node.itemSpacing!);
+      const isWrapMode = node.layoutMode === 'wrap';
+      const prop =
+        node.layoutMode === 'vertical'
+          ? node.layoutReverse
+            ? 'margin-bottom'
+            : 'margin-top'
+          : node.layoutReverse
+            ? 'margin-right'
+            : 'margin-left';
+      // Wrap containers apply margin to every non-absolute child paired with leading padding compensation,
+      // preventing wrapped row starts from pulling past the container padding edge.
+      const selector = isWrapMode
+        ? `.${cls} > :not([data-ec-abs="true"])`
+        : `.${cls} > :not([data-ec-abs="true"]):not(:first-child)`;
+      cssRules.push(`${selector} {\n  ${prop}: ${negGap};\n}`);
+    }
 
     const attrs: string[] = [`id="${cls}"`];
+    if (parent !== null && hasNegativeItemSpacing(parent, tokens.byId) && node.layoutPositioning === 'absolute') {
+      attrs.push('data-ec-abs="true"');
+    }
     const classList = [cls, ...motionLayerClasses];
     attrs.push(`class="${classList.join(' ')}"`);
     attrs.push(`data-node-id="${escapeAttr(node.id)}"`);
@@ -1828,19 +2318,32 @@ export function generateCodeProject(
     if (node.type === 'text') {
       const dir = formatTextDirection(node);
       if (dir) attrs.push(`dir="${dir}"`);
+      if (
+        node.paragraphSpacing !== undefined &&
+        node.paragraphSpacing > 0 &&
+        node.text.includes('\n')
+      ) {
+        const paras = node.text
+          .split('\n')
+          .map((line) => `<span>${line.length > 0 ? escapeHtml(line) : '&nbsp;'}</span>`)
+          .join('');
+        return `${indent}<${tag} ${attrs.join(' ')}>${paras}</${tag}>`;
+      }
       return `${indent}<${tag} ${attrs.join(' ')}>${escapeHtml(node.text)}</${tag}>`;
     }
 
     if (node.type === 'path') {
       const d = contoursToSvgPathD(node.contours);
       const fillPaint = node.fills[0];
+      const hasClosedContour = node.contours.some((c) => c.closed);
       const isGradFill = fillPaint !== undefined && fillPaint.type === 'gradient';
       const gradId = `${cls}-grad`;
-      const fill = !fillPaint
-        ? 'none'
-        : isGradFill
-          ? `url(#${gradId})`
-          : paintToCss(fillPaint, node.size);
+      const fill =
+        !fillPaint || !hasClosedContour || fillPaint.opacity <= 0
+          ? 'none'
+          : isGradFill
+            ? `url(#${gradId})`
+            : paintToCss(fillPaint, node.size);
       const stroke = node.strokes[0];
       const strokeColor = stroke ? stroke.color : 'none';
       const strokeWidth = stroke ? round2(stroke.width) : 0;
@@ -1848,14 +2351,32 @@ export function generateCodeProject(
       const h = Math.max(1, round2(node.size.height));
       const preserveRatioAttr = isEllipseLikePathNode(node) ? ' preserveAspectRatio="none"' : '';
       const defItems: string[] = [];
-      if (isGradFill) defItems.push(buildSvgGradientDef(fillPaint, node.size, gradId, false));
+      if (isGradFill && hasClosedContour && fillPaint.opacity > 0) {
+        defItems.push(buildSvgGradientDef(fillPaint, node.size, gradId, false));
+      }
       if (needsArbitraryPathClip) {
         defItems.push(`<clipPath id="${escapeAttr(clipId)}"><path d="${d}" /></clipPath>`);
       }
+      if (wrapClippedPathGlass) {
+        const glassOpacityStyle =
+          pathGlassOpacity < 100 ? `opacity:${round2(pathGlassOpacity / 100)};` : '';
+        const blurLayerStyle = pathBackdropFilterVal
+          ? `position:absolute;inset:0;pointer-events:none;backdrop-filter:${pathBackdropFilterVal};-webkit-backdrop-filter:${pathBackdropFilterVal};${glassOpacityStyle}clip-path:url(#${escapeAttr(clipId)});`
+          : '';
+        return [
+          `${indent}<div ${attrs.join(' ')}>`,
+          ...(blurLayerStyle ? [`${indent}  <div aria-hidden="true" style="${blurLayerStyle}"></div>`] : []),
+          `${indent}  <svg viewBox="0 0 ${w} ${h}"${preserveRatioAttr} overflow="visible" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="${escapeAttr(node.name)}" style="position:relative;width:100%;height:100%;">`,
+          ...(defItems.length > 0 ? [`${indent}    <defs>${defItems.join('')}</defs>`] : []),
+          `${indent}    <path d="${d}" fill="${escapeAttr(fill)}"${strokeWidth > 0 ? ` stroke="${escapeAttr(strokeColor)}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"` : ''} />`,
+          `${indent}  </svg>`,
+          `${indent}</div>`,
+        ].join('\n');
+      }
       return [
-        `${indent}<svg ${attrs.join(' ')} viewBox="0 0 ${w} ${h}"${preserveRatioAttr} fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="${escapeAttr(node.name)}">`,
+        `${indent}<svg ${attrs.join(' ')} viewBox="0 0 ${w} ${h}"${preserveRatioAttr} overflow="visible" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="${escapeAttr(node.name)}">`,
         ...(defItems.length > 0 ? [`${indent}  <defs>${defItems.join('')}</defs>`] : []),
-        `${indent}  <path d="${d}" fill="${escapeAttr(fill)}"${strokeWidth > 0 ? ` stroke="${escapeAttr(strokeColor)}" stroke-width="${strokeWidth}"` : ''} />`,
+        `${indent}  <path d="${d}" fill="${escapeAttr(fill)}"${strokeWidth > 0 ? ` stroke="${escapeAttr(strokeColor)}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"` : ''} />`,
         `${indent}</svg>`,
       ].join('\n');
     }
@@ -1865,14 +2386,72 @@ export function generateCodeProject(
       if (src) {
         return `${indent}<img ${attrs.join(' ')} src="${escapeAttr(src)}" alt="${escapeAttr(node.name)}" style="object-fit: ${node.fit};" />`;
       }
-      return `${indent}<div ${attrs.join(' ')} role="img" aria-label="${escapeAttr(node.name)}" style="display:flex;align-items:center;justify-content:center;background:rgba(148,163,184,0.16);color:#94a3b8;font-size:12px;">${escapeHtml(node.name)}</div>`;
+      return `${indent}<div ${attrs.join(' ')} role="img" aria-label="${escapeAttr(node.name)}" style="display:flex;align-items:center;justify-content:center;text-align:center;padding:4px;overflow:hidden;word-break:break-word;line-height:1.2;background:rgba(148,163,184,0.16);color:#94a3b8;font-size:12px;">${escapeHtml(node.name)}</div>`;
     }
+
+    const directFixedChildren =
+      isRootArtboard &&
+      node.type === 'frame' &&
+      node.overflowScroll &&
+      node.overflowScroll !== 'none'
+        ? node.children
+            .map((cid) => doc.nodes[cid])
+            .filter(
+              (c): c is SceneNode =>
+                c !== undefined && c.visible && c.scrollBehavior === 'fixed',
+            )
+        : [];
+    const needsFixedShell = directFixedChildren.length > 0;
+    const shellChildIndent = needsFixedShell ? `${indent}  ` : indent;
+    const fixedChildSet = new Set(directFixedChildren.map((c) => c.id));
 
     const childBlocks = node.children
       .map((cid) => doc.nodes[cid])
-      .filter((c): c is SceneNode => c !== undefined && c.visible)
-      .map((child) => renderHtmlNode(child, node, false, `${indent}  `))
+      .filter(
+        (c): c is SceneNode =>
+          c !== undefined && c.visible && !fixedChildSet.has(c.id),
+      )
+      .map((child) => renderHtmlNode(child, node, false, `${shellChildIndent}  `))
       .filter(Boolean);
+
+    if (needsFixedShell) {
+      const shellCls = `${cls}-shell`;
+      const shellDecls: string[] = [
+        'position: relative',
+        'contain: layout',
+        'width: 100%',
+        `max-width: ${px(node.size.width)}`,
+        `height: ${px(node.size.height)}`,
+        'margin: auto',
+        'flex-shrink: 0',
+        'overflow: clip',
+      ];
+      if (decls['border-radius']) {
+        shellDecls.push(`border-radius: ${decls['border-radius']}`);
+      }
+      cssRules.push(`.${shellCls} {\n${shellDecls.map((d) => `  ${d};`).join('\n')}\n}`);
+      // Override the inner scrolling artboard so it fills the shell and scrolls independently.
+      cssRules.push(
+        `.${cls} {\n  max-width: none;\n  height: 100%;\n  min-height: 0;\n  margin: 0;\n  border-radius: 0;\n  contain: none;\n}`,
+      );
+      const fixedBlocks = directFixedChildren
+        .map((child) => renderHtmlNode(child, node, false, `${indent}  `))
+        .filter(Boolean);
+      const innerHtml =
+        childBlocks.length === 0
+          ? `${shellChildIndent}<${tag} ${attrs.join(' ')}></${tag}>`
+          : [
+              `${shellChildIndent}<${tag} ${attrs.join(' ')}>`,
+              ...childBlocks,
+              `${shellChildIndent}</${tag}>`,
+            ].join('\n');
+      return [
+        `${indent}<div class="${shellCls}">`,
+        innerHtml,
+        ...fixedBlocks,
+        `${indent}</div>`,
+      ].join('\n');
+    }
 
     if (childBlocks.length === 0) {
       return `${indent}<${tag} ${attrs.join(' ')}></${tag}>`;
@@ -1915,6 +2494,9 @@ export function generateCodeProject(
   const baseResetCss = [
     '*, *::before, *::after {',
     '  box-sizing: border-box;',
+    '}',
+    'img, svg {',
+    '  display: block;',
     '}',
     'button, input, select, textarea {',
     '  font: inherit;',
@@ -2107,7 +2689,13 @@ export function generateCodeProject(
     '      const nextValue = setTextEl.getAttribute("data-action-set-text-value") ?? "";',
     '      if (targetNodeId) {',
     '        const dest = document.querySelector(`[data-node-id="${targetNodeId}"]`);',
-    '        if (dest) dest.textContent = nextValue;',
+    '        if (dest) {',
+    '          if (dest.children.length > 0) {',
+    '            dest.replaceChildren(...String(nextValue).split("\\n").map((line) => { const s = document.createElement("span"); s.textContent = line.length > 0 ? line : "\\u00A0"; return s; }));',
+    '          } else {',
+    '            dest.textContent = nextValue;',
+    '          }',
+    '        }',
     '      }',
     '    }',
     ...(ecoFlowData.hasActiveLogic
@@ -2195,6 +2783,8 @@ export function generateCodeProject(
       ? '    <div style="display:flex;align-items:center;justify-content:center;min-height:100vh;color:#94a3b8;font-size:14px;">Add an artboard or layer in Design to generate code.</div>'
       : [...screenHtmlBlocks, ...overlayHtmlBlocks].join('\n');
 
+  const googleFontsLink = buildGoogleFontsStylesheetTag(doc, rootIds);
+
   const htmlFileContent = [
     '<!doctype html>',
     '<html lang="en">',
@@ -2202,6 +2792,7 @@ export function generateCodeProject(
     '    <meta charset="UTF-8" />',
     '    <meta name="viewport" content="width=device-width, initial-scale=1.0" />',
     `    <title>${escapeHtml(projectName)}</title>`,
+    ...(googleFontsLink ? [googleFontsLink] : []),
     '    <link rel="stylesheet" href="./styles.css" />',
     '  </head>',
     '  <body>',
@@ -2221,6 +2812,7 @@ export function generateCodeProject(
     '    <meta charset="UTF-8" />',
     '    <meta name="viewport" content="width=device-width, initial-scale=1.0" />',
     `    <title>${escapeHtml(projectName)} — Live Preview</title>`,
+    ...(googleFontsLink ? [googleFontsLink] : []),
     '    <style>',
     fullStylesCss,
     '    </style>',
@@ -2348,6 +2940,9 @@ export function generateCodeProject(
     }
 
     const attrs: string[] = [`data-node-id="${escapeAttr(node.id)}"`];
+    if (parent !== null && hasNegativeItemSpacing(parent, tokens.byId) && node.layoutPositioning === 'absolute') {
+      attrs.push('data-ec-abs="true"');
+    }
     if (isSuppressedPlaceholder) {
       attrs.push('data-ef-input-placeholder="true"');
     }
@@ -2384,9 +2979,31 @@ export function generateCodeProject(
       node.type === 'path' &&
       Boolean(node.effects?.backgroundBlur?.visible && node.effects.backgroundBlur.radius > 0) &&
       !isEllipseLikePathNode(node);
-    const mergedInlineStyle = needsArbitraryPathClip
-      ? { ...inlineStyle, clipPath: `url(#${clipId})` }
-      : inlineStyle;
+    const bgBlurTw = node.effects?.backgroundBlur;
+    const pathHasStrokeTw = node.type === 'path' && node.strokes.some((s) => s.width > 0);
+    const glassOpacityTw =
+      bgBlurTw?.opacity === undefined ? 100 : Math.max(0, Math.min(100, bgBlurTw.opacity));
+    const needsGlassOpacityLayerTw =
+      node.type !== 'image' &&
+      node.type !== 'path' &&
+      Boolean(bgBlurTw?.visible && bgBlurTw.radius > 0 && glassOpacityTw > 0 && glassOpacityTw < 100);
+    const wrapClippedPathGlassTw =
+      needsArbitraryPathClip && (pathHasStrokeTw || (glassOpacityTw > 0 && glassOpacityTw < 100));
+    let glassBackdropValTw = '';
+    const mergedInlineStyle: Record<string, string> = { ...inlineStyle };
+    if (needsGlassOpacityLayerTw || wrapClippedPathGlassTw) {
+      glassBackdropValTw = mergedInlineStyle['backdropFilter'] ?? '';
+      delete mergedInlineStyle['backdropFilter'];
+      delete mergedInlineStyle['WebkitBackdropFilter'];
+      if (!classNames.includes('isolate')) {
+        classNames.push('isolate');
+        const clsIdx = attrs.findIndex((a) => a.startsWith('className="'));
+        if (clsIdx >= 0) attrs[clsIdx] = `className="${classNames.join(' ')}"`;
+        else attrs.push(`className="${classNames.join(' ')}"`);
+      }
+    } else if (needsArbitraryPathClip) {
+      mergedInlineStyle['clipPath'] = `url(#${clipId})`;
+    }
 
     const styleAttr = formatReactInlineStyle(mergedInlineStyle);
     const hasStyleOverride = reactEcoFlow.usesEcoFlow && ecoFlowData.styleTargetIds.has(node.id);
@@ -2480,23 +3097,38 @@ export function generateCodeProject(
     if (node.type === 'text') {
       const dir = formatTextDirection(node);
       if (dir) attrs.push(`dir="${dir}"`);
-      const textExpr =
-        hasTextOverrides && (ecoFlowData.textTargetIds.has(node.id) || !reactEcoFlow.usesEcoFlow)
-          ? `{textOverrides[${JSON.stringify(node.id)}] ?? ${JSON.stringify(node.text)}}`
-          : escapeJsxText(node.text);
+      const isDynamicText =
+        hasTextOverrides && (ecoFlowData.textTargetIds.has(node.id) || !reactEcoFlow.usesEcoFlow);
+      if (
+        !isDynamicText &&
+        node.paragraphSpacing !== undefined &&
+        node.paragraphSpacing > 0 &&
+        node.text.includes('\n')
+      ) {
+        const paras = node.text
+          .split('\n')
+          .map((line) => `<span>${line.length > 0 ? escapeJsxText(line) : "{'\\u00A0'}"}</span>`)
+          .join('');
+        return `${indent}<${tag} ${attrs.join(' ')}>${paras}</${tag}>`;
+      }
+      const textExpr = isDynamicText
+        ? `{textOverrides[${JSON.stringify(node.id)}] ?? ${JSON.stringify(node.text)}}`
+        : escapeJsxText(node.text);
       return `${indent}<${tag} ${attrs.join(' ')}>${textExpr}</${tag}>`;
     }
 
     if (node.type === 'path') {
       const d = contoursToSvgPathD(node.contours);
       const fillPaint = node.fills[0];
+      const hasClosedContour = node.contours.some((c) => c.closed);
       const isGradFill = fillPaint !== undefined && fillPaint.type === 'gradient';
       const gradId = `${getNodeClassName(node)}-grad`;
-      const fill = !fillPaint
-        ? 'none'
-        : isGradFill
-          ? `url(#${gradId})`
-          : paintToCss(fillPaint, node.size);
+      const fill =
+        !fillPaint || !hasClosedContour || fillPaint.opacity <= 0
+          ? 'none'
+          : isGradFill
+            ? `url(#${gradId})`
+            : paintToCss(fillPaint, node.size);
       const stroke = node.strokes[0];
       const strokeColor = stroke ? stroke.color : 'none';
       const strokeWidth = stroke ? round2(stroke.width) : 0;
@@ -2504,17 +3136,38 @@ export function generateCodeProject(
       const h = Math.max(1, round2(node.size.height));
       const preserveRatioAttr = isEllipseLikePathNode(node) ? ' preserveAspectRatio="none"' : '';
       const defItems: string[] = [];
-      if (isGradFill) defItems.push(buildSvgGradientDef(fillPaint, node.size, gradId, true));
+      if (isGradFill && hasClosedContour && fillPaint.opacity > 0) {
+        defItems.push(buildSvgGradientDef(fillPaint, node.size, gradId, true));
+      }
       if (needsArbitraryPathClip) {
         defItems.push(`<clipPath id="${escapeAttr(clipId)}"><path d="${d}" /></clipPath>`);
       }
       const pathOverrideAttr = hasStyleOverride
         ? ` style={efStyleOverrides[${JSON.stringify(node.id)}]?.fill ? { fill: efStyleOverrides[${JSON.stringify(node.id)}].fill, transition: efStyleOverrides[${JSON.stringify(node.id)}].transition } : undefined}`
         : '';
+      if (wrapClippedPathGlassTw) {
+        const layerStyleParts = [
+          glassBackdropValTw ? `backdropFilter: ${JSON.stringify(glassBackdropValTw)}` : '',
+          glassBackdropValTw ? `WebkitBackdropFilter: ${JSON.stringify(glassBackdropValTw)}` : '',
+          glassOpacityTw < 100 ? `opacity: ${round2(glassOpacityTw / 100)}` : '',
+          `clipPath: ${JSON.stringify(`url(#${clipId})`)}`,
+        ].filter(Boolean);
+        return [
+          `${indent}<div ${attrs.join(' ')}>`,
+          ...(glassBackdropValTw
+            ? [`${indent}  <div aria-hidden="true" className="absolute inset-0 pointer-events-none" style={{ ${layerStyleParts.join(', ')} }} />`]
+            : []),
+          `${indent}  <svg className="relative w-full h-full" viewBox="0 0 ${w} ${h}"${preserveRatioAttr} overflow="visible" fill="none" aria-label="${escapeAttr(node.name)}">`,
+          ...(defItems.length > 0 ? [`${indent}    <defs>${defItems.join('')}</defs>`] : []),
+          `${indent}    <path d="${d}" fill="${escapeAttr(fill)}"${strokeWidth > 0 ? ` stroke="${escapeAttr(strokeColor)}" strokeWidth={${strokeWidth}} strokeLinecap="round" strokeLinejoin="round"` : ''}${pathOverrideAttr} />`,
+          `${indent}  </svg>`,
+          `${indent}</div>`,
+        ].join('\n');
+      }
       return [
-        `${indent}<svg ${attrs.join(' ')} viewBox="0 0 ${w} ${h}"${preserveRatioAttr} fill="none" aria-label="${escapeAttr(node.name)}">`,
+        `${indent}<svg ${attrs.join(' ')} viewBox="0 0 ${w} ${h}"${preserveRatioAttr} overflow="visible" fill="none" aria-label="${escapeAttr(node.name)}">`,
         ...(defItems.length > 0 ? [`${indent}  <defs>${defItems.join('')}</defs>`] : []),
-        `${indent}  <path d="${d}" fill="${escapeAttr(fill)}"${strokeWidth > 0 ? ` stroke="${escapeAttr(strokeColor)}" strokeWidth={${strokeWidth}}` : ''}${pathOverrideAttr} />`,
+        `${indent}  <path d="${d}" fill="${escapeAttr(fill)}"${strokeWidth > 0 ? ` stroke="${escapeAttr(strokeColor)}" strokeWidth={${strokeWidth}} strokeLinecap="round" strokeLinejoin="round"` : ''}${pathOverrideAttr} />`,
         `${indent}</svg>`,
       ].join('\n');
     }
@@ -2523,15 +3176,14 @@ export function generateCodeProject(
       const src = resolveImageSource(node, options.resolveAssetUrl);
       const fitClass =
         node.fit === 'contain' ? 'object-contain' : node.fit === 'fill' ? 'object-fill' : 'object-cover';
+      const fallbackClass = 'flex items-center justify-center text-center p-1 overflow-hidden break-words leading-tight bg-slate-500/15 text-slate-400 text-xs';
       const imgAttrs = attrs.map((a) =>
         a.startsWith('className="')
-          ? `className="${[...classNames, src ? fitClass : 'flex items-center justify-center bg-slate-500/15 text-slate-400 text-xs'].join(' ')}"`
+          ? `className="${[...classNames, src ? fitClass : fallbackClass].join(' ')}"`
           : a,
       );
       if (!classNames.length) {
-        imgAttrs.push(
-          `className="${src ? fitClass : 'flex items-center justify-center bg-slate-500/15 text-slate-400 text-xs'}"`,
-        );
+        imgAttrs.push(`className="${src ? fitClass : fallbackClass}"`);
       }
       if (src) {
         return `${indent}<img ${imgAttrs.join(' ')} src="${escapeAttr(src)}" alt="${escapeAttr(node.name)}" />`;
@@ -2539,17 +3191,104 @@ export function generateCodeProject(
       return `${indent}<div ${imgAttrs.join(' ')} role="img" aria-label="${escapeAttr(node.name)}">${escapeJsxText(node.name)}</div>`;
     }
 
+    const glassOverlayJsx =
+      needsGlassOpacityLayerTw && glassBackdropValTw
+        ? [
+            `${indent}  <div aria-hidden="true" className="absolute inset-0 pointer-events-none" style={{ borderRadius: "inherit", zIndex: -1, backdropFilter: ${JSON.stringify(glassBackdropValTw)}, WebkitBackdropFilter: ${JSON.stringify(glassBackdropValTw)}, opacity: ${round2(glassOpacityTw / 100)} }} />`,
+          ]
+        : [];
+    const directFixedChildrenTw =
+      isRootArtboard &&
+      node.type === 'frame' &&
+      node.overflowScroll &&
+      node.overflowScroll !== 'none'
+        ? node.children
+            .map((cid) => doc.nodes[cid])
+            .filter(
+              (c): c is SceneNode =>
+                c !== undefined && c.visible && c.scrollBehavior === 'fixed',
+            )
+        : [];
+    const needsFixedShellTw = directFixedChildrenTw.length > 0;
+    const fixedChildSetTw = new Set(directFixedChildrenTw.map((c) => c.id));
+    const innerIndentTw = needsFixedShellTw ? `${indent}  ` : indent;
+
     const childrenJsx = node.children
       .map((cid) => doc.nodes[cid])
-      .filter((c): c is SceneNode => c !== undefined && c.visible)
-      .map((child) => renderReactNode(child, node, false, `${indent}  `))
+      .filter(
+        (c): c is SceneNode =>
+          c !== undefined && c.visible && !fixedChildSetTw.has(c.id),
+      )
+      .map((child) => renderReactNode(child, node, false, `${innerIndentTw}  `))
       .filter(Boolean);
 
-    if (childrenJsx.length === 0) {
+    if (needsFixedShellTw) {
+      const shellClasses = [
+        'relative',
+        'w-full',
+        `max-w-[${px(node.size.width)}]`,
+        `h-[${px(node.size.height)}]`,
+        'm-auto',
+        'shrink-0',
+        'overflow-clip',
+      ];
+      const radiusCls = classNames.find((c) => c.startsWith('rounded-'));
+      if (radiusCls) shellClasses.push(radiusCls);
+      const shellStyleParts = ['contain: "layout"'];
+      if (mergedInlineStyle['borderRadius']) {
+        shellStyleParts.push(`borderRadius: ${JSON.stringify(mergedInlineStyle['borderRadius'])}`);
+      }
+      const patchedAttrs = attrs
+        .map((a) => {
+          if (a.startsWith('className="')) {
+            const innerCls = classNames
+              .filter(
+                (c) =>
+                  !c.startsWith('max-w-[') &&
+                  !c.startsWith('min-h-[') &&
+                  !c.startsWith('h-[') &&
+                  !c.startsWith('rounded-') &&
+                  c !== 'm-auto' &&
+                  c !== 'w-full',
+              )
+              .concat(['w-full', 'h-full', 'min-h-0', 'm-0']);
+            return `className="${innerCls.join(' ')}"`;
+          }
+          if (a.startsWith('style={{')) {
+            const cleaned = a
+              .replace(/,?\s*contain:\s*"layout"/, '')
+              .replace(/\{\{\s*,\s*/, '{{ ');
+            return /style=\{\{\s*\}\}/.test(cleaned) ? '' : cleaned;
+          }
+          return a;
+        })
+        .filter(Boolean);
+      const fixedJsx = directFixedChildrenTw
+        .map((child) => renderReactNode(child, node, false, `${indent}  `))
+        .filter(Boolean);
+      const innerJsx =
+        glassOverlayJsx.length === 0 && childrenJsx.length === 0
+          ? `${innerIndentTw}<${tag} ${patchedAttrs.join(' ')} />`
+          : [
+              `${innerIndentTw}<${tag} ${patchedAttrs.join(' ')}>`,
+              ...glassOverlayJsx.map((l) => `  ${l}`),
+              ...childrenJsx,
+              `${innerIndentTw}</${tag}>`,
+            ].join('\n');
+      return [
+        `${indent}<div className="${shellClasses.join(' ')}" style={{ ${shellStyleParts.join(', ')} }}>`,
+        innerJsx,
+        ...fixedJsx,
+        `${indent}</div>`,
+      ].join('\n');
+    }
+
+    if (glassOverlayJsx.length === 0 && childrenJsx.length === 0) {
       return `${indent}<${tag} ${attrs.join(' ')} />`;
     }
     return [
       `${indent}<${tag} ${attrs.join(' ')}>`,
+      ...glassOverlayJsx,
       ...childrenJsx,
       `${indent}</${tag}>`,
     ].join('\n');
@@ -2726,6 +3465,7 @@ export function generateCodeProject(
     '    <meta charset="UTF-8" />',
     '    <meta name="viewport" content="width=device-width, initial-scale=1.0" />',
     `    <title>${escapeHtml(projectName)}</title>`,
+    ...(googleFontsLink ? [googleFontsLink] : []),
     '  </head>',
     '  <body>',
     '    <div id="root"></div>',

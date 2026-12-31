@@ -23,6 +23,7 @@ import {
   getMotionPreset,
   MOTION_CHANNEL_LABELS,
   MOTION_LAYER_COLOR_TAGS,
+  resolveClipPlaybackRate,
   resolveEffectiveLayerBar,
   trimUnusedChannelTracks,
 } from '../engine';
@@ -134,6 +135,9 @@ const SHORT_CHANNEL_LABELS: Readonly<Record<MotionPropertyChannel, string>> = {
   path: 'Path',
   textReveal: 'Type %',
   letterSpacing: 'Track',
+  trimStart: 'Trim S',
+  trimEnd: 'Trim E',
+  trimOffset: 'Trim O',
 };
 
 /** Default core After Effects properties revealed when expanding a static layer. */
@@ -2098,11 +2102,86 @@ export function EcoMotionDock({
             type="button"
             className="ecomotion-speed-btn"
             aria-label={`Playback speed ${playbackSpeed}x`}
-            title="Click to cycle playback speed (1x / 0.5x / 0.25x / 2x)"
+            title="Click to cycle preview playback speed (1x / 0.5x / 0.25x / 2x)"
             onClick={onCycleSpeed}
           >
             {playbackSpeed}×
           </button>
+
+          {targetNodeId !== null && activeClip !== undefined
+            ? (() => {
+                const clipRate = resolveClipPlaybackRate(activeClip);
+                const rateSteps = [0.5, 1, 1.5, 2] as const;
+                const handleCycleClipRate = () => {
+                  const idx = rateSteps.findIndex((r) => Math.abs(r - clipRate) < 0.05);
+                  const nextRate = rateSteps[(idx + 1) % rateSteps.length] ?? 1;
+                  store.updateMotionSettings(
+                    targetNodeId,
+                    { playbackRate: nextRate },
+                    activeClip.id,
+                  );
+                };
+                const handleAddMarker = () => {
+                  const nextIdx = (activeClip.markers?.length ?? 0) + 1;
+                  store.addMotionMarker(
+                    targetNodeId,
+                    { timeMs: Math.round(playheadMs), label: `M${nextIdx}` },
+                    activeClip.id,
+                  );
+                };
+                const selKfHold = selectedTrackAndKf?.keyframe.hold === true;
+                return (
+                  <>
+                    <button
+                      type="button"
+                      className={`ecomotion-rate-btn${Math.abs(clipRate - 1) > 0.01 ? ' is-active' : ''}`}
+                      data-testid="ecomotion-clip-rate-btn"
+                      aria-label={`Clip rate ${clipRate}x`}
+                      title={`Exported clip speed (${clipRate}×) · Click to cycle 0.5× / 1× / 1.5× / 2×`}
+                      onClick={handleCycleClipRate}
+                    >
+                      Clip {clipRate}×
+                    </button>
+                    <button
+                      type="button"
+                      className="ecomotion-marker-btn"
+                      data-testid="ecomotion-add-marker-btn"
+                      aria-label="Add cue marker"
+                      title={`Add cue marker at ${Math.round(playheadMs)}ms`}
+                      onClick={handleAddMarker}
+                    >
+                      +M
+                    </button>
+                    {selectedTrackAndKf !== null ? (
+                      <button
+                        type="button"
+                        className={`em-hold-btn${selKfHold ? ' is-active' : ''}`}
+                        data-testid="ecomotion-hold-kf-btn"
+                        aria-pressed={selKfHold}
+                        aria-label="Toggle hold keyframe"
+                        title={
+                          selKfHold
+                            ? 'Hold (step) interpolation ON · Click for smooth curve'
+                            : 'Toggle Hold (step) interpolation on selected keyframe'
+                        }
+                        onClick={() =>
+                          store.setMotionKeyframeHold(
+                            targetNodeId,
+                            selectedTrackAndKf.track.id,
+                            selectedTrackAndKf.keyframe.id,
+                            !selKfHold,
+                            activeClip.id,
+                            track,
+                          )
+                        }
+                      >
+                        Hold
+                      </button>
+                    ) : null}
+                  </>
+                );
+              })()
+            : null}
 
           {activeClip !== undefined ? (
             <div className="ecomotion-seg-group" role="group" aria-label="Clip direction">
@@ -2467,6 +2546,43 @@ export function EcoMotionDock({
                     </span>
                   </div>
                 ) : null}
+                {(activeClip.markers ?? []).map((marker) => {
+                  const leftPct = Math.max(0, Math.min(100, (marker.timeMs / rulerMaxMs) * 100));
+                  return (
+                    <div
+                      key={marker.id}
+                      className="ecomotion-ruler-marker"
+                      data-testid="ecomotion-ruler-marker"
+                      style={{ left: `${leftPct}%` }}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        store.removeMotionMarker(targetNodeId, marker.id, activeClip.id);
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="ecomotion-marker-pin"
+                        title={`${marker.label} @ ${Math.round(marker.timeMs)}ms · Click to jump · Right-click to remove`}
+                        onClick={() => onPlayheadChange(marker.timeMs)}
+                      >
+                        <span>{marker.label}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ecomotion-marker-remove"
+                        aria-label={`Remove marker ${marker.label}`}
+                        title="Remove marker"
+                        onClick={() =>
+                          store.removeMotionMarker(targetNodeId, marker.id, activeClip.id)
+                        }
+                      >
+                        ×
+                      </button>
+                    </div>
+                  );
+                })}
                 <div
                   className="ecomotion-playhead-handle"
                   data-testid="ecomotion-playhead-handle"
@@ -3496,13 +3612,13 @@ export function EcoMotionDock({
                                               data-kf-id={kf.id}
                                               className={`ecomotion-kf-diamond${
                                                 isSel ? ' is-selected' : ''
-                                              }${isSpring ? ' is-spring' : ''}${
-                                                isEase ? ' is-eased' : ''
-                                              }`}
+                                              }${kf.hold === true ? ' is-hold' : ''}${
+                                                isSpring ? ' is-spring' : ''
+                                              }${isEase ? ' is-eased' : ''}`}
                                               style={{ left: `${(kf.timeMs / rulerMaxMs) * 100}%` }}
-                                              aria-label={`${group.node.name} ${MOTION_CHANNEL_LABELS[chTrack.channel]} at ${kf.timeMs}ms`}
+                                              aria-label={`${group.node.name} ${MOTION_CHANNEL_LABELS[chTrack.channel]} at ${kf.timeMs}ms${kf.hold === true ? ' (Hold)' : ''}`}
                                               aria-pressed={isSel}
-                                              title={`${MOTION_CHANNEL_LABELS[chTrack.channel]} @ ${kf.timeMs}ms · Drag to retime · Alt+Drag multi-selection to stretch · F9 Easy Ease · Double-click for Graph`}
+                                              title={`${MOTION_CHANNEL_LABELS[chTrack.channel]} @ ${kf.timeMs}ms${kf.hold === true ? ' · Hold (step)' : ''} · Drag to retime · Alt+Drag multi-selection to stretch · F9 Easy Ease · Double-click for Graph`}
                                               onPointerDown={(event) => {
                                                 if (bar.locked) return;
                                                 event.stopPropagation();

@@ -44,6 +44,11 @@ function getNumericSpec(channel: MotionPropertyChannel): NumericChannelSpec | nu
       return { unit: '%', scale: 1, step: 1, min: 0, max: 100 };
     case 'letterSpacing':
       return { unit: 'px', scale: 1, step: 0.5, min: -20, max: 80 };
+    case 'trimStart':
+    case 'trimEnd':
+      return { unit: '%', scale: 1, step: 1, min: 0, max: 100 };
+    case 'trimOffset':
+      return { unit: '°', scale: 1, step: 2 };
     default:
       return null;
   }

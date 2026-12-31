@@ -48,6 +48,7 @@ import {
   type MotionClip,
   type MotionKeyframe,
   type MotionLayerBar,
+  type MotionMarker,
   type MotionTimeline,
   type MotionWorkArea,
 } from '../prototype/motion';
@@ -144,8 +145,9 @@ function optionalString(value: unknown, path: string): void {
   }
 }
 
-function booleanValue(value: unknown, path: string): void {
+function booleanValue(value: unknown, path: string): boolean {
   if (typeof value !== 'boolean') throw new DocumentFormatError(`${path} must be a boolean`);
+  return value;
 }
 
 function finiteNumber(value: unknown, path: string): number {
@@ -1228,11 +1230,20 @@ function validateNode(id: NodeId, value: unknown): SceneNode {
     }
     // Keep the old single-contour fields as an in-memory/editor compatibility
     // mirror while `contours` remains the canonical persisted geometry.
+    const trimStart =
+      item.trimStart !== undefined ? finiteNumber(item.trimStart, `nodes.${id}.trimStart`) : undefined;
+    const trimEnd =
+      item.trimEnd !== undefined ? finiteNumber(item.trimEnd, `nodes.${id}.trimEnd`) : undefined;
+    const trimOffset =
+      item.trimOffset !== undefined ? finiteNumber(item.trimOffset, `nodes.${id}.trimOffset`) : undefined;
     normalizedItem = {
       ...item,
       contours,
       points: first.points,
       closed: first.closed,
+      ...(trimStart !== undefined ? { trimStart: Math.max(0, Math.min(100, trimStart)) } : {}),
+      ...(trimEnd !== undefined ? { trimEnd: Math.max(0, Math.min(100, trimEnd)) } : {}),
+      ...(trimOffset !== undefined ? { trimOffset } : {}),
     };
   }
   if (validatedMotion !== undefined) {
@@ -1385,6 +1396,23 @@ function validateMotionChannelTracksList(
           mass: finiteNumber(sRec.mass, `${kPath}.spring.mass`),
         };
       }
+      let spatialIn: { readonly x: number; readonly y: number } | undefined;
+      if (kRec.spatialIn !== undefined) {
+        const spRec = record(kRec.spatialIn, `${kPath}.spatialIn`);
+        spatialIn = {
+          x: finiteNumber(spRec.x, `${kPath}.spatialIn.x`),
+          y: finiteNumber(spRec.y, `${kPath}.spatialIn.y`),
+        };
+      }
+      let spatialOut: { readonly x: number; readonly y: number } | undefined;
+      if (kRec.spatialOut !== undefined) {
+        const spRec = record(kRec.spatialOut, `${kPath}.spatialOut`);
+        spatialOut = {
+          x: finiteNumber(spRec.x, `${kPath}.spatialOut.x`),
+          y: finiteNumber(spRec.y, `${kPath}.spatialOut.y`),
+        };
+      }
+      const hold = kRec.hold !== undefined ? booleanValue(kRec.hold, `${kPath}.hold`) : undefined;
       return {
         id: kfId,
         timeMs,
@@ -1392,6 +1420,9 @@ function validateMotionChannelTracksList(
         easing,
         ...(bezier !== undefined ? { bezier } : {}),
         ...(spring !== undefined ? { spring } : {}),
+        ...(spatialIn !== undefined ? { spatialIn } : {}),
+        ...(spatialOut !== undefined ? { spatialOut } : {}),
+        ...(hold === true ? { hold: true } : {}),
       };
     });
     return {
@@ -1518,6 +1549,16 @@ function validateMotionLayerBars(
     const solo = b.solo !== undefined ? booleanValue(b.solo, `${path}.${nodeId}.solo`) : undefined;
     const locked =
       b.locked !== undefined ? booleanValue(b.locked, `${path}.${nodeId}.locked`) : undefined;
+    let anchorPoint: { readonly x: number; readonly y: number } | undefined;
+    if (b.anchorPoint !== undefined) {
+      const ap = record(b.anchorPoint, `${path}.${nodeId}.anchorPoint`);
+      anchorPoint = {
+        x: Math.max(-2, Math.min(3, finiteNumber(ap.x, `${path}.${nodeId}.anchorPoint.x`))),
+        y: Math.max(-2, Math.min(3, finiteNumber(ap.y, `${path}.${nodeId}.anchorPoint.y`))),
+      };
+    }
+    const autoOrient =
+      b.autoOrient !== undefined ? booleanValue(b.autoOrient, `${path}.${nodeId}.autoOrient`) : undefined;
     out[nodeId] = {
       inMs,
       outMs,
@@ -1525,6 +1566,8 @@ function validateMotionLayerBars(
       ...(hidden !== undefined ? { hidden } : {}),
       ...(solo !== undefined ? { solo } : {}),
       ...(locked !== undefined ? { locked } : {}),
+      ...(anchorPoint !== undefined ? { anchorPoint } : {}),
+      ...(autoOrient !== undefined ? { autoOrient } : {}),
     };
   }
   return out;
@@ -1585,6 +1628,32 @@ function validateMotionClip(value: unknown, path: string): MotionClip {
     rec.workArea !== undefined
       ? validateMotionWorkArea(rec.workArea, `${path}.workArea`)
       : undefined;
+  let markers: readonly MotionMarker[] | undefined;
+  if (rec.markers !== undefined) {
+    if (!Array.isArray(rec.markers)) {
+      throw new DocumentFormatError(`${path}.markers must be an array`);
+    }
+    markers = rec.markers
+      .map((entry, idx) => {
+        const mRec = record(entry, `${path}.markers[${idx}]`);
+        const mId = stringValue(mRec.id, `${path}.markers[${idx}].id`);
+        const mTimeMs = Math.max(0, Math.round(finiteNumber(mRec.timeMs, `${path}.markers[${idx}].timeMs`)));
+        const mLabel = stringValue(mRec.label, `${path}.markers[${idx}].label`);
+        const mColor =
+          mRec.color !== undefined ? stringValue(mRec.color, `${path}.markers[${idx}].color`) : undefined;
+        return {
+          id: mId,
+          timeMs: mTimeMs,
+          label: mLabel,
+          ...(mColor !== undefined ? { color: mColor } : {}),
+        };
+      })
+      .sort((a, b) => a.timeMs - b.timeMs);
+  }
+  const playbackRate =
+    rec.playbackRate !== undefined
+      ? Math.max(0.1, Math.min(5, finiteNumber(rec.playbackRate, `${path}.playbackRate`)))
+      : undefined;
   return {
     id,
     name,
@@ -1601,6 +1670,8 @@ function validateMotionClip(value: unknown, path: string): MotionClip {
     ...(hitTargetNodeId !== undefined ? { hitTargetNodeId } : {}),
     ...(layerBars !== undefined ? { layerBars } : {}),
     ...(workArea !== undefined ? { workArea } : {}),
+    ...(markers !== undefined && markers.length > 0 ? { markers } : {}),
+    ...(playbackRate !== undefined ? { playbackRate } : {}),
   };
 }
 

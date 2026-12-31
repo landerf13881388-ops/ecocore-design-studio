@@ -3,7 +3,7 @@ import type { Rect } from '../math/rect';
 import type { CornerRadii, PathContour, PathPoint, Stroke } from '../scene/node';
 import { lineCapToCanvas, sortedGradientStops, stopCss } from '../scene/paint';
 import type { Vec2 } from '../math/vec2';
-import { pathSegments } from '../scene/path';
+import { computeContoursLength, pathSegments, resolveTrimDashPattern } from '../scene/path';
 import type { Camera, ViewportSize } from '../viewport/camera';
 import { cameraMatrix, visibleWorldRect, worldToScreen } from '../viewport/camera';
 import type { DrawCommand, ResolvedEffects, ResolvedFill, TextCommand } from './drawlist';
@@ -2879,12 +2879,33 @@ export function paintDrawList(
           }
           if (pathFillInk && hasDropShadow(command.effects)) clearShadow(ctx);
           if (command.stroke !== null && command.stroke.width > 0) {
-            ctx.globalAlpha = command.opacity * dim;
-            ctx.strokeStyle = command.stroke.color;
-            ctx.lineWidth = command.stroke.width;
-            ctx.lineJoin = 'round';
-            ctx.lineCap = 'round';
-            ctx.stroke(contoursPath2D);
+            const hasTrim =
+              command.trimStart !== undefined ||
+              command.trimEnd !== undefined ||
+              command.trimOffset !== undefined;
+            const trim = hasTrim
+              ? resolveTrimDashPattern(
+                  computeContoursLength(command.contours),
+                  command.trimStart ?? 0,
+                  command.trimEnd ?? 100,
+                  command.trimOffset ?? 0,
+                )
+              : null;
+            if (trim === null || trim.mode !== 'empty') {
+              ctx.globalAlpha = command.opacity * dim;
+              ctx.strokeStyle = command.stroke.color;
+              ctx.lineWidth = command.stroke.width;
+              ctx.lineJoin = 'round';
+              ctx.lineCap = 'round';
+              if (trim !== null && trim.mode === 'trimmed' && typeof ctx.setLineDash === 'function') {
+                ctx.setLineDash([trim.dashArray[0], trim.dashArray[1]]);
+                ctx.lineDashOffset = trim.dashOffset;
+              }
+              ctx.stroke(contoursPath2D);
+              if (trim !== null && trim.mode === 'trimmed' && typeof ctx.setLineDash === 'function') {
+                ctx.setLineDash([]);
+              }
+            }
           }
         } else {
           ctx.beginPath();
@@ -2896,12 +2917,33 @@ export function paintDrawList(
           }
           if (pathFillInk && hasDropShadow(command.effects)) clearShadow(ctx);
           if (command.stroke !== null && command.stroke.width > 0) {
-            ctx.globalAlpha = command.opacity * dim;
-            ctx.strokeStyle = command.stroke.color;
-            ctx.lineWidth = command.stroke.width;
-            ctx.lineJoin = 'round';
-            ctx.lineCap = 'round';
-            ctx.stroke();
+            const hasTrim =
+              command.trimStart !== undefined ||
+              command.trimEnd !== undefined ||
+              command.trimOffset !== undefined;
+            const trim = hasTrim
+              ? resolveTrimDashPattern(
+                  computeContoursLength(command.contours),
+                  command.trimStart ?? 0,
+                  command.trimEnd ?? 100,
+                  command.trimOffset ?? 0,
+                )
+              : null;
+            if (trim === null || trim.mode !== 'empty') {
+              ctx.globalAlpha = command.opacity * dim;
+              ctx.strokeStyle = command.stroke.color;
+              ctx.lineWidth = command.stroke.width;
+              ctx.lineJoin = 'round';
+              ctx.lineCap = 'round';
+              if (trim !== null && trim.mode === 'trimmed' && typeof ctx.setLineDash === 'function') {
+                ctx.setLineDash([trim.dashArray[0], trim.dashArray[1]]);
+                ctx.lineDashOffset = trim.dashOffset;
+              }
+              ctx.stroke();
+              if (trim !== null && trim.mode === 'trimmed' && typeof ctx.setLineDash === 'function') {
+                ctx.setLineDash([]);
+              }
+            }
           }
         }
         ctx.restore();

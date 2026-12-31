@@ -5590,7 +5590,7 @@ export class DocumentStore {
   /** Updates trigger, playback mode, name, durationMs, or optional hitTargetNodeId on a clip. */
   updateMotionSettings(
     nodeId: NodeId,
-    patch: Partial<Pick<MotionClip, 'trigger' | 'mode' | 'name' | 'durationMs'>> & {
+    patch: Partial<Pick<MotionClip, 'trigger' | 'mode' | 'name' | 'durationMs' | 'playbackRate'>> & {
       readonly scaleKeyframes?: boolean;
       readonly hitTargetNodeId?: NodeId | null;
       readonly track?: MotionTrackKind;
@@ -5700,12 +5700,18 @@ export class DocumentStore {
               ? patch.hitTargetNodeId
               : prevHitTarget;
 
+        const nextPlaybackRate =
+          patch.playbackRate !== undefined
+            ? Math.max(0.1, Math.min(5, Number.isFinite(patch.playbackRate) ? patch.playbackRate : 1))
+            : clipWithoutHit.playbackRate;
+
         let updated: MotionClip = {
           ...clipWithoutHit,
           name: nextName,
           trigger: nextTrigger,
           mode: nextMode,
           ...(resolvedHitTarget !== undefined ? { hitTargetNodeId: resolvedHitTarget } : {}),
+          ...(nextPlaybackRate !== undefined ? { playbackRate: nextPlaybackRate } : {}),
         };
 
         if (patch.durationMs !== undefined) {
@@ -5965,6 +5971,9 @@ export class DocumentStore {
         keyframes: cloneKfList(source.keyframes),
         ...(source.reverseKeyframes !== undefined
           ? { reverseKeyframes: cloneKfList(source.reverseKeyframes) }
+          : {}),
+        ...(source.markers !== undefined && source.markers.length > 0
+          ? { markers: source.markers.map((m) => ({ ...m, id: createId('mkr') })) }
           : {}),
       };
       this.update(
@@ -6457,6 +6466,9 @@ export class DocumentStore {
       readonly easing?: PrototypeEasing;
       readonly bezier?: readonly [number, number, number, number];
       readonly spring?: MotionSpringConfig;
+      readonly spatialIn?: { readonly x: number; readonly y: number };
+      readonly spatialOut?: { readonly x: number; readonly y: number };
+      readonly hold?: boolean;
     },
     clipId?: string,
     track: MotionTrackKind = 'forward',
@@ -6498,6 +6510,9 @@ export class DocumentStore {
         ...(params.easing !== undefined ? { easing: params.easing } : {}),
         ...(params.bezier !== undefined ? { bezier: params.bezier } : {}),
         ...(params.spring !== undefined ? { spring: params.spring } : {}),
+        ...(params.spatialIn !== undefined ? { spatialIn: params.spatialIn } : {}),
+        ...(params.spatialOut !== undefined ? { spatialOut: params.spatialOut } : {}),
+        ...(params.hold !== undefined ? { hold: params.hold } : {}),
       });
       const nextClips = clips.map((entry) => {
         if (entry.id !== clip.id) return entry;
@@ -6511,6 +6526,146 @@ export class DocumentStore {
         'Set Channel Keyframe',
       );
       return keyframeId;
+    });
+  }
+
+  /** Toggles Hold (step) interpolation on a single Property-Channel keyframe. */
+  setMotionKeyframeHold(
+    rootId: NodeId,
+    trackId: string,
+    keyframeId: string,
+    hold: boolean,
+    clipId?: string,
+    track: MotionTrackKind = 'forward',
+  ): void {
+    this.transact(hold ? 'Enable Hold Keyframe' : 'Disable Hold Keyframe', () => {
+      const rootNode = this.doc.nodes[rootId];
+      const timeline = rootNode?.motion;
+      if (rootNode === undefined || timeline === undefined) return;
+      const clips = getMotionClips(timeline);
+      const clip = getMotionClip(timeline, clipId);
+      const list = track === 'reverse' ? (clip.reverseChannelTracks ?? []) : (clip.channelTracks ?? []);
+      const nextTracks = list.map((tr) => {
+        if (tr.id !== trackId) return tr;
+        return {
+          ...tr,
+          keyframes: tr.keyframes.map((kf) => {
+            if (kf.id !== keyframeId) return kf;
+            if (hold) return { ...kf, hold: true };
+            const { hold: _removed, ...rest } = kf;
+            return rest;
+          }),
+        };
+      });
+      const nextClips = clips.map((entry) => {
+        if (entry.id !== clip.id) return entry;
+        return track === 'reverse'
+          ? { ...entry, reverseChannelTracks: nextTracks }
+          : { ...entry, channelTracks: nextTracks };
+      });
+      this.update(
+        rootId,
+        { motion: normalizeMotionTimeline(nextClips) } as NodePatch,
+        hold ? 'Enable Hold Keyframe' : 'Disable Hold Keyframe',
+      );
+    });
+  }
+
+  /** Adds a named cue marker pinned to a timestamp on a clip ruler. */
+  addMotionMarker(
+    rootId: NodeId,
+    marker: { readonly timeMs: number; readonly label: string; readonly color?: string },
+    clipId?: string,
+  ): string | null {
+    return this.transact('Add Motion Marker', () => {
+      const rootNode = this.doc.nodes[rootId];
+      if (rootNode === undefined) return null;
+      const timeline = rootNode.motion ?? createDefaultMotionTimeline(this.doc.nodes, rootId);
+      const clips = getMotionClips(timeline);
+      const clip = getMotionClip(timeline, clipId);
+      const id = createId('mkr');
+      const nextMarker = {
+        id,
+        timeMs: Math.max(0, Math.round(marker.timeMs)),
+        label: marker.label.trim() || 'Marker',
+        ...(marker.color !== undefined ? { color: marker.color } : {}),
+      };
+      const nextMarkers = [...(clip.markers ?? []), nextMarker].sort((a, b) => a.timeMs - b.timeMs);
+      const nextClips = clips.map((entry) =>
+        entry.id === clip.id ? { ...entry, markers: nextMarkers } : entry,
+      );
+      this.update(
+        rootId,
+        { motion: normalizeMotionTimeline(nextClips) } as NodePatch,
+        'Add Motion Marker',
+      );
+      return id;
+    });
+  }
+
+  /** Updates a marker's timestamp, label, or color. */
+  updateMotionMarker(
+    rootId: NodeId,
+    markerId: string,
+    patch: { readonly timeMs?: number; readonly label?: string; readonly color?: string },
+    clipId?: string,
+  ): void {
+    this.transact('Update Motion Marker', () => {
+      const rootNode = this.doc.nodes[rootId];
+      const timeline = rootNode?.motion;
+      if (rootNode === undefined || timeline === undefined) return;
+      const clips = getMotionClips(timeline);
+      const clip = getMotionClip(timeline, clipId);
+      const existing = clip.markers ?? [];
+      if (!existing.some((m) => m.id === markerId)) return;
+      const nextMarkers = existing
+        .map((m) => {
+          if (m.id !== markerId) return m;
+          const label = patch.label !== undefined ? patch.label.trim() || m.label : m.label;
+          const timeMs =
+            patch.timeMs !== undefined ? Math.max(0, Math.round(patch.timeMs)) : m.timeMs;
+          const color = patch.color !== undefined ? patch.color : m.color;
+          return {
+            id: m.id,
+            timeMs,
+            label,
+            ...(color !== undefined ? { color } : {}),
+          };
+        })
+        .sort((a, b) => a.timeMs - b.timeMs);
+      const nextClips = clips.map((entry) =>
+        entry.id === clip.id ? { ...entry, markers: nextMarkers } : entry,
+      );
+      this.update(
+        rootId,
+        { motion: normalizeMotionTimeline(nextClips) } as NodePatch,
+        'Update Motion Marker',
+      );
+    });
+  }
+
+  /** Removes a cue marker from a clip ruler. */
+  removeMotionMarker(rootId: NodeId, markerId: string, clipId?: string): void {
+    this.transact('Delete Motion Marker', () => {
+      const rootNode = this.doc.nodes[rootId];
+      const timeline = rootNode?.motion;
+      if (rootNode === undefined || timeline === undefined) return;
+      const clips = getMotionClips(timeline);
+      const clip = getMotionClip(timeline, clipId);
+      const nextMarkers = (clip.markers ?? []).filter((m) => m.id !== markerId);
+      const nextClips = clips.map((entry) => {
+        if (entry.id !== clip.id) return entry;
+        if (nextMarkers.length === 0) {
+          const { markers: _removed, ...rest } = entry;
+          return rest;
+        }
+        return { ...entry, markers: nextMarkers };
+      });
+      this.update(
+        rootId,
+        { motion: normalizeMotionTimeline(nextClips) } as NodePatch,
+        'Delete Motion Marker',
+      );
     });
   }
 
@@ -7151,6 +7306,18 @@ export class DocumentStore {
           : current.locked
             ? { locked: true }
             : {}),
+        ...(patch.anchorPoint !== undefined
+          ? { anchorPoint: patch.anchorPoint }
+          : current.anchorPoint !== undefined
+            ? { anchorPoint: current.anchorPoint }
+            : {}),
+        ...(patch.autoOrient !== undefined
+          ? patch.autoOrient
+            ? { autoOrient: true }
+            : {}
+          : current.autoOrient
+            ? { autoOrient: true }
+            : {}),
       };
       const nextLayerBars: Record<NodeId, MotionLayerBar> = {
         ...(clip.layerBars ?? {}),
@@ -7405,17 +7572,22 @@ export class DocumentStore {
           if (kf.timeMs > prev) latestExistingByNode.set(tr.nodeId, kf.timeMs);
         }
       }
+      const revClipDurMs = track === 'reverse' ? clipDurationMs(clip, 'reverse') : 0;
       for (const diff of diffs) {
         const latestForNode = latestExistingByNode.get(diff.nodeId) ?? -1;
+        const seedReturnTimeMs =
+          timeMs > 0 && latestForNode > timeMs + 5
+            ? latestForNode
+            : track === 'reverse' && timeMs <= 0
+              ? Math.max(50, latestForNode > 5 ? latestForNode : revClipDurMs)
+              : undefined;
         workingTracks = upsertChannelKeyframeInTracks(workingTracks, {
           nodeId: diff.nodeId,
           channel: diff.channel,
           timeMs,
           value: diff.afterValue,
           seedBaseValue: diff.beforeValue,
-          ...(timeMs > 0 && latestForNode > timeMs + 5
-            ? { seedReturnTimeMs: latestForNode }
-            : {}),
+          ...(seedReturnTimeMs !== undefined ? { seedReturnTimeMs } : {}),
         }).tracks;
       }
       const nextClips = clips.map((entry) => {

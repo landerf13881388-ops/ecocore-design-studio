@@ -10,9 +10,11 @@ import type { FrameHotspotRect, PrototypeEasing } from './prototype';
 import { buildHotspotGeometry, evaluateEasing, interpolateSceneNode } from './prototype';
 import type { MotionChannelTrack } from './channelMotion';
 import {
+  applyPivotRotationCompensation,
   channelTracksDurationMs,
   evaluateChannelTracksAtTime,
   remapChannelTracksIds,
+  sampleSpatialPositionAndTangent,
 } from './channelMotion';
 import type { MotionPresetBlock } from './motionPresets';
 import {
@@ -83,12 +85,33 @@ export interface MotionLayerBar {
   readonly hidden?: boolean | undefined;
   readonly solo?: boolean | undefined;
   readonly locked?: boolean | undefined;
+  /** Optional normalized rotation pivot point (`0..1`, default center `{ x: 0.5, y: 0.5 }`). */
+  readonly anchorPoint?: { readonly x: number; readonly y: number } | undefined;
+  /** When true, rotates the layer automatically along its motion trajectory tangent. */
+  readonly autoOrient?: boolean | undefined;
 }
 
 /** Playable loop bracket inside a clip (`B` = start, `N` = end, After Effects Work Area). */
 export interface MotionWorkArea {
   readonly startMs: number;
   readonly endMs: number;
+}
+
+/** Named cue marker pinned to a timestamp on a clip ruler (exports to Lottie & GSAP labels). */
+export interface MotionMarker {
+  readonly id: string;
+  readonly timeMs: number;
+  readonly label: string;
+  readonly color?: string | undefined;
+}
+
+/** Resolves a safe clamped playback speed multiplier (`0.1..5`, default `1`). */
+export function resolveClipPlaybackRate(
+  clip: Pick<MotionClip, 'playbackRate'>,
+): number {
+  const raw = clip.playbackRate;
+  if (raw === undefined || !Number.isFinite(raw)) return 1;
+  return Math.max(0.1, Math.min(5, raw));
 }
 
 /**
@@ -141,6 +164,10 @@ export interface MotionClip {
    * set via `B` / `N` shortcuts or dragging ruler work-area handles.
    */
   readonly workArea?: MotionWorkArea | undefined;
+  /** Phase 3: Named ruler cue markers exported cleanly to Lottie `markers` and GSAP labels. */
+  readonly markers?: readonly MotionMarker[] | undefined;
+  /** Phase 3: Non-destructive playback speed multiplier (`0.1..5`, default `1`). */
+  readonly playbackRate?: number | undefined;
 }
 
 /**
@@ -428,6 +455,8 @@ export function resolveEffectiveLayerBar(
   readonly solo: boolean;
   readonly locked: boolean;
   readonly hasExplicitBar: boolean;
+  readonly anchorPoint?: { readonly x: number; readonly y: number } | undefined;
+  readonly autoOrient: boolean;
 } {
   const raw = clip.layerBars?.[nodeId];
   const fallbackOut = Math.max(50, Math.round(clipDurMs));
@@ -440,6 +469,7 @@ export function resolveEffectiveLayerBar(
       solo: false,
       locked: false,
       hasExplicitBar: false,
+      autoOrient: false,
     };
   }
   const inMs = Math.max(0, Math.round(raw.inMs));
@@ -452,6 +482,8 @@ export function resolveEffectiveLayerBar(
     solo: raw.solo === true,
     locked: raw.locked === true,
     hasExplicitBar: true,
+    ...(raw.anchorPoint !== undefined ? { anchorPoint: raw.anchorPoint } : {}),
+    autoOrient: raw.autoOrient === true,
   };
 }
 
@@ -602,12 +634,30 @@ export function evaluateMotionClipAtTime(
   const chTracks = getClipChannelTracks(clip, track);
   const pBlocks = getClipPresetBlocks(clip, track);
   if (chTracks !== undefined || pBlocks !== undefined) {
+    let relativeRootOrigin: { x?: number; y?: number } | undefined;
+    if (track === 'reverse' && chTracks !== undefined && chTracks.length > 0) {
+      const fwdTracks = clip.channelTracks ?? [];
+      for (const tr of fwdTracks) {
+        if (tr.muted === true || tr.nodeId !== rootId || tr.keyframes.length === 0) continue;
+        if (tr.channel !== 'x' && tr.channel !== 'y') continue;
+        let earliest = tr.keyframes[0]!;
+        for (let i = 1; i < tr.keyframes.length; i++) {
+          if (tr.keyframes[i]!.timeMs < earliest.timeMs) earliest = tr.keyframes[i]!;
+        }
+        if (typeof earliest.value === 'number') {
+          if (relativeRootOrigin === undefined) relativeRootOrigin = {};
+          relativeRootOrigin[tr.channel] = earliest.value;
+        }
+      }
+    }
     let working =
       chTracks !== undefined && chTracks.length > 0
         ? evaluateChannelTracksAtTime(sceneNodes, rootId, chTracks, timeMs, {
             ignoreEasing: options.ignoreEasing === true,
             additiveTransformOverlay: options.additiveTransformOverlay === true,
             anchorToDesign: options.anchorToDesign === true,
+            relativeRootOrigin,
+            isReverseTrack: track === 'reverse',
           })
         : sceneNodes;
     if (pBlocks !== undefined && pBlocks.length > 0) {
@@ -618,6 +668,62 @@ export function evaluateMotionClipAtTime(
         timeMs,
         options.ignoreEasing === true,
       );
+    }
+    // Apply Auto-Orient along motion path tangent AND custom Anchor Point pivot compensation.
+    if (clip.layerBars !== undefined) {
+      let postMutated = false;
+      let nextWorking: Record<NodeId, SceneNode> | null = null;
+      for (const [barNodeId, bar] of Object.entries(clip.layerBars)) {
+        if (bar.autoOrient !== true && bar.anchorPoint === undefined) continue;
+        const currNode = working[barNodeId];
+        if (currNode === undefined) continue;
+        let updatedNode = currNode;
+        if (bar.autoOrient === true) {
+          const xTr = chTracks?.find((t) => t.nodeId === barNodeId && t.channel === 'x' && t.muted !== true);
+          const yTr = chTracks?.find((t) => t.nodeId === barNodeId && t.channel === 'y' && t.muted !== true);
+          let dx = 0;
+          let dy = 0;
+          const sp = sampleSpatialPositionAndTangent(
+            xTr,
+            yTr,
+            timeMs,
+            sceneNodes[barNodeId]?.position.x ?? currNode.position.x,
+            sceneNodes[barNodeId]?.position.y ?? currNode.position.y,
+            options.ignoreEasing === true,
+          );
+          if (sp !== null && Math.hypot(sp.dx, sp.dy) > 1e-3) {
+            dx = sp.dx;
+            dy = sp.dy;
+          } else if (pBlocks !== undefined && pBlocks.length > 0) {
+            const dur = Math.max(50, clipDurationMs(clip, track));
+            const dt = 2;
+            const tA = Math.max(0, timeMs - dt);
+            const tB = Math.min(dur, timeMs + dt);
+            if (tB > tA) {
+              const pA = evaluatePresetBlocksAtTime(sceneNodes, pBlocks, clip.trigger, tA, options.ignoreEasing === true)[barNodeId];
+              const pB = evaluatePresetBlocksAtTime(sceneNodes, pBlocks, clip.trigger, tB, options.ignoreEasing === true)[barNodeId];
+              if (pA !== undefined && pB !== undefined) {
+                dx = pB.position.x - pA.position.x;
+                dy = pB.position.y - pA.position.y;
+              }
+            }
+          }
+          if (Math.hypot(dx, dy) > 1e-3) {
+            updatedNode = { ...updatedNode, rotation: updatedNode.rotation + Math.atan2(dy, dx) };
+          }
+        }
+        if (bar.anchorPoint !== undefined) {
+          updatedNode = applyPivotRotationCompensation(updatedNode, bar.anchorPoint);
+        }
+        if (updatedNode !== currNode) {
+          if (nextWorking === null) nextWorking = { ...working };
+          nextWorking[barNodeId] = updatedNode;
+          postMutated = true;
+        }
+      }
+      if (postMutated && nextWorking !== null) {
+        working = nextWorking;
+      }
     }
     return applyLayerBarsVisibility(working, rootId, clip, timeMs, {
       respectSolo: options.respectSolo !== false,
@@ -1073,6 +1179,14 @@ function usesLayeredChannelClips(timeline: MotionTimeline): boolean {
   return clips.some((c) => clipUsesChannelTracks(c));
 }
 
+function hasCustomReverseTrack(clip: MotionClip): boolean {
+  return (
+    (clip.reverseChannelTracks !== undefined && clip.reverseChannelTracks.length > 0) ||
+    (clip.reversePresetBlocks !== undefined && clip.reversePresetBlocks.length > 0) ||
+    (clip.reverseKeyframes !== undefined && clip.reverseKeyframes.length >= 2)
+  );
+}
+
 function buildClipToggleState(
   clip: MotionClip,
   prev: MotionClipRuntimeState | undefined,
@@ -1080,9 +1194,7 @@ function buildClipToggleState(
   nowMs: number,
 ): MotionClipRuntimeState {
   const fwdDur = Math.max(1, clipDurationMs(clip, 'forward'));
-  const hasCustomReverse =
-    (clip.reverseChannelTracks !== undefined && clip.reverseChannelTracks.length > 0) ||
-    (clip.reverseKeyframes !== undefined && clip.reverseKeyframes.length >= 2);
+  const hasCustomReverse = hasCustomReverseTrack(clip);
   const revDur = hasCustomReverse ? Math.max(1, clipDurationMs(clip, 'reverse')) : fwdDur;
 
   if (hasCustomReverse) {
@@ -1197,9 +1309,7 @@ export function triggerMotionRuntime(
     }
 
     const fwdDur = Math.max(1, clipDurationMs(clip, 'forward'));
-    const hasCustomReverse =
-      (clip.reverseChannelTracks !== undefined && clip.reverseChannelTracks.length > 0) ||
-      (clip.reverseKeyframes !== undefined && clip.reverseKeyframes.length >= 2);
+    const hasCustomReverse = hasCustomReverseTrack(clip);
     const revDur = hasCustomReverse ? Math.max(1, clipDurationMs(clip, 'reverse')) : fwdDur;
     const sameClip = activeClipId === clip.id;
     const nextToggleMap = { ...toggleMap, [clip.id]: nextOn };
@@ -1482,7 +1592,7 @@ function advanceSingleClipState(
 ): MotionClipRuntimeState {
   if (!state.playing) return state;
   const dur = clipDurationMs(clip, state.track);
-  const dt = Math.max(0, Math.min(100, nowMs - state.lastTickMs));
+  const dt = Math.max(0, Math.min(100, nowMs - state.lastTickMs)) * resolveClipPlaybackRate(clip);
   if (dur <= 0) {
     return { ...state, currentMs: 0, playing: false, lastTickMs: nowMs };
   }

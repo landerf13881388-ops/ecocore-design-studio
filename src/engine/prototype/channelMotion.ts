@@ -37,7 +37,10 @@ export type MotionPropertyChannel =
   | 'backgroundBlur'
   | 'path'
   | 'textReveal'
-  | 'letterSpacing';
+  | 'letterSpacing'
+  | 'trimStart'
+  | 'trimEnd'
+  | 'trimOffset';
 
 export const MOTION_PROPERTY_CHANNELS: readonly MotionPropertyChannel[] = [
   'x',
@@ -56,6 +59,9 @@ export const MOTION_PROPERTY_CHANNELS: readonly MotionPropertyChannel[] = [
   'path',
   'textReveal',
   'letterSpacing',
+  'trimStart',
+  'trimEnd',
+  'trimOffset',
 ];
 
 export const MOTION_CHANNEL_LABELS: Readonly<Record<MotionPropertyChannel, string>> = {
@@ -75,6 +81,9 @@ export const MOTION_CHANNEL_LABELS: Readonly<Record<MotionPropertyChannel, strin
   path: 'Vector Path',
   textReveal: 'Auto-Type Reveal',
   letterSpacing: 'Letter Spacing',
+  trimStart: 'Trim Start',
+  trimEnd: 'Trim End',
+  trimOffset: 'Trim Offset',
 };
 
 export interface MotionSpringConfig {
@@ -127,6 +136,12 @@ export interface MotionChannelKeyframe {
   readonly bezier?: readonly [number, number, number, number] | undefined;
   /** Optional spring physics parameters edited in Graph Editor. */
   readonly spring?: MotionSpringConfig | undefined;
+  /** Optional incoming spatial cubic-bezier tangent offset (px relative to keyframe X/Y). */
+  readonly spatialIn?: { readonly x: number; readonly y: number } | undefined;
+  /** Optional outgoing spatial cubic-bezier tangent offset (px relative to keyframe X/Y). */
+  readonly spatialOut?: { readonly x: number; readonly y: number } | undefined;
+  /** When true, holds this keyframe's value constant until the next keyframe (step interpolation). */
+  readonly hold?: boolean | undefined;
 }
 
 /** One animated property channel belonging to a single layer inside a clip. */
@@ -514,6 +529,18 @@ export function extractChannelValue(
       if (node.type !== 'text') return null;
       return node.letterSpacing;
     }
+    case 'trimStart': {
+      if (node.type !== 'path') return null;
+      return node.trimStart ?? 0;
+    }
+    case 'trimEnd': {
+      if (node.type !== 'path') return null;
+      return node.trimEnd ?? 100;
+    }
+    case 'trimOffset': {
+      if (node.type !== 'path') return null;
+      return node.trimOffset ?? 0;
+    }
   }
 }
 
@@ -662,6 +689,18 @@ export function applyChannelValue(
       if (node.type !== 'text' || typeof value !== 'number') return node;
       return { ...node, letterSpacing: value } as TextNode;
     }
+    case 'trimStart': {
+      if (node.type !== 'path' || typeof value !== 'number') return node;
+      return { ...node, trimStart: Math.max(0, Math.min(100, value)) } as PathNode;
+    }
+    case 'trimEnd': {
+      if (node.type !== 'path' || typeof value !== 'number') return node;
+      return { ...node, trimEnd: Math.max(0, Math.min(100, value)) } as PathNode;
+    }
+    case 'trimOffset': {
+      if (node.type !== 'path' || typeof value !== 'number') return node;
+      return { ...node, trimOffset: Number.isFinite(value) ? value : 0 } as PathNode;
+    }
   }
 }
 
@@ -673,9 +712,13 @@ export function interpolateChannelValues(
   easedT: number,
 ): MotionChannelValue {
   if (typeof from === 'number' && typeof to === 'number') {
+    if (channel === 'textReveal' || channel === 'trimStart' || channel === 'trimEnd') {
+      const f = Math.max(0, Math.min(100, from));
+      const t = Math.max(0, Math.min(100, to));
+      return Math.max(0, Math.min(100, f + (t - f) * easedT));
+    }
     const v = from + (to - from) * easedT;
     if (channel === 'opacity') return Math.max(0, Math.min(1, v));
-    if (channel === 'textReveal') return Math.max(0, Math.min(100, v));
     if (
       channel === 'width' ||
       channel === 'height' ||
@@ -783,6 +826,9 @@ export function sampleChannelTrackAtTime(
     if (timeMs >= a.timeMs && timeMs <= b.timeMs) {
       const span = b.timeMs - a.timeMs;
       if (span <= 0) return cloneChannelValue(b.value);
+      if (a.hold === true && timeMs < b.timeMs) {
+        return cloneChannelValue(a.value);
+      }
       const rawT = (timeMs - a.timeMs) / span;
       const easedT = ignoreEasing ? rawT : evaluateChannelKeyframeCurve(b, rawT, span);
       return interpolateChannelValues(track.channel, a.value, b.value, easedT);
@@ -825,6 +871,13 @@ export function evaluateChannelTracksAtTime(
      * causes a jarring snap/reset glitch!
      */
     readonly anchorToDesign?: boolean;
+    /**
+     * Explicit origin values for `rootId`'s `x`/`y` when evaluating a `reverse` (Return) track
+     * so root delta offsets against the Forward resting start instead of the Return start pose.
+     */
+    readonly relativeRootOrigin?: Readonly<Partial<Record<'x' | 'y', number>>> | undefined;
+    /** When true, falls back to the track's final keyframe (destination back to rest) for root `x`/`y`. */
+    readonly isReverseTrack?: boolean;
   } = {},
 ): NodeMap {
   if (tracks.length === 0) return sceneNodes;
@@ -833,12 +886,61 @@ export function evaluateChannelTracksAtTime(
   const relativeRoot = options.relativeRootPosition !== false;
   const additiveOverlay = options.additiveTransformOverlay === true;
   const anchorToDesign = options.anchorToDesign === true;
+  const relativeRootOrigin = options.relativeRootOrigin;
+  const isReverseTrack = options.isReverseTrack === true;
+
+  // Pre-compute curved Spatial Bezier positions when a layer carries non-zero spatialIn/spatialOut handles.
+  const tracksByNode = new Map<NodeId, MotionChannelTrack[]>();
+  for (const tr of tracks) {
+    if (tr.muted === true || tr.keyframes.length === 0) continue;
+    const list = tracksByNode.get(tr.nodeId) ?? [];
+    list.push(tr);
+    tracksByNode.set(tr.nodeId, list);
+  }
+  const spatialPosByNode = new Map<NodeId, { readonly x: number; readonly y: number; readonly originX: number; readonly originY: number }>();
+  for (const [nid, nodeTracks] of tracksByNode.entries()) {
+    const current = result[nid];
+    if (current === undefined) continue;
+    const xTr = nodeTracks.find((t) => t.channel === 'x');
+    const yTr = nodeTracks.find((t) => t.channel === 'y');
+    if (xTr === undefined && yTr === undefined) continue;
+    if (!trackHasSpatialHandles(xTr, yTr)) continue;
+    const sp = sampleSpatialPositionAndTangent(
+      xTr,
+      yTr,
+      timeMs,
+      current.position.x,
+      current.position.y,
+      options.ignoreEasing === true,
+    );
+    if (sp !== null && sp.hasCurve) {
+      const xSorted = xTr !== undefined ? sortChannelKeyframes(xTr.keyframes) : [];
+      const ySorted = yTr !== undefined ? sortChannelKeyframes(yTr.keyframes) : [];
+      const originX =
+        relativeRootOrigin?.x ??
+        (isReverseTrack ? xSorted[xSorted.length - 1]?.value : xSorted[0]?.value);
+      const originY =
+        relativeRootOrigin?.y ??
+        (isReverseTrack ? ySorted[ySorted.length - 1]?.value : ySorted[0]?.value);
+      spatialPosByNode.set(nid, {
+        x: sp.x,
+        y: sp.y,
+        originX: typeof originX === 'number' ? originX : current.position.x,
+        originY: typeof originY === 'number' ? originY : current.position.y,
+      });
+    }
+  }
 
   for (const track of tracks) {
     if (track.muted === true || track.keyframes.length === 0) continue;
     const current = result[track.nodeId];
     if (current === undefined) continue;
-    const sampled = sampleChannelTrackAtTime(track, timeMs, options.ignoreEasing === true);
+    const spOverride =
+      (track.channel === 'x' || track.channel === 'y') ? spatialPosByNode.get(track.nodeId) : undefined;
+    const sampled =
+      spOverride !== undefined
+        ? (track.channel === 'x' ? spOverride.x : spOverride.y)
+        : sampleChannelTrackAtTime(track, timeMs, options.ignoreEasing === true);
     if (sampled === null) continue;
 
     let appliedValue: MotionChannelValue = sampled;
@@ -875,10 +977,15 @@ export function evaluateChannelTracksAtTime(
       (track.channel === 'x' || track.channel === 'y') &&
       typeof sampled === 'number'
     ) {
-      const firstVal = sortChannelKeyframes(track.keyframes)[0]?.value;
-      if (typeof firstVal === 'number') {
+      const sorted = sortChannelKeyframes(track.keyframes);
+      const explicitOrigin = relativeRootOrigin?.[track.channel];
+      const fallbackOrigin = isReverseTrack
+        ? sorted[sorted.length - 1]?.value
+        : sorted[0]?.value;
+      const originVal = typeof explicitOrigin === 'number' ? explicitOrigin : fallbackOrigin;
+      if (typeof originVal === 'number') {
         const baseCoord = track.channel === 'x' ? current.position.x : current.position.y;
-        appliedValue = baseCoord + (sampled - firstVal);
+        appliedValue = baseCoord + (sampled - originVal);
       }
     } else if (anchorToDesign && isTransformNumeric) {
       const sorted = sortChannelKeyframes(track.keyframes);
@@ -1024,6 +1131,15 @@ export function patchFieldsToMotionChannels(
       case 'closed':
         out.add('path');
         break;
+      case 'trimStart':
+        out.add('trimStart');
+        break;
+      case 'trimEnd':
+        out.add('trimEnd');
+        break;
+      case 'trimOffset':
+        out.add('trimOffset');
+        break;
       default:
         break;
     }
@@ -1057,6 +1173,8 @@ export function computeAutoKeyChannelPlan(params: {
   readonly playheadMs: number;
   readonly autoKeyArmed: boolean;
   readonly animatedChannels: ReadonlySet<MotionPropertyChannel>;
+  /** Active timeline track (`forward` vs `reverse`). Return edits MUST always restore resting Design even at 0ms. */
+  readonly track?: 'forward' | 'reverse' | undefined;
 }): AutoKeyChannelPlan {
   const {
     prevNode,
@@ -1067,9 +1185,12 @@ export function computeAutoKeyChannelPlan(params: {
     playheadMs,
     autoKeyArmed,
     animatedChannels,
+    track = 'forward',
   } = params;
 
-  const evalNode = playheadMs > 0 && prevRenderNode !== undefined ? prevRenderNode : prevNode;
+  const isReverse = track === 'reverse';
+  const evalNode =
+    (playheadMs > 0 || isReverse) && prevRenderNode !== undefined ? prevRenderNode : prevNode;
   const channelsToKey: ChannelDiffEntry[] = [];
   const channelsToRestore: MotionPropertyChannel[] = [];
 
@@ -1086,7 +1207,7 @@ export function computeAutoKeyChannelPlan(params: {
       const differsFromBase = !channelValuesEqual(baseVal, nextVal);
       const isAlreadyAnimated = animatedChannels.has(ch);
 
-      if (playheadMs <= 0) {
+      if (playheadMs <= 0 && !isReverse) {
         if (changedFromEval && (isAlreadyAnimated || autoKeyArmed)) {
           channelsToKey.push({
             nodeId: nextNode.id,
@@ -1103,6 +1224,9 @@ export function computeAutoKeyChannelPlan(params: {
             beforeValue: cloneChannelValue(baseVal),
             afterValue: cloneChannelValue(nextVal),
           });
+          channelsToRestore.push(ch);
+        } else if (isReverse && differsFromBase) {
+          // Unarmed drag on Return track must never silently mutate resting artboard coordinates.
           channelsToRestore.push(ch);
         }
       } else if (differsFromBase && isAlreadyAnimated) {
@@ -1151,12 +1275,14 @@ export function computeAutoKeyChannelPlan(params: {
 
   for (const d of nodeDiffs) {
     const isAlreadyAnimated = animatedChannels.has(d.channel);
-    if (playheadMs <= 0) {
+    if (playheadMs <= 0 && !isReverse) {
       if (isAlreadyAnimated || autoKeyArmed) {
         channelsToKey.push(d);
       }
     } else if (isAlreadyAnimated || autoKeyArmed) {
       channelsToKey.push(d);
+      channelsToRestore.push(d.channel);
+    } else if (isReverse) {
       channelsToRestore.push(d.channel);
     }
   }
@@ -1280,6 +1406,9 @@ export function upsertChannelKeyframe(
     readonly easing?: PrototypeEasing;
     readonly bezier?: readonly [number, number, number, number];
     readonly spring?: MotionSpringConfig;
+    readonly spatialIn?: { readonly x: number; readonly y: number };
+    readonly spatialOut?: { readonly x: number; readonly y: number };
+    readonly hold?: boolean;
     readonly seedBaseValue?: MotionChannelValue;
     /** Optional return-anchor timestamp (> timeMs) to preserve an already-authored end pose. */
     readonly seedReturnTimeMs?: number;
@@ -1308,6 +1437,9 @@ export function upsertChannelKeyframe(
       easing: params.easing ?? 'ease-out',
       ...(params.bezier !== undefined ? { bezier: params.bezier } : {}),
       ...(params.spring !== undefined ? { spring: params.spring } : {}),
+      ...(params.spatialIn !== undefined ? { spatialIn: params.spatialIn } : {}),
+      ...(params.spatialOut !== undefined ? { spatialOut: params.spatialOut } : {}),
+      ...(params.hold === true ? { hold: true } : {}),
     });
     if (
       timeMs > 0 &&
@@ -1315,6 +1447,21 @@ export function upsertChannelKeyframe(
       params.seedReturnTimeMs !== undefined &&
       params.seedReturnTimeMs > timeMs + 5
     ) {
+      nextKfs.push({
+        id: createId('ckf'),
+        timeMs: Math.round(params.seedReturnTimeMs),
+        value: cloneChannelValue(params.seedBaseValue),
+        easing: 'ease-out',
+      });
+    } else if (
+      timeMs === 0 &&
+      params.seedBaseValue !== undefined &&
+      params.seedReturnTimeMs !== undefined &&
+      params.seedReturnTimeMs > 5 &&
+      !channelValuesEqual(params.value, params.seedBaseValue)
+    ) {
+      // Authoring a brand-new Return (reverse) channel track at 0ms automatically seeds its
+      // resting destination keyframe at `seedReturnTimeMs` so the layer never stays trapped!
       nextKfs.push({
         id: createId('ckf'),
         timeMs: Math.round(params.seedReturnTimeMs),
@@ -1348,6 +1495,13 @@ export function upsertChannelKeyframe(
               ...(params.easing !== undefined ? { easing: params.easing } : {}),
               ...(params.bezier !== undefined ? { bezier: params.bezier } : {}),
               ...(params.spring !== undefined ? { spring: params.spring } : {}),
+              ...(params.spatialIn !== undefined ? { spatialIn: params.spatialIn } : {}),
+              ...(params.spatialOut !== undefined ? { spatialOut: params.spatialOut } : {}),
+              ...(params.hold !== undefined
+                ? params.hold
+                  ? { hold: true }
+                  : { hold: undefined }
+                : {}),
             },
       ),
     );
@@ -1362,12 +1516,220 @@ export function upsertChannelKeyframe(
         easing: params.easing ?? 'ease-out',
         ...(params.bezier !== undefined ? { bezier: params.bezier } : {}),
         ...(params.spring !== undefined ? { spring: params.spring } : {}),
+        ...(params.spatialIn !== undefined ? { spatialIn: params.spatialIn } : {}),
+        ...(params.spatialOut !== undefined ? { spatialOut: params.spatialOut } : {}),
+        ...(params.hold === true ? { hold: true } : {}),
       },
     ]);
   }
 
   const updated = tracks.map((t, i) => (i === existingIdx ? { ...t, keyframes: nextKfs } : t));
   return { tracks: updated, keyframeId };
+}
+
+// ------------------------------------------------------------------ Spatial Bezier & Pivot Helpers
+
+function isNonZeroVec(v: { readonly x: number; readonly y: number } | undefined): boolean {
+  return v !== undefined && (Math.abs(v.x) > 0.01 || Math.abs(v.y) > 0.01);
+}
+
+/** Returns true when either `xTrack` or `yTrack` carries a non-zero spatial Bezier handle. */
+export function trackHasSpatialHandles(
+  xTrack: MotionChannelTrack | undefined,
+  yTrack: MotionChannelTrack | undefined,
+): boolean {
+  const check = (tr: MotionChannelTrack | undefined) =>
+    tr !== undefined && tr.keyframes.some((k) => isNonZeroVec(k.spatialIn) || isNonZeroVec(k.spatialOut));
+  return check(xTrack) || check(yTrack);
+}
+
+/** Resolves the spatial in/out handle offsets stored at `timeMs` (checking `xTrack` first, then `yTrack`). */
+export function getSpatialTangentsAtTime(
+  xTrack: MotionChannelTrack | undefined,
+  yTrack: MotionChannelTrack | undefined,
+  timeMs: number,
+): {
+  readonly spatialIn?: { readonly x: number; readonly y: number } | undefined;
+  readonly spatialOut?: { readonly x: number; readonly y: number } | undefined;
+} {
+  const xKf = xTrack?.keyframes.find((k) => Math.abs(k.timeMs - timeMs) <= 2);
+  const yKf = yTrack?.keyframes.find((k) => Math.abs(k.timeMs - timeMs) <= 2);
+  return {
+    spatialIn: xKf?.spatialIn ?? yKf?.spatialIn,
+    spatialOut: xKf?.spatialOut ?? yKf?.spatialOut,
+  };
+}
+
+/**
+ * Evaluates a cubic spatial Bézier segment `B(u)` and its exact analytical tangent `B'(u)`
+ * between `p0` and `p3` using relative handle offsets `outTan` (from `p0`) and `inTan` (from `p3`).
+ */
+export function evaluateSpatialBezierSegment(
+  p0: { readonly x: number; readonly y: number },
+  p3: { readonly x: number; readonly y: number },
+  outTan: { readonly x: number; readonly y: number } | undefined,
+  inTan: { readonly x: number; readonly y: number } | undefined,
+  u: number,
+): { readonly x: number; readonly y: number; readonly dx: number; readonly dy: number } {
+  const t = Number.isFinite(u) ? u : 0;
+  const om = 1 - t;
+  const p1x = p0.x + (outTan?.x ?? 0);
+  const p1y = p0.y + (outTan?.y ?? 0);
+  const p2x = p3.x + (inTan?.x ?? 0);
+  const p2y = p3.y + (inTan?.y ?? 0);
+
+  const x =
+    om * om * om * p0.x +
+    3 * om * om * t * p1x +
+    3 * om * t * t * p2x +
+    t * t * t * p3.x;
+  const y =
+    om * om * om * p0.y +
+    3 * om * om * t * p1y +
+    3 * om * t * t * p2y +
+    t * t * t * p3.y;
+
+  const dx =
+    3 * om * om * (p1x - p0.x) +
+    6 * om * t * (p2x - p1x) +
+    3 * t * t * (p3.x - p2x);
+  const dy =
+    3 * om * om * (p1y - p0.y) +
+    6 * om * t * (p2y - p1y) +
+    3 * t * t * (p3.y - p2y);
+
+  return { x, y, dx, dy };
+}
+
+/**
+ * Samples a layer's combined `(x, y)` position AND exact trajectory tangent `(dx, dy)` at `timeMs`.
+ * Automatically honors spatial Bézier handles (`spatialIn` / `spatialOut`) when present.
+ */
+export function sampleSpatialPositionAndTangent(
+  xTrack: MotionChannelTrack | undefined,
+  yTrack: MotionChannelTrack | undefined,
+  timeMs: number,
+  fallbackX: number,
+  fallbackY: number,
+  ignoreEasing = false,
+): {
+  readonly x: number;
+  readonly y: number;
+  readonly dx: number;
+  readonly dy: number;
+  readonly hasCurve: boolean;
+} | null {
+  if (xTrack === undefined && yTrack === undefined) return null;
+  const stopSet = new Set<number>();
+  xTrack?.keyframes.forEach((k) => stopSet.add(k.timeMs));
+  yTrack?.keyframes.forEach((k) => stopSet.add(k.timeMs));
+  const stops = [...stopSet].sort((a, b) => a - b);
+  if (stops.length === 0) return null;
+
+  const sampleLinearAxis = (tr: MotionChannelTrack | undefined, ms: number, fb: number): number => {
+    if (tr === undefined) return fb;
+    const v = sampleChannelTrackAtTime(tr, ms, ignoreEasing);
+    return typeof v === 'number' && Number.isFinite(v) ? v : fb;
+  };
+
+  if (stops.length === 1) {
+    const t0 = stops[0]!;
+    return {
+      x: sampleLinearAxis(xTrack, t0, fallbackX),
+      y: sampleLinearAxis(yTrack, t0, fallbackY),
+      dx: 0,
+      dy: 0,
+      hasCurve: false,
+    };
+  }
+
+  const firstMs = stops[0]!;
+  const lastMs = stops[stops.length - 1]!;
+  let segIdx = 0;
+  if (timeMs <= firstMs) {
+    segIdx = 0;
+  } else if (timeMs >= lastMs) {
+    segIdx = stops.length - 2;
+  } else {
+    for (let i = 0; i < stops.length - 1; i++) {
+      if (timeMs >= stops[i]! && timeMs <= stops[i + 1]!) {
+        segIdx = i;
+        break;
+      }
+    }
+  }
+
+  const t0 = stops[segIdx]!;
+  const t1 = stops[segIdx + 1]!;
+  const p0 = { x: sampleLinearAxis(xTrack, t0, fallbackX), y: sampleLinearAxis(yTrack, t0, fallbackY) };
+  const p3 = { x: sampleLinearAxis(xTrack, t1, fallbackX), y: sampleLinearAxis(yTrack, t1, fallbackY) };
+  const startKfX = xTrack?.keyframes.find((k) => Math.abs(k.timeMs - t0) <= 2);
+  const startKfY = yTrack?.keyframes.find((k) => Math.abs(k.timeMs - t0) <= 2);
+  if ((startKfX?.hold === true || startKfY?.hold === true) && timeMs < t1) {
+    return {
+      x: p0.x,
+      y: p0.y,
+      dx: 0,
+      dy: 0,
+      hasCurve: false,
+    };
+  }
+  const tan0 = getSpatialTangentsAtTime(xTrack, yTrack, t0);
+  const tan1 = getSpatialTangentsAtTime(xTrack, yTrack, t1);
+  const hasCurve = isNonZeroVec(tan0.spatialOut) || isNonZeroVec(tan1.spatialIn);
+
+  const span = Math.max(1e-6, t1 - t0);
+  const rawT = Math.max(0, Math.min(1, (timeMs - t0) / span));
+  const endKf =
+    xTrack?.keyframes.find((k) => Math.abs(k.timeMs - t1) <= 2) ??
+    yTrack?.keyframes.find((k) => Math.abs(k.timeMs - t1) <= 2);
+  const easedU =
+    ignoreEasing || endKf === undefined
+      ? rawT
+      : evaluateChannelKeyframeCurve(endKf, rawT, span);
+
+  if (!hasCurve) {
+    return {
+      x: sampleLinearAxis(xTrack, timeMs, fallbackX),
+      y: sampleLinearAxis(yTrack, timeMs, fallbackY),
+      dx: p3.x - p0.x,
+      dy: p3.y - p0.y,
+      hasCurve: false,
+    };
+  }
+
+  const res = evaluateSpatialBezierSegment(p0, p3, tan0.spatialOut, tan1.spatialIn, easedU);
+  return { ...res, hasCurve: true };
+}
+
+/**
+ * Compensates `node.position` so rotating `node` by `node.rotation` pivots EXACTLY around
+ * normalized `anchorPoint` (`0..1`, where `{ x: 0.5, y: 0.5 }` is the box center used by `localMatrix`).
+ */
+export function applyPivotRotationCompensation(
+  node: SceneNode,
+  anchorPoint: { readonly x: number; readonly y: number } | undefined,
+): SceneNode {
+  if (anchorPoint === undefined) return node;
+  const ax = Number.isFinite(anchorPoint.x) ? anchorPoint.x : 0.5;
+  const ay = Number.isFinite(anchorPoint.y) ? anchorPoint.y : 0.5;
+  if (Math.abs(ax - 0.5) < 1e-4 && Math.abs(ay - 0.5) < 1e-4) return node;
+  const theta = node.rotation;
+  if (!Number.isFinite(theta) || Math.abs(theta) < 1e-6) return node;
+
+  const ox = (ax - 0.5) * node.size.width;
+  const oy = (ay - 0.5) * node.size.height;
+  const cos = Math.cos(theta);
+  const sin = Math.sin(theta);
+  const rotOx = ox * cos - oy * sin;
+  const rotOy = ox * sin + oy * cos;
+  return {
+    ...node,
+    position: {
+      x: node.position.x + (ox - rotOx),
+      y: node.position.y + (oy - rotOy),
+    },
+  };
 }
 
 /** Removes a single keyframe from a channel track (drops the track if 0 keyframes remain). */
