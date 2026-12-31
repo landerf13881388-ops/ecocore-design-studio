@@ -229,4 +229,227 @@ describe('directCloud EcoBot desktop client', () => {
     expect(testRes.ok).toBe(true);
     expect(testRes.message).toContain('gemini-2.5-flash');
   });
+
+  it('recovers from a mid-thinking stream stall by timing out, resetting partial output, and retrying', async () => {
+    let callCount = 0;
+    let firstStreamCancelled = false;
+    const enc = new TextEncoder();
+
+    const transport: DirectHttpTransport = {
+      request: vi.fn(),
+      stream: vi.fn(async () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return {
+            status: 200,
+            ok: true,
+            headers: { 'content-type': 'text/event-stream' },
+            body: new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(
+                  enc.encode(
+                    'data: {"choices":[{"delta":{"reasoning_content":"The nodeId frame564 is not accepted..."}}]}\n\n',
+                  ),
+                );
+                // Then silently hang forever (simulating VPN/OpenRouter mid-stream stall).
+              },
+              cancel() {
+                firstStreamCancelled = true;
+              },
+            }),
+          };
+        }
+        return {
+          status: 200,
+          ok: true,
+          headers: { 'content-type': 'text/event-stream' },
+          body: makeSseStream([
+            'data: {"choices":[{"delta":{"content":"Recovered cleanly!"}}]}\n\n',
+            'data: [DONE]\n\n',
+          ]),
+        };
+      }),
+    };
+
+    const events = await collectEvents(
+      runDirectCloudEcoBotTurn({
+        request: baseRequest({ provider: 'openrouter', model: 'anthropic/claude-sonnet-4.5' }),
+        apiKey: 'sk-or-test',
+        transport,
+        streamIdleTimeoutMs: 50,
+        firstTokenTimeoutMs: 250,
+        maxStepDurationMs: 2000,
+        progressHeartbeatMs: 0,
+        retry: { maxRetries: 2, baseDelayMs: 10, maxDelayMs: 25 },
+      }),
+    );
+
+    expect(callCount).toBe(2);
+    expect(firstStreamCancelled).toBe(true);
+    expect(events.some((ev) => ev.type === 'retry-reset')).toBe(true);
+    expect(
+      events.some(
+        (ev) => ev.type === 'thinking' && (ev.text ?? '').includes('Reconnecting to OpenRouter (1/2)'),
+      ),
+    ).toBe(true);
+    expect(events.at(-1)).toEqual({ type: 'done', fullText: 'Recovered cleanly!' });
+  });
+
+  it('does not let SSE keepalive comments keep a stalled stream alive forever', async () => {
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    const enc = new TextEncoder();
+
+    const transport: DirectHttpTransport = {
+      request: vi.fn(),
+      stream: vi.fn(async () => ({
+        status: 200,
+        ok: true,
+        headers: { 'content-type': 'text/event-stream' },
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            pingTimer = setInterval(() => {
+              try {
+                controller.enqueue(enc.encode(': OPENROUTER PROCESSING\n\n'));
+              } catch {
+                if (pingTimer !== null) clearInterval(pingTimer);
+              }
+            }, 15);
+          },
+          cancel() {
+            if (pingTimer !== null) clearInterval(pingTimer);
+          },
+        }),
+      })),
+    };
+
+    try {
+      const startedAt = Date.now();
+      const events = await collectEvents(
+        runDirectCloudEcoBotTurn({
+          request: baseRequest({ provider: 'openrouter', model: 'openai/gpt-4.1' }),
+          apiKey: 'sk-or-test',
+          transport,
+          firstTokenTimeoutMs: 70,
+          streamIdleTimeoutMs: 70,
+          maxStepDurationMs: 1000,
+          progressHeartbeatMs: 0,
+          retry: { maxRetries: 0, baseDelayMs: 10, maxDelayMs: 10 },
+        }),
+      );
+      const elapsed = Date.now() - startedAt;
+
+      expect(elapsed).toBeLessThan(400);
+      expect(events.at(-1)).toMatchObject({ type: 'error', code: 'STREAM_TIMEOUT' });
+    } finally {
+      if (pingTimer !== null) clearInterval(pingTimer);
+    }
+  });
+
+  it('retries transient network throws and 503 responses, and reports clear message on exhaustion', async () => {
+    let attempt = 0;
+    const recoveringTransport: DirectHttpTransport = {
+      request: vi.fn(),
+      stream: vi.fn(async () => {
+        attempt += 1;
+        if (attempt === 1) throw new Error('Network request failed: connection reset');
+        if (attempt === 2) {
+          return {
+            status: 503,
+            ok: false,
+            headers: { 'content-type': 'application/json' },
+            body: makeSseStream([JSON.stringify({ error: { message: 'Service Unavailable' } })]),
+          };
+        }
+        return {
+          status: 200,
+          ok: true,
+          headers: { 'content-type': 'text/event-stream' },
+          body: makeSseStream(['data: {"choices":[{"delta":{"content":"Back online"}}]}\n\n', 'data: [DONE]\n\n']),
+        };
+      }),
+    };
+
+    const recoveredEvents = await collectEvents(
+      runDirectCloudEcoBotTurn({
+        request: baseRequest({ provider: 'openrouter', model: 'openai/gpt-4.1' }),
+        apiKey: 'sk-or-test',
+        transport: recoveringTransport,
+        retry: { maxRetries: 3, baseDelayMs: 5, maxDelayMs: 20 },
+      }),
+    );
+    expect(attempt).toBe(3);
+    expect(recoveredEvents.at(-1)).toEqual({ type: 'done', fullText: 'Back online' });
+
+    // Exhaustion case
+    let failCount = 0;
+    const failingTransport: DirectHttpTransport = {
+      request: vi.fn(),
+      stream: vi.fn(async () => {
+        failCount += 1;
+        throw new Error('Failed to fetch');
+      }),
+    };
+    const failedEvents = await collectEvents(
+      runDirectCloudEcoBotTurn({
+        request: baseRequest({ provider: 'openrouter', model: 'openai/gpt-4.1' }),
+        apiKey: 'sk-or-test',
+        transport: failingTransport,
+        retry: { maxRetries: 2, baseDelayMs: 5, maxDelayMs: 10 },
+      }),
+    );
+    expect(failCount).toBe(3);
+    const last = failedEvents.at(-1);
+    expect(last?.type).toBe('error');
+    if (last?.type === 'error') {
+      expect(last.message).toMatch(/after 3 attempts/i);
+      expect(last.message).toMatch(/internet\/VPN/i);
+      expect(last.message).toMatch(/saved/i);
+    }
+  });
+
+  it('does not retry non-transient 401 errors and aborts instantly during backoff sleep', async () => {
+    let authCalls = 0;
+    const authFailTransport: DirectHttpTransport = {
+      request: vi.fn(),
+      stream: vi.fn(async () => {
+        authCalls += 1;
+        return {
+          status: 401,
+          ok: false,
+          headers: { 'content-type': 'application/json' },
+          body: makeSseStream([JSON.stringify({ error: { message: 'Invalid API key' } })]),
+        };
+      }),
+    };
+    const authEvents = await collectEvents(
+      runDirectCloudEcoBotTurn({
+        request: baseRequest({ provider: 'openrouter', model: 'openai/gpt-4.1' }),
+        apiKey: 'bad-key',
+        transport: authFailTransport,
+        retry: { maxRetries: 3, baseDelayMs: 5, maxDelayMs: 20 },
+      }),
+    );
+    expect(authCalls).toBe(1);
+    expect(authEvents).toEqual([{ type: 'error', message: 'Invalid API key', code: '401' }]);
+
+    // Instant cancel during long retry backoff
+    const controller = new AbortController();
+    const slowBackoffTransport: DirectHttpTransport = {
+      request: vi.fn(),
+      stream: vi.fn(async () => {
+        throw new Error('Failed to fetch');
+      }),
+    };
+    const startedAt = Date.now();
+    setTimeout(() => controller.abort(), 30);
+    await collectEvents(
+      runDirectCloudEcoBotTurn({
+        request: baseRequest({ provider: 'openrouter', model: 'openai/gpt-4.1', signal: controller.signal }),
+        apiKey: 'sk-or-test',
+        transport: slowBackoffTransport,
+        retry: { maxRetries: 4, baseDelayMs: 15_000, maxDelayMs: 30_000 },
+      }),
+    );
+    expect(Date.now() - startedAt).toBeLessThan(500);
+  });
 });

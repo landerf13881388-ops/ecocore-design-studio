@@ -72,11 +72,9 @@ export async function nativeHttpStream(
   let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
 
   const abortNativeStream = () => {
-    if (abortSent) return;
+    if (abortSent || requestId === null) return;
     abortSent = true;
-    if (requestId !== null) {
-      void invoke('native_http_stream_abort', { requestId }).catch(() => {});
-    }
+    void invoke('native_http_stream_abort', { requestId }).catch(() => {});
   };
 
   let resolveHeaders!: (meta: {
@@ -195,9 +193,11 @@ export async function nativeHttpStream(
       },
       onEvent: channel,
     });
-    if (signal?.aborted) {
+    if (signal?.aborted || closed) {
       abortNativeStream();
-      throw new DOMException('The operation was aborted.', 'AbortError');
+      if (signal?.aborted) {
+        throw new DOMException('The operation was aborted.', 'AbortError');
+      }
     }
   } catch (err) {
     cleanupSignal();

@@ -402,6 +402,7 @@ export type EcoBotModelStreamEvent =
   | { readonly type: 'text-delta'; readonly delta: string }
   | { readonly type: 'tool-calls'; readonly calls: readonly EcoBotToolCall[]; readonly rawProviderContent?: unknown }
   | { readonly type: 'done'; readonly fullText: string; readonly rawProviderContent?: unknown }
+  | { readonly type: 'retry-reset' }
   | { readonly type: 'error'; readonly message: string; readonly code?: string };
 
 export interface EcoBotModelProvider {

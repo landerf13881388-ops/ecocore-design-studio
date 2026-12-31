@@ -150,13 +150,15 @@ const ABORTED_KEPT_PLACEHOLDER_TEXT = 'Stopped by user — completed edits were 
 
 function isThinkingHeartbeatStatus(text: string): boolean {
   const trimmed = text.trim();
-  if (trimmed.length === 0 || trimmed.length > 80 || trimmed.includes('\n')) return false;
+  if (trimmed.length === 0 || trimmed.length > 110 || trimmed.includes('\n')) return false;
   return (
     /^Reasoning\b.*…(?:\s*\(\d+s\))?$/i.test(trimmed) ||
     /^Thinking\b.*…(?:\s*\(\d+s\))?$/i.test(trimmed) ||
     /^Analyzing prompt\b.*…(?:\s*\(\d+s\))?$/i.test(trimmed) ||
     /^Waiting for\b.*…(?:\s*\(\d+s\))?$/i.test(trimmed) ||
     /^Connecting to\b.*…(?:\s*\(\d+s\))?$/i.test(trimmed) ||
+    /^Reconnecting to\b.*…$/i.test(trimmed) ||
+    /^Retrying\b.*…$/i.test(trimmed) ||
     /^Reviewed workspace\b.*…$/i.test(trimmed) ||
     /^Planning\b.*…$/i.test(trimmed)
   );
@@ -1042,6 +1044,13 @@ export class EcoBotOrchestrator {
           nextStepStatus ?? `Connecting to ${formatProviderDisplayName(liveConfig.provider)}…`;
         this.stateStore.setMood('thinking', stepConnectingLabel, displayPrompt);
 
+        const stepBaseAccumulatedText = accumulatedText;
+        const stepBaseAccumulatedThinking = accumulatedThinking;
+        const stepBaseThinkingDurationMs = thinkingDurationMs;
+        const stepBaseRoundThinkingDurationMs = roundThinkingDurationMs;
+        const stepBaseThinkingStartedAt: number | null = thinkingStartedAt;
+        const stepBaseSegments = currentSegments;
+
         let stepText = '';
         let stepToolCalls: readonly EcoBotToolCall[] = [];
         let rawProviderContent: unknown;
@@ -1207,6 +1216,27 @@ export class EcoBotOrchestrator {
               if (event.rawProviderContent !== undefined) {
                 rawProviderContent = event.rawProviderContent;
               }
+            } else if (event.type === 'retry-reset') {
+              // Discard incomplete partial thinking/text from a dropped attempt while
+              // preserving every earlier committed step and tool activity intact.
+              stepText = '';
+              stepToolCalls = [];
+              rawProviderContent = undefined;
+              announcedWriting = false;
+              accumulatedText = stepBaseAccumulatedText;
+              accumulatedThinking = stepBaseAccumulatedThinking;
+              thinkingDurationMs = stepBaseThinkingDurationMs;
+              roundThinkingDurationMs = stepBaseRoundThinkingDurationMs;
+              thinkingStartedAt = stepBaseThinkingStartedAt;
+              currentSegments = stepBaseSegments;
+              this.stateStore.updateMessage(assistantMsgId, (prev) => ({
+                ...prev,
+                text: accumulatedText,
+                ...(accumulatedThinking.trim().length > 0
+                  ? { thinkingText: accumulatedThinking, thinkingDurationMs }
+                  : { thinkingText: '', thinkingDurationMs: 0 }),
+                segments: currentSegments,
+              }));
             } else if (event.type === 'error') {
               stepError =
                 typeof event.message === 'string' && event.message.trim().length > 0

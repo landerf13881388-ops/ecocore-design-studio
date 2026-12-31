@@ -12,7 +12,19 @@ import {
 import {
   getRegisteredDirectHttpTransport,
   type DirectHttpTransport,
+  type NativeHttpRequestPayload,
 } from './nativeHttp';
+import {
+  computeRetryDelayMs,
+  formatExhaustedRetryMessage,
+  formatRetryProviderName,
+  formatRetryStatusMessage,
+  isTimeoutEcoBotError,
+  isTransientEcoBotError,
+  resolveRetryOptions,
+  sleepWithAbort,
+  type EcoBotRetryOptions,
+} from './retry';
 import type {
   EcoBotJsonSchema,
   EcoBotModelHistoryItem,
@@ -26,6 +38,29 @@ import type {
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const ANTHROPIC_API_BASE = 'https://api.anthropic.com/v1';
 const ANTHROPIC_VERSION = '2023-06-01';
+
+const DEFAULT_CLOUD_FIRST_TOKEN_TIMEOUT_MS = 150_000;
+const DEFAULT_CLOUD_STREAM_IDLE_TIMEOUT_MS = 60_000;
+const DEFAULT_CLOUD_MAX_STEP_DURATION_MS = 480_000;
+const DEFAULT_CLOUD_HEARTBEAT_MS = 5_000;
+
+interface ResolvedCloudWatchdogOptions {
+  readonly firstTokenTimeoutMs: number;
+  readonly streamIdleTimeoutMs: number;
+  readonly maxStepDurationMs: number;
+  readonly progressHeartbeatMs: number;
+}
+
+class DirectCloudStreamTimeoutError extends Error {
+  readonly code = 'STREAM_TIMEOUT';
+  readonly midStream: boolean;
+
+  constructor(message: string, midStream: boolean) {
+    super(message);
+    this.name = 'DirectCloudStreamTimeoutError';
+    this.midStream = midStream;
+  }
+}
 
 const OPENAI_PROVIDER_BASE_URLS: Readonly<Partial<Record<EcoBotProviderId, string>>> = {
   openai: 'https://api.openai.com/v1',
@@ -333,22 +368,105 @@ function convertHistoryToAnthropicMessages(
   return messages;
 }
 
+async function openStreamWithTimeout(
+  transport: DirectHttpTransport,
+  payload: NativeHttpRequestPayload,
+  signal: AbortSignal,
+  timeoutMs: number,
+  providerLabel: string,
+): Promise<Awaited<ReturnType<DirectHttpTransport['stream']>>> {
+  if (signal.aborted) {
+    throw new DOMException('The operation was aborted.', 'AbortError');
+  }
+  const attemptController = new AbortController();
+  let timedOut = false;
+  let resolveAbort: (() => void) | null = null;
+  const onParentAbort = () => {
+    attemptController.abort();
+    resolveAbort?.();
+  };
+  signal.addEventListener('abort', onParentAbort, { once: true });
+
+  const abortPromise = new Promise<never>((_, reject) => {
+    resolveAbort = () => reject(new DOMException('The operation was aborted.', 'AbortError'));
+  });
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      attemptController.abort();
+      reject(
+        new DirectCloudStreamTimeoutError(
+          `${providerLabel} took too long to respond (timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s).`,
+          false,
+        ),
+      );
+    }, timeoutMs);
+  });
+
+  const streamPromise = transport.stream(payload, attemptController.signal);
+  void streamPromise.catch(() => {});
+
+  try {
+    return await Promise.race([streamPromise, abortPromise, timeoutPromise]);
+  } catch (err) {
+    if (timedOut) {
+      throw new DirectCloudStreamTimeoutError(
+        `${providerLabel} took too long to respond (timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s).`,
+        false,
+      );
+    }
+    throw err;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    signal.removeEventListener('abort', onParentAbort);
+  }
+}
+
+type SseWatchdogItem =
+  | { readonly kind: 'event'; readonly event?: string; readonly data: string }
+  | { readonly kind: 'heartbeat'; readonly elapsedSec: number };
+
 async function* iterateSseJsonEvents(
   body: ReadableStream<Uint8Array>,
   signal: AbortSignal,
-): AsyncIterable<{ readonly event?: string; readonly data: string }> {
+  watchdog: ResolvedCloudWatchdogOptions,
+  turnStartedAt: number,
+  providerLabel: string,
+): AsyncIterable<SseWatchdogItem> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   let currentEvent: string | undefined;
   let dataLines: string[] = [];
+  let abortedEarly = false;
+  let receivedFirstEvent = false;
+  let lastMeaningfulEventAt = turnStartedAt;
+  let pendingRead: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
 
-  const flushBlock = () => {
+  let resolveAbort: (() => void) | null = null;
+  const abortPromise = new Promise<'aborted'>((resolve) => {
+    if (signal.aborted) {
+      resolve('aborted');
+      return;
+    }
+    resolveAbort = () => resolve('aborted');
+  });
+  const onAbort = () => {
+    abortedEarly = true;
+    resolveAbort?.();
+    // Never await reader.cancel() — in WebView2/Chromium an active read can block cancel() forever.
+    void reader.cancel().catch(() => {});
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+
+  const flushBlock = (): SseWatchdogItem | null => {
     if (dataLines.length === 0) {
       currentEvent = undefined;
       return null;
     }
-    const item = {
+    const item: SseWatchdogItem = {
+      kind: 'event',
       ...(currentEvent !== undefined ? { event: currentEvent } : {}),
       data: dataLines.join('\n'),
     };
@@ -359,8 +477,81 @@ async function* iterateSseJsonEvents(
 
   try {
     while (true) {
-      if (signal.aborted) return;
-      const { value, done } = await reader.read();
+      if (signal.aborted || abortedEarly) {
+        abortedEarly = true;
+        void reader.cancel().catch(() => {});
+        return;
+      }
+
+      const now = Date.now();
+      const activeIdleBudget = receivedFirstEvent
+        ? watchdog.streamIdleTimeoutMs
+        : watchdog.firstTokenTimeoutMs;
+      const remainingIdle = receivedFirstEvent
+        ? activeIdleBudget - (now - lastMeaningfulEventAt)
+        : activeIdleBudget - (now - turnStartedAt);
+      const remainingTotal = watchdog.maxStepDurationMs - (now - turnStartedAt);
+      const remainingBudget = Math.min(remainingIdle, remainingTotal);
+
+      if (remainingBudget <= 0) {
+        abortedEarly = true;
+        void reader.cancel().catch(() => {});
+        throw new DirectCloudStreamTimeoutError(
+          receivedFirstEvent
+            ? `${providerLabel} stream stalled mid-response (no data for ${Math.max(1, Math.round(watchdog.streamIdleTimeoutMs / 1000))}s).`
+            : `${providerLabel} timed out before sending a response (${Math.max(1, Math.round(activeIdleBudget / 1000))}s).`,
+          receivedFirstEvent,
+        );
+      }
+
+      if (pendingRead === null) {
+        pendingRead = reader.read();
+        void pendingRead.catch(() => {});
+      }
+
+      const waitMs = !receivedFirstEvent && watchdog.progressHeartbeatMs > 0
+        ? Math.min(remainingBudget, watchdog.progressHeartbeatMs)
+        : remainingBudget;
+      const isHeartbeatTick =
+        !receivedFirstEvent &&
+        watchdog.progressHeartbeatMs > 0 &&
+        waitMs < remainingBudget;
+
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const timerPromise = new Promise<'tick' | 'timeout'>((resolve) => {
+        timer = setTimeout(() => resolve(isHeartbeatTick ? 'tick' : 'timeout'), waitMs);
+      });
+
+      let raced: ReadableStreamReadResult<Uint8Array> | 'aborted' | 'tick' | 'timeout';
+      try {
+        raced = await Promise.race([pendingRead, abortPromise, timerPromise]);
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
+
+      if (raced === 'aborted' || signal.aborted || abortedEarly) {
+        abortedEarly = true;
+        void reader.cancel().catch(() => {});
+        return;
+      }
+      if (raced === 'tick') {
+        const elapsedSec = Math.max(1, Math.round((Date.now() - turnStartedAt) / 1000));
+        yield { kind: 'heartbeat', elapsedSec };
+        continue;
+      }
+      if (raced === 'timeout') {
+        abortedEarly = true;
+        void reader.cancel().catch(() => {});
+        throw new DirectCloudStreamTimeoutError(
+          receivedFirstEvent
+            ? `${providerLabel} stream stalled mid-response (no data for ${Math.max(1, Math.round(watchdog.streamIdleTimeoutMs / 1000))}s).`
+            : `${providerLabel} timed out before sending a response (${Math.max(1, Math.round(activeIdleBudget / 1000))}s).`,
+          receivedFirstEvent,
+        );
+      }
+
+      pendingRead = null;
+      const { value, done } = raced;
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
 
@@ -369,7 +560,12 @@ async function* iterateSseJsonEvents(
       for (const line of lines) {
         if (line === '') {
           const item = flushBlock();
-          if (item !== null) yield item;
+          if (item !== null) {
+            // Only real SSE data blocks (never `: keepalive` comments) reset the idle watchdog.
+            receivedFirstEvent = true;
+            lastMeaningfulEventAt = Date.now();
+            yield item;
+          }
           continue;
         }
         if (line.startsWith(':')) continue;
@@ -386,10 +582,21 @@ async function* iterateSseJsonEvents(
       dataLines.push(buffer.slice(5).trimStart());
     }
     const last = flushBlock();
-    if (last !== null) yield last;
+    if (last !== null) {
+      receivedFirstEvent = true;
+      lastMeaningfulEventAt = Date.now();
+      yield last;
+    }
   } finally {
+    signal.removeEventListener('abort', onAbort);
     void reader.cancel().catch(() => {});
-    reader.releaseLock();
+    if (!abortedEarly) {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore if stream already locked/cancelled during teardown
+      }
+    }
   }
 }
 
@@ -397,7 +604,10 @@ async function* runGeminiDirectTurn(
   request: EcoBotModelTurnRequest,
   apiKey: string,
   transport: DirectHttpTransport,
+  watchdog: ResolvedCloudWatchdogOptions,
 ): AsyncIterable<EcoBotModelStreamEvent> {
+  const providerLabel = formatRetryProviderName('gemini');
+  const turnStartedAt = Date.now();
   const model = request.model.trim();
   const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
   const declarations = convertToolsToGemini(request.tools);
@@ -409,7 +619,8 @@ async function* runGeminiDirectTurn(
     ...(declarations.length > 0 ? { tools: [{ functionDeclarations: declarations }] } : {}),
   });
 
-  const resp = await transport.stream(
+  const resp = await openStreamWithTimeout(
+    transport,
     {
       url,
       method: 'POST',
@@ -421,6 +632,8 @@ async function* runGeminiDirectTurn(
       body,
     },
     request.signal,
+    watchdog.firstTokenTimeoutMs,
+    providerLabel,
   );
 
   if (!resp.ok) {
@@ -438,8 +651,18 @@ async function* runGeminiDirectTurn(
   const rawParts: Record<string, unknown>[] = [];
   const calls: EcoBotToolCall[] = [];
 
-  for await (const sse of iterateSseJsonEvents(resp.body, request.signal)) {
+  for await (const sse of iterateSseJsonEvents(
+    resp.body,
+    request.signal,
+    watchdog,
+    turnStartedAt,
+    providerLabel,
+  )) {
     if (request.signal.aborted) return;
+    if (sse.kind === 'heartbeat') {
+      yield { type: 'thinking', text: `Waiting for ${providerLabel}… (${sse.elapsedSec}s)` };
+      continue;
+    }
     if (sse.data === '[DONE]') break;
     let parsed: {
       error?: { message?: string; code?: number };
@@ -507,7 +730,10 @@ async function* runAnthropicDirectTurn(
   request: EcoBotModelTurnRequest,
   apiKey: string,
   transport: DirectHttpTransport,
+  watchdog: ResolvedCloudWatchdogOptions,
 ): AsyncIterable<EcoBotModelStreamEvent> {
+  const providerLabel = formatRetryProviderName('anthropic');
+  const turnStartedAt = Date.now();
   const url = `${ANTHROPIC_API_BASE}/messages`;
   const tools = convertToolsToAnthropic(request.tools);
   const body = JSON.stringify({
@@ -521,7 +747,8 @@ async function* runAnthropicDirectTurn(
     ...(tools.length > 0 ? { tools } : {}),
   });
 
-  const resp = await transport.stream(
+  const resp = await openStreamWithTimeout(
+    transport,
     {
       url,
       method: 'POST',
@@ -534,6 +761,8 @@ async function* runAnthropicDirectTurn(
       body,
     },
     request.signal,
+    watchdog.firstTokenTimeoutMs,
+    providerLabel,
   );
 
   if (!resp.ok) {
@@ -553,8 +782,18 @@ async function* runAnthropicDirectTurn(
   const completedCalls: EcoBotToolCall[] = [];
   let fullText = '';
 
-  for await (const sse of iterateSseJsonEvents(resp.body, request.signal)) {
+  for await (const sse of iterateSseJsonEvents(
+    resp.body,
+    request.signal,
+    watchdog,
+    turnStartedAt,
+    providerLabel,
+  )) {
     if (request.signal.aborted) return;
+    if (sse.kind === 'heartbeat') {
+      yield { type: 'thinking', text: `Waiting for ${providerLabel}… (${sse.elapsedSec}s)` };
+      continue;
+    }
     let parsed: Record<string, unknown>;
     try {
       parsed = JSON.parse(sse.data) as Record<string, unknown>;
@@ -641,7 +880,10 @@ async function* runOpenAiDirectTurn(
   baseUrl: string,
   apiKey: string,
   transport: DirectHttpTransport,
+  watchdog: ResolvedCloudWatchdogOptions,
 ): AsyncIterable<EcoBotModelStreamEvent> {
+  const providerLabel = formatRetryProviderName(request.provider);
+  const turnStartedAt = Date.now();
   const url = `${baseUrl}/chat/completions`;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -660,9 +902,12 @@ async function* runOpenAiDirectTurn(
       : {}),
   });
 
-  const resp = await transport.stream(
+  const resp = await openStreamWithTimeout(
+    transport,
     { url, method: 'POST', headers, body },
     request.signal,
+    watchdog.firstTokenTimeoutMs,
+    providerLabel,
   );
 
   if (!resp.ok) {
@@ -678,8 +923,18 @@ async function* runOpenAiDirectTurn(
   const toolAccum = new Map<number, { id: string; name: string; argsBuf: string }>();
   let fullText = '';
 
-  for await (const sse of iterateSseJsonEvents(resp.body, request.signal)) {
+  for await (const sse of iterateSseJsonEvents(
+    resp.body,
+    request.signal,
+    watchdog,
+    turnStartedAt,
+    providerLabel,
+  )) {
     if (request.signal.aborted) return;
+    if (sse.kind === 'heartbeat') {
+      yield { type: 'thinking', text: `Waiting for ${providerLabel}… (${sse.elapsedSec}s)` };
+      continue;
+    }
     if (sse.data === '[DONE]') break;
     let parsed: {
       error?: { message?: string; code?: string | number };
@@ -762,6 +1017,11 @@ export async function* runDirectCloudEcoBotTurn(params: {
   readonly request: EcoBotModelTurnRequest;
   readonly apiKey?: string;
   readonly transport?: DirectHttpTransport;
+  readonly firstTokenTimeoutMs?: number;
+  readonly streamIdleTimeoutMs?: number;
+  readonly maxStepDurationMs?: number;
+  readonly progressHeartbeatMs?: number;
+  readonly retry?: EcoBotRetryOptions;
 }): AsyncIterable<EcoBotModelStreamEvent> {
   const { request } = params;
   const provider = request.provider ?? 'gemini';
@@ -778,17 +1038,30 @@ export async function* runDirectCloudEcoBotTurn(params: {
     return;
   }
 
+  const watchdog: ResolvedCloudWatchdogOptions = {
+    firstTokenTimeoutMs: params.firstTokenTimeoutMs ?? DEFAULT_CLOUD_FIRST_TOKEN_TIMEOUT_MS,
+    streamIdleTimeoutMs: params.streamIdleTimeoutMs ?? DEFAULT_CLOUD_STREAM_IDLE_TIMEOUT_MS,
+    maxStepDurationMs: params.maxStepDurationMs ?? DEFAULT_CLOUD_MAX_STEP_DURATION_MS,
+    progressHeartbeatMs: params.progressHeartbeatMs ?? DEFAULT_CLOUD_HEARTBEAT_MS,
+  };
+  const retryOptions = resolveRetryOptions(params.retry);
+
+  let transport: DirectHttpTransport;
   try {
-    const transport = params.transport ?? getRegisteredDirectHttpTransport();
-    if (provider === 'gemini') {
-      yield* runGeminiDirectTurn(request, apiKey, transport);
-      return;
-    }
-    if (provider === 'anthropic') {
-      yield* runAnthropicDirectTurn(request, apiKey, transport);
-      return;
-    }
-    const baseUrl = resolveCloudBaseUrl(provider, request.customBaseUrl);
+    transport = params.transport ?? getRegisteredDirectHttpTransport();
+  } catch (err) {
+    if (request.signal.aborted) return;
+    yield {
+      type: 'error',
+      message: err instanceof Error ? err.message : 'Direct cloud transport is unavailable.',
+      code: 'NETWORK_ERROR',
+    };
+    return;
+  }
+
+  let baseUrl: string | null = null;
+  if (provider !== 'gemini' && provider !== 'anthropic') {
+    baseUrl = resolveCloudBaseUrl(provider, request.customBaseUrl);
     if (baseUrl === null) {
       yield {
         type: 'error',
@@ -797,14 +1070,84 @@ export async function* runDirectCloudEcoBotTurn(params: {
       };
       return;
     }
-    yield* runOpenAiDirectTurn(request, baseUrl, apiKey, transport);
-  } catch (err) {
+  }
+
+  for (let attempt = 0; attempt <= retryOptions.maxRetries; attempt += 1) {
     if (request.signal.aborted) return;
+
+    let emittedVisibleOutput = false;
+    let emittedFinalStep = false;
+    let attemptError: { message: string; code?: string } | null = null;
+
+    try {
+      const inner =
+        provider === 'gemini'
+          ? runGeminiDirectTurn(request, apiKey, transport, watchdog)
+          : provider === 'anthropic'
+            ? runAnthropicDirectTurn(request, apiKey, transport, watchdog)
+            : runOpenAiDirectTurn(request, baseUrl!, apiKey, transport, watchdog);
+
+      for await (const ev of inner) {
+        if (request.signal.aborted) return;
+        if (ev.type === 'error') {
+          attemptError = {
+            message: ev.message,
+            ...(ev.code !== undefined ? { code: ev.code } : {}),
+          };
+          break;
+        }
+        if (ev.type === 'tool-calls' || ev.type === 'done') {
+          emittedFinalStep = true;
+        } else if (ev.type === 'thinking' || ev.type === 'text-delta') {
+          emittedVisibleOutput = true;
+        }
+        yield ev;
+      }
+    } catch (err) {
+      if (request.signal.aborted) return;
+      attemptError = {
+        message: err instanceof Error ? err.message : 'Direct cloud request failed.',
+        code:
+          err instanceof DirectCloudStreamTimeoutError ? err.code : 'NETWORK_ERROR',
+      };
+    }
+
+    if (request.signal.aborted) return;
+    if (attemptError === null) return;
+
+    const canRetry =
+      !emittedFinalStep &&
+      attempt < retryOptions.maxRetries &&
+      isTransientEcoBotError(attemptError.message, attemptError.code);
+
+    if (!canRetry) {
+      const exhausted =
+        attempt > 0 && isTransientEcoBotError(attemptError.message, attemptError.code);
+      yield {
+        type: 'error',
+        message: exhausted
+          ? formatExhaustedRetryMessage({
+              provider,
+              attempts: attempt + 1,
+              lastError: attemptError.message,
+              timedOut: isTimeoutEcoBotError(attemptError.message, attemptError.code),
+            })
+          : attemptError.message,
+        ...(attemptError.code !== undefined ? { code: attemptError.code } : {}),
+      };
+      return;
+    }
+
+    if (emittedVisibleOutput) {
+      yield { type: 'retry-reset' };
+    }
+    const delayMs = computeRetryDelayMs(attempt, retryOptions);
     yield {
-      type: 'error',
-      message: err instanceof Error ? err.message : 'Direct cloud request failed.',
-      code: 'NETWORK_ERROR',
+      type: 'thinking',
+      text: formatRetryStatusMessage(provider, attempt + 1, retryOptions.maxRetries, delayMs),
     };
+    const waited = await sleepWithAbort(delayMs, request.signal);
+    if (!waited || request.signal.aborted) return;
   }
 }
 

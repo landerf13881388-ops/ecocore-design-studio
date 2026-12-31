@@ -2,6 +2,16 @@ import { resolveEcoBotApiUrl } from './apiBase';
 import { runDirectCloudEcoBotTurn } from './directCloud';
 import { isDirectLocalProvider, runDirectLocalOpenAiTurn } from './localLlm';
 import { shouldUseDirectDesktopEcoBot } from './nativeHttp';
+import {
+  computeRetryDelayMs,
+  formatExhaustedRetryMessage,
+  formatRetryStatusMessage,
+  isTimeoutEcoBotError,
+  isTransientEcoBotError,
+  resolveRetryOptions,
+  sleepWithAbort,
+  type EcoBotRetryOptions,
+} from './retry';
 import type {
   EcoBotLanguage,
   EcoBotModelProvider,
@@ -288,6 +298,7 @@ export class HttpProxyEcoBotProvider implements EcoBotModelProvider {
   readonly name = 'Server API Proxy';
 
   private readonly firstTokenTimeoutMs: number;
+  private readonly retryOptions: Required<EcoBotRetryOptions>;
 
   constructor(
     private readonly endpoint: string = '/api/ecobot/turn',
@@ -295,6 +306,7 @@ export class HttpProxyEcoBotProvider implements EcoBotModelProvider {
     private readonly streamIdleTimeoutMs: number = 135_000,
     private readonly maxStepDurationMs: number = 660_000,
     firstTokenTimeoutMs?: number,
+    retry?: EcoBotRetryOptions,
   ) {
     // Cloud reasoning models (Gemini Pro/Thinking, Claude, OpenRouter reasoning) can
     // legitimately think for 45–180s before emitting the first token. Keep a generous
@@ -302,19 +314,24 @@ export class HttpProxyEcoBotProvider implements EcoBotModelProvider {
     this.firstTokenTimeoutMs =
       firstTokenTimeoutMs ??
       (streamIdleTimeoutMs === 135_000 ? 210_000 : streamIdleTimeoutMs);
+    // Keep explicit fast timeout unit tests (< 5s without explicit retry config) deterministic.
+    this.retryOptions = resolveRetryOptions(
+      retry ?? (streamIdleTimeoutMs < 5_000 ? { maxRetries: 0 } : undefined),
+    );
   }
 
   async *runTurn(request: EcoBotModelTurnRequest): AsyncIterable<EcoBotModelStreamEvent> {
     if (request.signal.aborted) return;
 
+    const provider = request.provider ?? 'gemini';
     const providerKey =
-      this.getApiKey?.(request.provider ?? 'gemini', request.connectionId)?.trim() ?? '';
+      this.getApiKey?.(provider, request.connectionId)?.trim() ?? '';
 
     // Local LLM servers (LM Studio, Ollama, llama.cpp on localhost) connect directly
     // from the user's browser without requiring an API key or server proxy round-trip.
     // Local prefill on CPU/consumer GPUs can legitimately take 1–3+ minutes before the
     // first token arrives, so use a generous local prefill budget while Stop stays instant.
-    if (isDirectLocalProvider(request.provider ?? 'gemini', request.customBaseUrl)) {
+    if (isDirectLocalProvider(provider, request.customBaseUrl)) {
       yield* runDirectLocalOpenAiTurn({
         request,
         ...(providerKey.length > 0 ? { apiKey: providerKey } : {}),
@@ -331,9 +348,86 @@ export class HttpProxyEcoBotProvider implements EcoBotModelProvider {
       yield* runDirectCloudEcoBotTurn({
         request,
         ...(providerKey.length > 0 ? { apiKey: providerKey } : {}),
+        retry: this.retryOptions,
       });
       return;
     }
+
+    for (let attempt = 0; attempt <= this.retryOptions.maxRetries; attempt += 1) {
+      if (request.signal.aborted) return;
+
+      let emittedVisibleOutput = false;
+      let emittedFinalStep = false;
+      let attemptError: { message: string; code?: string } | null = null;
+
+      try {
+        for await (const ev of this.runSingleProxyAttempt(request, providerKey)) {
+          if (request.signal.aborted) return;
+          if (ev.type === 'error') {
+            attemptError = {
+              message: ev.message,
+              ...(ev.code !== undefined ? { code: ev.code } : {}),
+            };
+            break;
+          }
+          if (ev.type === 'tool-calls' || ev.type === 'done') {
+            emittedFinalStep = true;
+          } else if (ev.type === 'thinking' || ev.type === 'text-delta') {
+            emittedVisibleOutput = true;
+          }
+          yield ev;
+        }
+      } catch (err) {
+        if (request.signal.aborted) return;
+        attemptError = {
+          message: err instanceof Error ? err.message : 'Network request failed.',
+          code: 'NETWORK_ERROR',
+        };
+      }
+
+      if (request.signal.aborted) return;
+      if (attemptError === null) return;
+
+      const canRetry =
+        !emittedFinalStep &&
+        attempt < this.retryOptions.maxRetries &&
+        isTransientEcoBotError(attemptError.message, attemptError.code);
+
+      if (!canRetry) {
+        const exhausted =
+          attempt > 0 && isTransientEcoBotError(attemptError.message, attemptError.code);
+        yield {
+          type: 'error',
+          message: exhausted
+            ? formatExhaustedRetryMessage({
+                provider,
+                attempts: attempt + 1,
+                lastError: attemptError.message,
+                timedOut: isTimeoutEcoBotError(attemptError.message, attemptError.code),
+              })
+            : attemptError.message,
+          ...(attemptError.code !== undefined ? { code: attemptError.code } : {}),
+        };
+        return;
+      }
+
+      if (emittedVisibleOutput) {
+        yield { type: 'retry-reset' };
+      }
+      const delayMs = computeRetryDelayMs(attempt, this.retryOptions);
+      yield {
+        type: 'thinking',
+        text: formatRetryStatusMessage(provider, attempt + 1, this.retryOptions.maxRetries, delayMs),
+      };
+      const waited = await sleepWithAbort(delayMs, request.signal);
+      if (!waited || request.signal.aborted) return;
+    }
+  }
+
+  private async *runSingleProxyAttempt(
+    request: EcoBotModelTurnRequest,
+    providerKey: string,
+  ): AsyncIterable<EcoBotModelStreamEvent> {
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',

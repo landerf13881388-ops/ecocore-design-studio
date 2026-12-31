@@ -33,6 +33,8 @@
     "active": true,
     "targets": ["nsis"],
     "publisher": "EcoCore",
+    "copyright": "Copyright 2026 EcoCore",
+    "license": "Apache-2.0",
     "category": "GraphicsAndDesign",
     "shortDescription": "Vector, Auto Layout, Motion, Flow & Code Design Studio",
     "longDescription": "EcoCore Design Studio combines vector design, Auto Layout, EcoMotion animation, EcoFlow logic, and live code generation with multi-provider EcoBot AI assistance.",

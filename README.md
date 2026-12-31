@@ -71,3 +71,9 @@ For optional proxy configuration (`VITE_ECOBOT_API_BASE`) and auto-updater signi
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Core layers, engines, and desktop shell overview.
 - [`docs/WINDOWS-RELEASE.md`](docs/WINDOWS-RELEASE.md) — Windows packaging, EcoBot API routing, and updater setup.
 - [`CHANGELOG.md`](CHANGELOG.md) — Release notes starting from `v0.1.0-beta.1`.
+
+## License
+
+Source code is licensed under the [Apache License 2.0](LICENSE). Attribution notices are in [NOTICE](NOTICE).
+
+The **EcoCore**, **EcoCore Design Studio**, **EcoMotion**, **EcoFlow**, **EcoCode**, and **EcoBot** names and official logos are protected separately — see [TRADEMARK.md](TRADEMARK.md).

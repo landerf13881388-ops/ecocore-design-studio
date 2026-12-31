@@ -931,6 +931,105 @@ test('EcoBot Ping-Resistant Timeout: repeated server keepalive pings NEVER reset
   }
 });
 
+test('EcoBot Auto-Retry: recovers from transient network/stream drop while preserving committed edits and clearing partial text', async () => {
+  const { HttpProxyEcoBotProvider } = await import('./providers');
+  const origFetch = globalThis.fetch;
+  let fetchCount = 0;
+
+  globalThis.fetch = (async () => {
+    fetchCount += 1;
+    const enc = new TextEncoder();
+
+    if (fetchCount === 1) {
+      // Step 1 succeeds with a mutating tool call (creates an artboard).
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            enc.encode(
+              JSON.stringify({
+                type: 'tool-calls',
+                calls: [{ id: 'retry-ab-1', name: 'create_artboard', args: { name: 'ResilientCard', width: 320, height: 240 } }],
+              }) + '\n',
+            ),
+          );
+          controller.enqueue(enc.encode('{"type":"done","fullText":""}\n'));
+          controller.close();
+        },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8' },
+      });
+    }
+
+    if (fetchCount === 2) {
+      // Step 2 emits partial text then hits a transient network error mid-stream.
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(enc.encode('{"type":"text-delta","delta":"Half-writt"}\n'));
+          controller.enqueue(enc.encode('{"type":"error","code":"502","message":"Bad Gateway"}\n'));
+          controller.close();
+        },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8' },
+      });
+    }
+
+    // Step 2 retry succeeds cleanly — artboard from Step 1 must NOT be recreated!
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(enc.encode('{"type":"text-delta","delta":"Created ResilientCard successfully!"}\n'));
+        controller.enqueue(enc.encode('{"type":"done","fullText":"Created ResilientCard successfully!"}\n'));
+        controller.close();
+      },
+    });
+    return new Response(body, {
+      status: 200,
+      headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const store = new DocumentStore();
+    const stateStore = new EcoBotStateStore({ enabled: true, autonomy: 'full', provider: 'openrouter' });
+    const seenStatuses: string[] = [];
+    stateStore.subscribe((snap) => {
+      if (seenStatuses[seenStatuses.length - 1] !== snap.statusText) {
+        seenStatuses.push(snap.statusText);
+      }
+    });
+
+    const orchestrator = new EcoBotOrchestrator({
+      store,
+      stateStore,
+      provider: new HttpProxyEcoBotProvider(
+        '/api/ecobot/turn',
+        undefined,
+        5_000,
+        30_000,
+        5_000,
+        { maxRetries: 2, baseDelayMs: 10, maxDelayMs: 25 },
+      ),
+    });
+
+    const res = await orchestrator.sendUserMessage('Create a resilient card');
+    assert.equal(res.ok, true, res.error ?? 'Expected turn to recover via auto-retry');
+    assert.equal(fetchCount, 3);
+    assert.equal(res.text, 'Created ResilientCard successfully!');
+    assert.equal(res.text.includes('Half-writt'), false, 'Partial text from failed attempt MUST be cleared on retry');
+    const createdBoards = Object.values(store.nodes).filter((n) => n.name === 'ResilientCard');
+    assert.equal(createdBoards.length, 1, 'Earlier committed tool edit must be preserved without double-executing');
+    assert.ok(
+      seenStatuses.some((s) => s.includes('Reconnecting to OpenRouter (1/2)')),
+      `Expected live reconnect status in ${JSON.stringify(seenStatuses)}`,
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 test('EcoBot Synchronous Stop: clears activeTurnId on the exact same tick even if provider, tool, or cancelTransaction fails', async () => {
   // 1) Permanently hung provider stream (ignores AbortSignal completely!)
   const hungProvider = {
