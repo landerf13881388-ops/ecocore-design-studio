@@ -15,7 +15,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "test": "vitest run",
-    "test:pro": "tsx --test src/engine/prototype/ecomotion.pro.test.ts src/engine/prototype/prototype.pro.test.ts src/engine/layout/autolayout.pro.test.ts src/engine/layout/autolayout.audit.test.ts",
+    "test:pro": "tsx --test src/engine/prototype/ecomotion.pro.test.ts src/engine/prototype/ecomotion.stress.test.ts src/engine/prototype/prototype.pro.test.ts src/engine/layout/autolayout.pro.test.ts src/engine/layout/autolayout.audit.test.ts",
     "test:node": "tsx --test src/engine/agent/ecobot.test.ts src/engine/agent/ecobot-qa-scenarios.test.ts src/engine/codegen/codegen.test.ts src/engine/prototype/ecoflow.test.ts src/engine/prototype/ecoflow-layout.test.ts src/engine/prototype/playbackClock.test.ts src/ui/ecobot-hud-state.test.ts",
     "test:watch": "vitest",
     "clean": "rm -rf dist server.js"

@@ -10,6 +10,7 @@ export default defineConfig({
     exclude: [
       '**/*.pro.test.ts',
       '**/*.audit.test.ts',
+      '**/*.stress.test.ts',
       '**/node_modules/**',
       'src/engine/agent/ecobot.test.ts',
       'src/engine/agent/ecobot-qa-scenarios.test.ts',
